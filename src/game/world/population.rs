@@ -632,8 +632,8 @@ pub fn give_birth(
         return;
     };
     for &Birth(authored) in births.read() {
-        let born: Vec<_> = unborn.0.extract_if(.., |k| k.group == Some(authored)).collect();
-        if born.is_empty() {
+        let mut born = unborn.0.extract_if(.., |k| k.group == Some(authored)).peekable();
+        if born.peek().is_none() {
             continue;
         }
         let group = groups
@@ -673,45 +673,48 @@ pub fn populate(
 ) {
     let (species, items) = (&catalogs.species, &catalogs.items);
     // Every placed monster is rolled in placement order, the unborn too.
-    let (unborn, monsters): (Vec<_>, Vec<_>) = geometry
-        .monsters
-        .iter()
-        .filter(|placed| species.0[placed.species as usize].npc.is_none())
-        .map(|placed| {
-            let kind = &species.0[placed.species as usize];
-            let body = handles.get(placed.species, bodies).unwrap();
-            (placed.unborn, Newborn::placed(placed, kind, body, rng))
-        })
-        .partition(|&(unborn, _)| unborn);
-    let unborn = unborn.into_iter().map(|(_, newborn)| newborn).collect();
-    commands.entity(root).insert(Unborn(unborn));
-    // The encounters' timers jitter after the placed monsters' rolls.
-    super::encounters::spawn_generators(commands, root, &geometry.encounters, rng);
-    let mut groups: HashMap<i32, Entity> = HashMap::new();
-    let mut actors: Vec<_> = monsters.into_iter().map(|(_, newborn)| (newborn, None)).collect();
-    let average = npcs.average_level();
-    let mut placed_actors = std::collections::HashSet::new();
-    // Unborn NPCs are not placed; NPCs are never born.
-    for placed in geometry.monsters.iter().filter(|placed| !placed.unborn) {
-        let kind = &species[placed.species];
-        let Some(id) = kind.npc else { continue };
-        let body = handles.get(placed.species, bodies).unwrap();
-        let Some(person) = npcs.place(commands, id, average, catalogs, &mut placed_actors, rng)
-        else {
-            continue;
-        };
-        actors.push((Newborn::placed(placed, kind, body, rng), Some(person)));
-    }
-    let monster_count = actors.len();
-    for (actor, person) in actors {
+    let mut groups = HashMap::new();
+    let mut unborn = Vec::new();
+    let mut count = 0;
+    let mut spawn = |commands: &mut Commands, actor: Newborn, person| {
         let group = actor.group.map(|authored| {
             *groups.entry(authored).or_insert_with(|| {
                 commands.spawn((MonsterGroup { authored, ..default() }, LevelOwned(root))).id()
             })
         });
         actor.spawn(commands, root, group, person, catalogs, (navigation, configs));
+        count += 1;
+    };
+    for placed in &geometry.monsters {
+        let kind = &species[placed.species];
+        if kind.npc.is_some() {
+            continue;
+        }
+        let actor =
+            Newborn::placed(placed, kind, handles.get(placed.species, bodies).unwrap(), rng);
+        if placed.unborn {
+            unborn.push(actor);
+        } else {
+            spawn(commands, actor, None);
+        }
     }
-    info!("placed {monster_count} monsters and {} items", geometry.items.len());
+    commands.entity(root).insert(Unborn(unborn));
+    // The encounters' timers jitter after the placed monsters' rolls.
+    super::encounters::spawn_generators(commands, root, &geometry.encounters, rng);
+    let average = npcs.average_level();
+    let mut placed_actors = std::collections::HashSet::new();
+    for placed in geometry.monsters.iter().filter(|placed| !placed.unborn) {
+        let kind = &species[placed.species];
+        let Some(id) = kind.npc else { continue };
+        let Some(person) = npcs.place(commands, id, average, catalogs, &mut placed_actors, rng)
+        else {
+            continue;
+        };
+        let actor =
+            Newborn::placed(placed, kind, handles.get(placed.species, bodies).unwrap(), rng);
+        spawn(commands, actor, Some(person));
+    }
+    info!("placed {count} monsters and {} items", geometry.items.len());
     for placement in &geometry.items {
         place_item(commands, root, placement, &items[placement.item]);
     }

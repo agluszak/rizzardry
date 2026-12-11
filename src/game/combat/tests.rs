@@ -596,7 +596,7 @@ fn an_instruments_toll_is_scaled_like_other_fatigue() {
         })
         .unwrap();
     world.flush();
-    world.trigger(Put { item, at: Place::Pack { member, slot: 0 } });
+    world.trigger(Put { item, at: Place::packed(member, 0) });
     world.flush();
     world
         .get_mut::<crate::game::characters::Conditions>(member)

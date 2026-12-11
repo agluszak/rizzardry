@@ -24,7 +24,7 @@ pub(super) fn mark(
     };
     let fit = item.filter(|&item| {
         let ours = held.place(item).is_some_and(|place| match place {
-            Place::Slot { member, .. } | Place::Pack { member, .. } => roster.contains(&member),
+            Place::Carried { member, .. } => roster.contains(&member),
             _ => true,
         });
         let whole =

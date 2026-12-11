@@ -102,10 +102,10 @@ fn swap(
         |slot: EquipSlot, stored: EquipSlot, (now, there): (Option<Entity>, Option<Entity>)| {
             let mut moves = Vec::new();
             if let Some(item) = now {
-                moves.push(Put { item, at: Place::Slot { member, slot: stored } });
+                moves.push(Put { item, at: Place::worn(member, stored) });
             }
             if let Some(item) = there {
-                moves.push(Put { item, at: Place::Slot { member, slot } });
+                moves.push(Put { item, at: Place::worn(member, slot) });
             }
             moves
         };

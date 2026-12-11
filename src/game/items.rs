@@ -270,33 +270,30 @@ pub struct Protection {
     pub regeneration: [i8; 3],
 }
 
-/// Where a member wears an item.
+/// The one relationship from an item to the member carrying it.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[relationship(relationship_target = Wears)]
-pub struct Worn {
+#[relationship(relationship_target = Carries)]
+pub(crate) struct CarriedBy {
     #[relationship]
-    pub by: Entity,
-    pub slot: EquipSlot,
+    pub(crate) member: Entity,
+    pub(crate) at: CarriedAt,
 }
 
-/// What a member wears.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = Worn, linked_spawn)]
-pub struct Wears(Vec<Entity>);
-
-/// Where in a member's pack an item is.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[relationship(relationship_target = Pack)]
-pub struct Packed {
-    #[relationship]
-    pub by: Entity,
-    pub slot: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarriedAt {
+    Worn(EquipSlot),
+    Packed(usize),
 }
 
-/// What is in a member's pack.
+impl Default for CarriedAt {
+    fn default() -> Self {
+        Self::Packed(0)
+    }
+}
+
 #[derive(Component, Debug, Default)]
-#[relationship_target(relationship = Packed, linked_spawn)]
-pub struct Pack(Vec<Entity>);
+#[relationship_target(relationship = CarriedBy, linked_spawn)]
+pub(crate) struct Carries(Vec<Entity>);
 
 /// An item in the party's pool.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,26 +343,21 @@ pub struct Bag;
 /// Somewhere an item can be put.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
-    Slot {
-        member: Entity,
-        slot: EquipSlot,
-    },
-    Pack {
-        member: Entity,
-        slot: usize,
-    },
-    /// In the party's pool, at a row counted from its top.
-    Pool {
-        row: usize,
-    },
-    /// In the party's hand.
+    Carried { member: Entity, at: CarriedAt },
+    Pool { row: usize },
     Hand,
     Container(Entity),
-    /// Lying in a level at a point.
-    Ground {
-        level: Entity,
-        at: Vec3,
-    },
+    Ground { level: Entity, at: Vec3 },
+}
+
+impl Place {
+    pub fn worn(member: Entity, slot: EquipSlot) -> Self {
+        Self::Carried { member, at: CarriedAt::Worn(slot) }
+    }
+
+    pub fn packed(member: Entity, slot: usize) -> Self {
+        Self::Carried { member, at: CarriedAt::Packed(slot) }
+    }
 }
 
 /// What using an item does: it casts a spell at its own power.
@@ -583,13 +575,13 @@ pub fn roll_amount(definition: &ItemDefinition, rng: &mut GameRng, maximum: bool
 /// (out of shots, grown into a better one).
 #[derive(SystemParam)]
 pub struct Redressed<'w, 's> {
-    wearing: Query<'w, 's, Entity, Changed<Wears>>,
-    undressed: RemovedComponents<'w, 's, Wears>,
+    wearing: Query<'w, 's, Entity, Changed<Carries>>,
+    undressed: RemovedComponents<'w, 's, Carries>,
     changed: Query<
         'w,
         's,
-        &'static Worn,
-        Or<(Changed<Worn>, Changed<Item>, Changed<Charges>, Changed<Protection>)>,
+        &'static CarriedBy,
+        Or<(Changed<CarriedBy>, Changed<Item>, Changed<Charges>, Changed<Protection>)>,
     >,
 }
 
@@ -597,7 +589,12 @@ impl Redressed<'_, '_> {
     pub fn wearers(&mut self) -> bevy::ecs::entity::EntityHashSet {
         let mut wearers: bevy::ecs::entity::EntityHashSet = self.wearing.iter().collect();
         wearers.extend(self.undressed.read());
-        wearers.extend(self.changed.iter().map(|worn| worn.by));
+        wearers.extend(
+            self.changed
+                .iter()
+                .filter(|held| matches!(held.at, CarriedAt::Worn(_)))
+                .map(|held| held.member),
+        );
         wearers
     }
 }
@@ -616,12 +613,10 @@ pub struct Items<'w, 's> {
         ),
     >,
     uses: Query<'w, 's, (Option<&'static Casts>, &'static Obscure, Option<&'static Flammable>)>,
-    worn: Query<'w, 's, &'static Worn>,
-    packed: Query<'w, 's, &'static Packed>,
+    carried: Query<'w, 's, &'static CarriedBy>,
     pooled: Query<'w, 's, &'static Pooled>,
     in_hand: Query<'w, 's, &'static InHand>,
-    wears: Query<'w, 's, &'static Wears>,
-    packs: Query<'w, 's, &'static Pack>,
+    carriers: Query<'w, 's, &'static Carries>,
     pools: Query<'w, 's, &'static Pool>,
     hands: Query<'w, 's, &'static Hand>,
     stows: Query<'w, 's, &'static Stows>,
@@ -642,8 +637,11 @@ impl Items<'_, '_> {
 
     /// Everything a member wears, with its slot.
     pub fn wearing(&self, member: Entity) -> impl Iterator<Item = (EquipSlot, Entity)> + '_ {
-        let wears = self.wears.get(member).into_iter().flat_map(Wears::iter);
-        wears.map(|item| (self.worn.get(item).expect("what is worn is Worn").slot, item))
+        self.carriers
+            .get(member)
+            .into_iter()
+            .flat_map(Carries::iter)
+            .filter_map(|item| Some((self.slot(item)?, item)))
     }
 
     /// What a member wears in the slots in use (the stored weapon set is
@@ -655,8 +653,10 @@ impl Items<'_, '_> {
     /// A member's pack, slot by slot.
     pub fn pack(&self, member: Entity) -> [Option<Entity>; PACK_SLOTS] {
         let mut slots = [None; PACK_SLOTS];
-        for item in self.packs.get(member).into_iter().flat_map(Pack::iter) {
-            slots[self.packed.get(item).expect("what is packed is Packed").slot] = Some(item);
+        for item in self.carriers.get(member).into_iter().flat_map(Carries::iter) {
+            if let CarriedAt::Packed(slot) = self.carried.get(item).expect("a carried item").at {
+                slots[slot] = Some(item);
+            }
         }
         slots
     }
@@ -687,34 +687,34 @@ impl Items<'_, '_> {
         self.hands.get(party).ok()?.0.first().copied()
     }
 
-    /// Where an item is, among what the party has: a slot, a pack slot, a
-    /// row of the pool or the hand.
+    /// The carried position, without searching through anyone's inventory.
+    pub fn carried_at(&self, item: Entity) -> Option<(Entity, CarriedAt)> {
+        self.carried.get(item).ok().map(|held| (held.member, held.at))
+    }
+
+    /// The UI position of an item held by the party.
     pub fn place(&self, item: Entity) -> Option<Place> {
-        if let Ok(&Worn { by, slot }) = self.worn.get(item) {
-            return Some(Place::Slot { member: by, slot });
+        if let Some((member, at)) = self.carried_at(item) {
+            return Some(Place::Carried { member, at });
         }
-        if let Ok(&Packed { by, slot }) = self.packed.get(item) {
-            return Some(Place::Pack { member: by, slot });
+        if let Ok(&Pooled(party)) = self.pooled.get(item) {
+            let row = self.pool(party).iter().position(|&row| row == item)?;
+            return Some(Place::Pool { row });
         }
-        let Ok(&Pooled(party)) = self.pooled.get(item) else {
-            return self.in_hand.contains(item).then_some(Place::Hand);
-        };
-        let row = self.pool(party).iter().position(|&row| row == item)?;
-        Some(Place::Pool { row })
+        self.in_hand.contains(item).then_some(Place::Hand)
     }
 
     /// Whom an item is worn or packed by.
     pub fn bearer(&self, item: Entity) -> Option<Entity> {
-        if let Ok(worn) = self.worn.get(item) {
-            Some(worn.by)
-        } else {
-            self.packed.get(item).ok().map(|packed| packed.by)
-        }
+        Some(self.carried.get(item).ok()?.member)
     }
 
     /// The slot an item is worn in.
     pub fn slot(&self, item: Entity) -> Option<EquipSlot> {
-        self.worn.get(item).ok().map(|worn| worn.slot)
+        match self.carried.get(item).ok()?.at {
+            CarriedAt::Worn(slot) => Some(slot),
+            CarriedAt::Packed(_) => None,
+        }
     }
 
     /// Whether an item is in a party's pool.
@@ -810,11 +810,10 @@ impl Items<'_, '_> {
     ) -> u32 {
         holding
             .into_iter()
-            .filter_map(|stack| self.items.get(stack).ok())
-            .filter(|(item, count, _, known, _)| {
-                item.0 == id && count.is_some() && known.identified == identified
+            .filter_map(|stack| {
+                let (item, count, _, known, _) = self.items.get(stack).ok()?;
+                (item.0 == id && known.identified == identified).then_some(count?)
             })
-            .filter_map(|(_, count, ..)| count)
             .map(|count| u32::from(count.limit.max(count.of) - count.of))
             .sum()
     }
@@ -970,30 +969,26 @@ fn put(
     event: On<Put>,
     mut curses: Query<Option<&mut Cursed>, With<Item>>,
     parties: Query<Entity, With<Party>>,
+    items: Items,
+    members: Query<(), With<PartyMember>>,
     mut commands: Commands,
 ) -> Result {
     let item = event.item;
-    commands.entity(item).remove::<(
-        Worn,
-        Packed,
-        Pooled,
-        InHand,
-        Stowed,
-        Lying,
-        Hidden,
-        LevelOwned,
-        Transform,
-    )>();
+    let was_mine = items.pooled(item)
+        || items.in_hand.contains(item)
+        || items.bearer(item).is_some_and(|member| members.contains(member));
+    let acquired = !was_mine && is_party_place(event.at, &members);
+    commands
+        .entity(item)
+        .remove::<(CarriedBy, Pooled, InHand, Stowed, Lying, Hidden, LevelOwned, Transform)>();
     match event.at {
-        Place::Slot { member, slot } => {
-            // A curse takes hold anew each time it is put on.
-            if let Some(mut curse) = curses.get_mut(item)? {
+        Place::Carried { member, at } => {
+            if matches!(at, CarriedAt::Worn(_))
+                && let Some(mut curse) = curses.get_mut(item)?
+            {
                 curse.released = false;
             }
-            commands.entity(item).insert(Worn { by: member, slot });
-        }
-        Place::Pack { member, slot } => {
-            commands.entity(item).insert(Packed { by: member, slot });
+            commands.entity(item).insert(CarriedBy { member, at });
         }
         Place::Pool { row } => {
             commands.entity(parties.single()?).insert_related::<Pooled>(row, &[item]);
@@ -1011,6 +1006,9 @@ fn put(
                 Transform::from_translation(at),
             ));
         }
+    }
+    if acquired && let Some(id) = items.id(item) {
+        commands.trigger(Acquired(id));
     }
     Ok(())
 }
@@ -1244,7 +1242,7 @@ fn receive_in_pack(
         commands,
         item,
         items.carried(member),
-        free.map(|slot| Place::Pack { member, slot }),
+        free.map(|slot| Place::packed(member, slot)),
         left,
         leave,
     )
@@ -1309,7 +1307,7 @@ fn swap(
                 }
             }
         }
-        Place::Slot { member, .. } | Place::Pack { member, .. } => {
+        Place::Carried { member, .. } => {
             carry(member, party, at, held, &items, &fit, &things, &members, &mut commands)
         }
         Place::Hand | Place::Container(_) | Place::Ground { .. } => Err(Refusal::Nothing),
@@ -1348,8 +1346,8 @@ fn carry(
         members.get(member).map_err(|_| Refusal::Nothing)?;
     let admits = |users: &Users| users.admit(character, attributes, skills);
     let (slot, there) = match at {
-        Place::Slot { slot, .. } => (Some(slot), items.worn(member, slot)),
-        Place::Pack { slot, .. } => (None, items.pack(member)[slot]),
+        Place::Carried { at: CarriedAt::Worn(slot), .. } => (Some(slot), items.worn(member, slot)),
+        Place::Carried { at: CarriedAt::Packed(slot), .. } => (None, items.pack(member)[slot]),
         _ => unreachable!("a member carries in slots and their pack"),
     };
     if held.is_none() && there.is_none() {
@@ -1609,11 +1607,8 @@ fn merge(
         return;
     };
     let place = items.place(onto);
-    let (
-        Some(held_id),
-        Some(onto_id),
-        Some(Place::Slot { .. } | Place::Pack { .. } | Place::Pool { .. }),
-    ) = (items.id(held), items.id(onto), place)
+    let (Some(held_id), Some(onto_id), Some(Place::Carried { .. } | Place::Pool { .. })) =
+        (items.id(held), items.id(onto), place)
     else {
         refused.write(Refused(Refusal::Nothing));
         return;
@@ -1652,7 +1647,7 @@ fn merge(
         _ => (1, true),
     };
     let held_survives = held_count.is_some_and(|count| count > units);
-    if !into_hand && let Place::Slot { slot, .. } = place {
+    if !into_hand && let Place::Carried { at: CarriedAt::Worn(slot), .. } = place {
         let worn = |slot| items.worn(member, slot).and_then(|worn| fit.get(worn).ok());
         let fits = wearable(product).is_some_and(|wear| {
             wear.users.admit(character, attributes, skills)
@@ -1780,7 +1775,7 @@ fn outfit(
     if let Some(slot) = slot {
         match items.worn(member, slot) {
             None => {
-                commands.trigger(Put { item, at: Place::Slot { member, slot } });
+                commands.trigger(Put { item, at: Place::worn(member, slot) });
                 return Ok(());
             }
             Some(there) => {
@@ -1908,62 +1903,31 @@ pub fn pool_shares(pool_weight: u32, members: &[Option<(u32, u32)>]) -> Vec<u32>
     shares
 }
 
-/// An item the party has: worn or packed by one of it, in its pool or in
-/// its hand. Its coming says the party has taken the item up; moving it
-/// about within the party says nothing.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Owned;
+/// The party has just acquired this item. Moving it within the party is not an acquisition.
+#[derive(Event, Clone, Copy, Debug)]
+pub(crate) struct Acquired(pub ItemId);
 
-/// What comes to a member or to the party is the party's.
-#[allow(clippy::type_complexity)]
-fn own(
-    come: Query<
-        (Entity, Option<&Worn>, Option<&Packed>),
-        (With<Item>, Without<Owned>, Or<(With<Worn>, With<Packed>, With<Pooled>, With<InHand>)>),
-    >,
-    members: Query<(), With<PartyMember>>,
-    mut commands: Commands,
-) {
-    for (item, worn, packed) in &come {
-        // What one outside the party wears or packs is not the party's.
-        let holder = worn.map(|worn| worn.by).or(packed.map(|packed| packed.by));
-        if holder.is_none_or(|holder| members.contains(holder)) {
-            commands.entity(item).insert(Owned);
-        }
+fn is_party_place(place: Place, members: &Query<(), With<PartyMember>>) -> bool {
+    match place {
+        Place::Carried { member, .. } => members.contains(member),
+        Place::Hand | Place::Pool { .. } => true,
+        _ => false,
     }
 }
 
-/// What is no longer with a member or the party is no longer the party's.
-#[allow(clippy::type_complexity)]
-fn disown(
-    gone: Query<
-        Entity,
-        (With<Owned>, Without<Worn>, Without<Packed>, Without<Pooled>, Without<InHand>),
-    >,
-    mut commands: Commands,
-) {
-    for item in &gone {
-        commands.entity(item).remove::<Owned>();
-    }
-}
-
-/// One who leaves the party takes what they wear and pack out of its
-/// hands.
-fn leave_with(left: On<Remove<PartyMember>>, items: Items, mut commands: Commands) {
-    for item in items.carried(left.entity) {
-        commands.entity(item).try_remove::<Owned>();
+fn joined_party(joined: On<Add<PartyMember>>, items: Items, mut commands: Commands) {
+    for id in items.carried(joined.entity).filter_map(|item| items.id(item)) {
+        commands.trigger(Acquired(id));
     }
 }
 
 pub fn plugin(app: &mut App) {
     // What a body wears and packs, and what a container stows, is set aside
     // with it.
-    crate::game::world::aside::follows::<Worn>(app);
-    crate::game::world::aside::follows::<Packed>(app);
+    crate::game::world::aside::follows::<CarriedBy>(app);
     crate::game::world::aside::follows::<Stowed>(app);
-    app.add_systems(Update, (disown, own).chain().in_set(crate::game::GameplaySet::Bodies))
-        .add_systems(crate::game::actors::Settle, shed_unusable.after(crate::game::actors::Written))
-        .add_observer(leave_with)
+    app.add_systems(crate::game::actors::Settle, shed_unusable.after(crate::game::actors::Written))
+        .add_observer(joined_party)
         .add_message::<Refused>()
         .add_message::<ItemNews>()
         .add_observer(stack)
@@ -2156,7 +2120,7 @@ mod tests {
         use EquipSlot::*;
         let (mut world, member, party) = party();
         let click = |world: &mut World, slot| {
-            world.trigger(Swap(Place::Slot { member, slot }));
+            world.trigger(Swap(Place::worn(member, slot)));
             world.flush();
         };
         let worn = |world: &mut World, slot| {
@@ -2202,7 +2166,7 @@ mod tests {
         world.entity_mut(member).remove::<PartyMember>();
         let sword = new(&mut world, BOW, 1);
         hold(&mut world, sword);
-        world.trigger(Swap(Place::Pack { member, slot: 0 }));
+        world.trigger(Swap(Place::packed(member, 0)));
         world.trigger(Pass { to: member });
         world.flush();
         assert_eq!(refusals(&mut world), [Refusal::Nothing]);
@@ -2271,7 +2235,7 @@ mod tests {
         let base = world.get::<crate::game::actors::Abilities>(member).unwrap().0;
         world.entity_mut(member).insert(Attributes(base));
         let quiver = new(&mut world, ARROWS, 100);
-        world.trigger(Put { item: quiver, at: Place::Pack { member, slot: 0 } });
+        world.trigger(Put { item: quiver, at: Place::packed(member, 0) });
         world.flush();
         world.run_system_once(weigh).unwrap();
         assert_eq!(world.get::<Burden>(member).unwrap().weight, 200);
@@ -2301,10 +2265,10 @@ mod tests {
     /// A member whose pack is full, with `arrows` in the first slot.
     fn full_pack(world: &mut World, member: Entity, arrows: u16) -> Entity {
         let quiver = new(world, ARROWS, arrows);
-        world.trigger(Put { item: quiver, at: Place::Pack { member, slot: 0 } });
+        world.trigger(Put { item: quiver, at: Place::packed(member, 0) });
         for slot in 1..PACK_SLOTS {
             let bow = new(world, BOW, 1);
-            world.trigger(Put { item: bow, at: Place::Pack { member, slot } });
+            world.trigger(Put { item: bow, at: Place::packed(member, slot) });
         }
         world.flush();
         quiver
@@ -2398,7 +2362,7 @@ mod tests {
         world.entity_mut(part).insert(Count { of: 97, limit: 100 });
         for slot in 1..PACK_SLOTS {
             let spare = new(&mut world, BOW, 1);
-            world.trigger(Put { item: spare, at: Place::Pack { member, slot } });
+            world.trigger(Put { item: spare, at: Place::packed(member, slot) });
         }
         fill_pool(&mut world);
         take(&mut world, vec![(arrows, 5)]);

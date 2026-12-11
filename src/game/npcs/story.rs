@@ -634,18 +634,15 @@ pub(super) fn slain(
 /// The story has something to say of an item the party takes up (retail
 /// `UpdateFactsAfterAcquiringItem`): what the table gives for it befalls.
 pub(super) fn taken_up(
-    taken: On<Add<crate::game::items::Owned>>,
-    items: Query<&crate::game::items::Item>,
+    taken: On<crate::game::items::Acquired>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
-) -> Result {
-    let item = items.get(taken.entity)?;
-    let rows = FACTS.taken.get(&item.0.0).into_iter().flatten();
+) {
+    let rows = FACTS.taken.get(&taken.0.0).into_iter().flatten();
     for row in unfold(rows, None, &readings, &story, &factions) {
         row.clone().apply(&mut commands);
     }
-    Ok(())
 }
 
 /// Every hostile monster of the level dies, as anything killed does.

@@ -232,12 +232,7 @@ fn protection(
         now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
 
         let counts = |part| part != ArmourPart::VsPenetration && (about || WORN.contains(&part));
-        let sum: i32 = now
-            .0
-            .iter()
-            .filter(|&(part, _)| counts(part))
-            .map(|(_, value)| value)
-            .sum();
+        let sum: i32 = now.0.iter().filter(|&(part, _)| counts(part)).map(|(_, value)| value).sum();
         let unseated = conditions.unseats(traits.0);
         let total = if unseated { sum.min(-5) } else { sum };
         let pierced = if about { modifiers.laid.penetration } else { 0 };
@@ -296,7 +291,7 @@ mod tests {
     use crate::content::items::{EquipClass, ItemDefinition};
     use crate::game::actors::Settle;
     use crate::game::characters::Lasting;
-    use crate::game::items::{Worn, make};
+    use crate::game::items::{CarriedAt, CarriedBy, make};
     use bevy::ecs::system::RunSystemOnce;
 
     /// A world that settles bodies, and a Mage in it.
@@ -320,7 +315,7 @@ mod tests {
             })
             .unwrap();
         world.flush();
-        world.entity_mut(item).insert(Worn { by: member, slot });
+        world.entity_mut(item).insert(CarriedBy { member, at: CarriedAt::Worn(slot) });
     }
 
     fn settled(app: &mut App, member: Entity) -> (ArmourParts, Armour) {

@@ -103,12 +103,12 @@ pub fn companion(
     };
     for (slot, item) in t.equipment.iter().enumerate() {
         if let Some(item) = item {
-            made(item, Place::Slot { member, slot: EquipSlot::from_usize(slot) }, rng);
+            made(item, Place::worn(member, EquipSlot::from_usize(slot)), rng);
         }
     }
     for (slot, item) in t.backpack.iter().enumerate() {
         if let Some(item) = item {
-            made(item, Place::Pack { member, slot }, rng);
+            made(item, Place::packed(member, slot), rng);
         }
     }
 }
@@ -294,7 +294,7 @@ mod tests {
     use crate::content::species::{MonsterCatalog, Species};
     use crate::game::actors::time::{Elapsed, Pace};
     use crate::game::characters::{Condition, Gender, Lasting, Profession};
-    use crate::game::items::{Burden, Packed, Worn};
+    use crate::game::items::{Burden, CarriedAt, CarriedBy};
     use crate::game::party::body::PartyBody;
     use crate::game::time::Ticks;
     use crate::game::world::population::{MonsterBodies, ScaledBody};
@@ -530,10 +530,32 @@ mod tests {
         world.flush();
         assert!(!world.entity(companion).contains::<PartyMember>());
         assert!(world.entity(companion).contains::<Disabled>(), "set aside again");
-        assert_eq!(world.get::<Worn>(ring).map(|worn| worn.by), Some(companion), "bound");
-        assert_eq!(world.get::<Worn>(charm).map(|worn| worn.by), Some(companion), "wanted");
-        assert_eq!(world.get::<Packed>(arrows).map(|packed| packed.by), Some(companion));
-        assert!(world.get::<Worn>(sword).is_none() && world.get::<Packed>(potion).is_none());
+        assert_eq!(
+            world
+                .get::<CarriedBy>(ring)
+                .filter(|held| matches!(held.at, CarriedAt::Worn(_)))
+                .map(|held| held.member),
+            Some(companion),
+            "bound"
+        );
+        assert_eq!(
+            world
+                .get::<CarriedBy>(charm)
+                .filter(|held| matches!(held.at, CarriedAt::Worn(_)))
+                .map(|held| held.member),
+            Some(companion),
+            "wanted"
+        );
+        assert_eq!(
+            world
+                .get::<CarriedBy>(arrows)
+                .filter(|held| matches!(held.at, CarriedAt::Packed(_)))
+                .map(|held| held.member),
+            Some(companion)
+        );
+        assert!(
+            world.get::<CarriedBy>(sword).is_none() && world.get::<CarriedBy>(potion).is_none()
+        );
         let pooled = world.run_system_once(move |items: Items| items.pool(party).to_vec()).unwrap();
         assert_eq!(pooled.len(), 2);
         assert!(pooled.contains(&sword) && pooled.contains(&potion));

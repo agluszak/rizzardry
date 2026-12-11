@@ -237,10 +237,14 @@ fn price(
 /// Whether the party has the item to sell or give: in its pool, or in a
 /// pack of one of its members (worn items are not for sale).
 pub fn for_sale(item: Entity, roster: &PartyRoster, held: &Items) -> Result<(), TradeError> {
-    match held.place(item) {
-        Some(Place::Pool { .. }) => Ok(()),
-        Some(Place::Pack { member, .. }) if roster.contains(&member) => Ok(()),
-        _ => Err(TradeError::StaleSelection),
+    if held.pooled(item)
+        || held.carried_at(item).is_some_and(|(member, at)| {
+            matches!(at, crate::game::items::CarriedAt::Packed(_)) && roster.contains(&member)
+        })
+    {
+        Ok(())
+    } else {
+        Err(TradeError::StaleSelection)
     }
 }
 fn quantity(d: &ItemDefinition, asked: u32, available: u32) -> Result<(), TradeError> {

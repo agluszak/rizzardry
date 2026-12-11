@@ -412,8 +412,8 @@ impl Cell {
     /// The place the cell stands for: the pool scrolled to `pool_start`.
     fn place(self, member: Entity, pool_start: usize) -> Place {
         match self {
-            Self::Slot(slot) => Place::Slot { member, slot },
-            Self::Pack(slot) => Place::Pack { member, slot },
+            Self::Slot(slot) => Place::worn(member, slot),
+            Self::Pack(slot) => Place::packed(member, slot),
             Self::Pool(index) => Place::Pool { row: pool_start + index },
         }
     }
@@ -426,11 +426,10 @@ impl Cell {
         party: Entity,
         pool_start: usize,
     ) -> Option<Entity> {
-        match self.place(member, pool_start) {
-            Place::Slot { slot, .. } => held.worn(member, slot),
-            Place::Pack { slot, .. } => held.pack(member)[slot],
-            Place::Pool { row } => held.pool(party).get(row).copied(),
-            _ => None,
+        match self {
+            Self::Slot(slot) => held.worn(member, slot),
+            Self::Pack(slot) => held.pack(member)[slot],
+            Self::Pool(index) => held.pool(party).get(pool_start + index).copied(),
         }
     }
 

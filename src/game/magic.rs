@@ -502,8 +502,8 @@ pub(crate) mod tests {
             world.flush();
             item
         };
-        let potion_id = made(world, ItemId(0), 2, Place::Pack { member, slot: 0 });
-        let wand_id = made(world, ItemId(1), 1, Place::Slot { member, slot: EquipSlot::Misc1 });
+        let potion_id = made(world, ItemId(0), 2, Place::packed(member, 0));
+        let wand_id = made(world, ItemId(1), 1, Place::worn(member, EquipSlot::Misc1));
         crate::game::party::roster::test_party(world, &[member]);
         world.spawn(crate::game::world::level::Level::test(default()));
         world.spawn((
@@ -608,7 +608,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         world.flush();
-        world.trigger(Put { item, at: Place::Pack { member, slot: 0 } });
+        world.trigger(Put { item, at: Place::packed(member, 0) });
         world.flush();
         crate::game::party::roster::test_party(world, &[member]);
         world.spawn(crate::game::world::level::Level::test(default()));
@@ -759,7 +759,7 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             world.flush();
-            world.trigger(Put { item: stack_id, at: Place::Pack { member: user, slot: 0 } });
+            world.trigger(Put { item: stack_id, at: Place::packed(user, 0) });
             world.flush();
             let mut ailing = crate::game::characters::Conditions::default();
             ailing.afflict(Condition::Asleep, Lasting::Rounds(8));

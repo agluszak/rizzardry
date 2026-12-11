@@ -630,7 +630,7 @@ mod tests {
     use crate::game::actors::Settle;
     use crate::game::characters::{Calling, Training, born};
     use crate::game::inventory::EquipSlot;
-    use crate::game::items::{Worn, make};
+    use crate::game::items::{CarriedAt, CarriedBy, make};
     use bevy::ecs::system::RunSystemOnce;
 
     fn weapon(id: u16, class: EquipClass, skill: Skill) -> ItemDefinition {
@@ -678,7 +678,7 @@ mod tests {
                 })
                 .unwrap();
             world.flush();
-            world.entity_mut(item).insert(Worn { by: member, slot });
+            world.entity_mut(item).insert(CarriedBy { member, at: CarriedAt::Worn(slot) });
         }
         world.run_schedule(Settle);
         world.run_schedule(Settle);
