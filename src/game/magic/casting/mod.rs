@@ -12,7 +12,7 @@ mod deed;
 mod means;
 use bevy::prelude::*;
 
-pub use self::means::{goes_again, resolvable, usable_item, usable_items};
+pub use self::means::{goes_again, resolvable, usable_item};
 pub use super::aim::reaches;
 use super::may::Refusal;
 use super::reach::{Aim, Marked};

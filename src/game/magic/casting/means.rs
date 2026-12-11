@@ -10,14 +10,13 @@ use bevy::prelude::*;
 use super::MagicChoice;
 use crate::content::characters::Skill;
 use crate::content::items::UseType;
-use crate::content::spells::{PowerChoice, SpellDefinition, SpellId, Working};
+use crate::content::spells::{PowerChoice, SpellDefinition, Working};
 use crate::game::actors::{CanFight, KeepsAlchemy, Modifiers, Skills, UsableSkills};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
 };
 use crate::game::combat::monster::slot::SlotOf;
 use crate::game::combat::{Battle, Round};
-use crate::game::data::Catalogs;
 use crate::game::difficulty::Difficulty;
 use crate::game::items::{Burden, Casts, Items};
 use crate::game::magic::castable::{Learned, LearnedCaster, affordable, silenced};
@@ -398,43 +397,16 @@ pub fn resolvable(spell: &SpellDefinition) -> bool {
     crate::game::hits::definitions::row(spell).is_some() || spell.facts.working.is_some()
 }
 
-/// The spells and items an actor could use: what menus offer. Execution
-/// validates again.
-pub fn usable_items(
-    member: Entity,
-    (user, attributes, skills): (
-        (&Calling, &Birth),
-        &crate::game::actors::Attributes,
-        &crate::game::actors::Skills,
-    ),
-    held: &Items,
-    content: &Catalogs,
-) -> Vec<(Entity, SpellId)> {
-    held.carried(member)
-        .filter_map(|item| {
-            let worn = held.slot(item).is_some_and(|slot| slot.is_active());
-            Some((item, usable_item((user, attributes, skills), item, held, content, worn)?))
-        })
-        .collect()
-}
-
-/// The spell an item casts for `character`, if they can use it now: one
-/// they may activate (worn, if it must be), with a charge left, whose
-/// effect the game resolves.
+/// Whether the caster can activate this item, with a charge left and an
+/// effect the game resolves. The cast itself checks what the party is doing.
 pub fn usable_item(
-    (user, attributes, skills): (
-        (&Calling, &Birth),
-        &crate::game::actors::Attributes,
-        &crate::game::actors::Skills,
-    ),
+    (user, attributes, skills): ((&Calling, &Birth), &crate::game::actors::Attributes, &Skills),
     item: Entity,
     held: &Items,
-    content: &Catalogs,
-    worn: bool,
-) -> Option<SpellId> {
-    let cast = held.casts(item)?;
-    (may::activates(cast, worn, user, attributes, skills)
+    spell: &SpellDefinition,
+) -> bool {
+    let worn = held.slot(item).is_some_and(|slot| slot.is_active());
+    held.casts(item).is_some_and(|cast| may::activates(cast, worn, user, attributes, skills))
         && held.charges(item) != Some(0)
-        && resolvable(content.spells.get(cast.spell)?))
-    .then_some(cast.spell)
+        && resolvable(spell)
 }
