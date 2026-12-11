@@ -274,20 +274,6 @@ pub enum Entry {
     Travel,
 }
 
-/// The definitions of the levels that own entities: what a placed prop,
-/// emitter or other authored thing is, read where its level keeps it.
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct OwnedDefinitions<'w, 's> {
-    levels: Query<'w, 's, &'static Level>,
-    definitions: Res<'w, Assets<LevelDefinition>>,
-}
-
-impl OwnedDefinitions<'_, '_> {
-    pub fn of(&self, owner: &LevelOwned) -> Option<&LevelDefinition> {
-        self.definitions.get(&self.levels.get(owner.0).ok()?.definition)
-    }
-}
-
 /// The level being played, and its geometry.
 #[derive(SystemParam)]
 pub struct PlayedLevel<'w, 's> {
@@ -308,6 +294,14 @@ impl PlayedLevel<'_, '_> {
     /// A level's definition, by the level.
     pub fn of(&self, level: Entity) -> Option<&LevelDefinition> {
         self.definitions.get(&self.levels.get(level).ok()?.definition)
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.played.as_deref().map(|(_, level)| level.path.as_str())
+    }
+
+    pub fn spot(&self, name: &str) -> Option<Vec3> {
+        self.definition()?.spot(name)
     }
 
     pub fn view_distance(&self) -> Option<f32> {

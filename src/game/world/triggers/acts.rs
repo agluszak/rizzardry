@@ -12,14 +12,14 @@ use super::{
 use crate::content::level::{Animation, Arrival, StateChange};
 use crate::game::rng::GameRng;
 use crate::game::world::level::LevelOwned;
-use crate::game::world::level::OwnedDefinitions;
+use crate::game::world::level::PlayedLevel;
 use crate::game::world::particles::Emitter;
 use crate::game::world::props::{Prop, PropMotion};
 
 pub(super) fn idle(
     In((device, doing, play_sound)): In<(Entity, Doing, bool)>,
     devices: Query<(&Device, &LevelOwned, Option<&Reach>)>,
-    definitions: OwnedDefinitions,
+    definitions: PlayedLevel,
     mut effects: MessageWriter<TriggerEffect>,
 ) {
     if play_sound
@@ -63,7 +63,7 @@ pub(super) fn zone(
 pub(super) fn dial(
     In((device, doing)): In<(Entity, Doing)>,
     mut dials: Query<(&Device, &Prop, &mut DialState, &mut PropMotion, &LevelOwned)>,
-    definitions: OwnedDefinitions,
+    definitions: PlayedLevel,
     mut levels: Query<&mut LevelState>,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
@@ -101,7 +101,7 @@ pub(super) fn dial(
 pub(super) fn door(
     In((device, doing, open_only)): In<(Entity, Doing, bool)>,
     mut doors: Query<(&Prop, &LevelOwned, &mut DoorState, &mut PropMotion, &mut TriggerState)>,
-    definitions: OwnedDefinitions,
+    definitions: PlayedLevel,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) {
@@ -136,7 +136,7 @@ pub(in crate::game::world) fn animate(
         &mut TriggerState,
         Option<&mut DoorState>,
     )>,
-    definitions: OwnedDefinitions,
+    definitions: PlayedLevel,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) {

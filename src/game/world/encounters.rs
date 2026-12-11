@@ -515,7 +515,7 @@ fn spawn_encounter(
     characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::Npc>)>,
     obstacles: WorldObstacles,
     definitions: Res<Assets<MonsterBody>>,
-    level_data: super::level::OwnedDefinitions,
+    level_data: super::level::PlayedLevel,
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
     clock: Res<GameClock>,
     difficulty: Res<Difficulty>,
@@ -542,7 +542,7 @@ fn spawn_encounter(
             (calling.level(), companion)
         }),
     ));
-    let Some(level) = level_data.of(owner) else { return Ok(()) };
+    let Some(level) = level_data.of(owner.0) else { return Ok(()) };
     let table = &level.encounters.tables[generator.table];
     let Some(chosen) = choose_entry(table, party_level, night(&clock), &mut rng) else {
         return Ok(());

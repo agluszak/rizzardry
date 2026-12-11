@@ -56,7 +56,7 @@ pub fn key_transform(key: &PathKey) -> Transform {
 
 /// Each detailed part's rest transform and its path poses.
 pub fn part_transforms(prop: &Prop) -> Vec<(Transform, Vec<Transform>)> {
-    prop.detailed_parts()
+    prop.parts
         .iter()
         .map(|part| match part.path.as_deref().or(prop.path.as_deref()) {
             Some(path) if !path.is_empty() => {

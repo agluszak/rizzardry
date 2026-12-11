@@ -15,7 +15,6 @@ use super::{ActorId, Alias, CompanionOf, Embodied, Npc, NpcAssets, People, Where
 use crate::content::characters::{Attribute, Profession, Race, Skill};
 use crate::content::factions::Faction;
 use crate::content::items::ItemId;
-use crate::content::level::LevelDefinition;
 use crate::content::npcs::*;
 use crate::game::actors::Places;
 use crate::game::characters::{Birth, Calling, Condition, Lasting, Training, Vitals};
@@ -798,7 +797,7 @@ pub(super) fn befalls_the_level(
     monsters: Query<(Entity, &Monster, &GroupMember)>,
     leading: Query<(), With<crate::game::world::identify::Leads>>,
     positions: Query<&Position>,
-    spots: Spots,
+    spots: PlayedLevel,
     (content, mut rng): (Res<Catalogs>, ResMut<GameRng>),
     mut emitters: Query<&mut Emitter>,
     mut effects: MessageWriter<TriggerEffect>,
@@ -845,7 +844,7 @@ pub(super) fn befalls_the_level(
         // is.
         LevelAct::GroupDrops(species, item) => {
             let at = first(species).and_then(|(leader, ..)| positions.get(leader).ok());
-            if let (Some(at), Some(level)) = (at, spots.level()) {
+            if let (Some(at), Some(level)) = (at, spots.entity()) {
                 let definition = &content.items[ItemId(*item)];
                 let amount = roll_amount(definition, &mut rng, true);
                 let item = make(&mut commands, definition, amount, false);
@@ -862,7 +861,7 @@ pub(super) fn befalls_the_level(
             }
         }
         LevelAct::GroupMoved(species, spot) => {
-            if let (Some((leader, ..)), Some(at)) = (first(species), spots.named(spot)) {
+            if let (Some((leader, ..)), Some(at)) = (first(species), spots.spot(spot)) {
                 commands.entity(leader).insert(Position(at));
             }
         }
@@ -921,7 +920,7 @@ pub(super) fn befalls_the_level(
             let path = spots.definition().and_then(|definition| {
                 definition.camera_paths.iter().position(|p| p.name.eq_ignore_ascii_case(name))
             });
-            if let (Some(path), Some(level)) = (path, spots.level()) {
+            if let (Some(path), Some(level)) = (path, spots.entity()) {
                 commands.entity(level).insert(PendingPartyMove(PartyMove::Fly(path)));
             }
         }
@@ -951,7 +950,7 @@ pub(super) fn befalls_the_level(
             commands.spawn(Due { when: When::After(timer), rows: rows.clone() });
         }
         LevelAct::LookAtSpot(spot) => {
-            if let Some(at) = spots.named(spot) {
+            if let Some(at) = spots.spot(spot) {
                 commands.trigger(LookAt { at });
             }
         }
@@ -966,11 +965,11 @@ pub(super) fn befalls_the_level(
             let person = content.species.kind(*species).and_then(|kind| kind.npc);
             match (person, spots.path()) {
                 (Some(id), Some(map)) => {
-                    Consequence::Person(PersonAct::StandsHere(id.0, map, spot.clone()))
+                    Consequence::Person(PersonAct::StandsHere(id.0, map.to_owned(), spot.clone()))
                         .apply(&mut commands);
                 }
                 (None, _) => {
-                    if let Some(level) = spots.level() {
+                    if let Some(level) = spots.entity() {
                         commands.spawn((
                             Coming {
                                 species: *species,
@@ -990,7 +989,7 @@ pub(super) fn befalls_the_level(
         }
         // At a point given in the original's units.
         LevelAct::SpawnItemAt(item, (x, y, z)) => {
-            if let Some(level) = spots.level() {
+            if let Some(level) = spots.entity() {
                 let at = Vec3::new(*x, *y, -*z) / crate::content::UNITS_PER_METRE;
                 let definition = &content.items[ItemId(*item)];
                 let amount = roll_amount(definition, &mut rng, true);
@@ -999,7 +998,7 @@ pub(super) fn befalls_the_level(
             }
         }
         LevelAct::SpawnItem(item, spot) => {
-            if let (Some(at), Some(level)) = (spots.named(spot), spots.level()) {
+            if let (Some(at), Some(level)) = (spots.spot(spot), spots.entity()) {
                 let definition = &content.items[ItemId(*item)];
                 let amount = roll_amount(definition, &mut rng, true);
                 let item = make(&mut commands, definition, amount, true);
@@ -1016,7 +1015,7 @@ pub(super) fn befalls_someone(
     In(row): In<PersonAct>,
     (people, who): (Query<Person>, People),
     conversations: Query<(Entity, &Conversation)>,
-    (spots, places): (Spots, Places),
+    (spots, places): (PlayedLevel, Places),
     (content, clock, mut rng): (Res<Catalogs>, Res<GameClock>, ResMut<GameRng>),
     (mut assets, deliveries): (ResMut<NpcAssets>, Query<(Entity, &Delivery)>),
     mut remarks: MessageWriter<PartyRemark>,
@@ -1054,8 +1053,8 @@ pub(super) fn befalls_someone(
         // they stand nowhere.
         PersonAct::Drops(kind, item, spot) => {
             let body = of_kind(kind, &people).and_then(|(_, body)| body);
-            let at = body.map(|body| places.of(body).feet).or_else(|| spots.named(spot));
-            if let (Some(at), Some(level)) = (at, spots.level()) {
+            let at = body.map(|body| places.of(body).feet).or_else(|| spots.spot(spot));
+            if let (Some(at), Some(level)) = (at, spots.entity()) {
                 let definition = &content.items[ItemId(*item)];
                 let amount = roll_amount(definition, &mut rng, true);
                 let item = make(&mut commands, definition, amount, true);
@@ -1068,7 +1067,7 @@ pub(super) fn befalls_someone(
             }
         }
         PersonAct::Moved(kind, spot) => {
-            if let (Some((_, Some(body))), Some(at)) = (of_kind(kind, &people), spots.named(spot)) {
+            if let (Some((_, Some(body))), Some(at)) = (of_kind(kind, &people), spots.spot(spot)) {
                 commands.entity(body).insert(Position(at));
             }
         }
@@ -1307,32 +1306,6 @@ fn leave(actor: Entity, people: &Query<Person>, commands: &mut Commands) {
     commands.entity(actor).insert(Whereabouts::Gone);
     if let Some(body) = person.body {
         commands.entity(body.0).despawn();
-    }
-}
-
-/// The named spots of the level the party is in.
-#[derive(SystemParam)]
-pub(super) struct Spots<'w, 's> {
-    played: Option<Single<'w, 's, (Entity, &'static Level), With<InPlay>>>,
-    definitions: Res<'w, Assets<LevelDefinition>>,
-}
-
-impl Spots<'_, '_> {
-    fn level(&self) -> Option<Entity> {
-        self.played.as_deref().map(|&(level, _)| level)
-    }
-
-    fn definition(&self) -> Option<&LevelDefinition> {
-        let (_, level) = self.played.as_deref()?;
-        self.definitions.get(&level.definition)
-    }
-
-    fn path(&self) -> Option<String> {
-        self.played.as_deref().map(|(_, level)| level.path.clone())
-    }
-
-    fn named(&self, name: &str) -> Option<Vec3> {
-        self.definition()?.spot(name)
     }
 }
 

@@ -540,7 +540,7 @@ pub(super) async fn build_props(
     for (prop_index, prop) in source.enumerate() {
         let mut parts = Vec::new();
         for (part_index, (part, (transform, _))) in
-            prop.detailed_parts().iter().zip(part_transforms(prop)).enumerate()
+            prop.parts.iter().zip(part_transforms(prop)).enumerate()
         {
             let record = &part.mesh.frames[part.mesh.first_frame];
             let mut part_materials = Vec::with_capacity(record.materials.len());
@@ -763,7 +763,7 @@ impl AssetLoader for PvlDefinitionLoader {
                 face_camera: prop.face_camera,
                 frames_per_second: prop.frames_per_second,
                 parts: prop
-                    .detailed_parts()
+                    .parts
                     .iter()
                     .zip(part_transforms(prop))
                     .map(|(part, (transform, keys))| PropModelPart {
@@ -919,7 +919,7 @@ mod tests {
             slots: vec![],
             location: [0.0; 3],
             frames_per_second: 10.0,
-            channels: Default::default(),
+            parts: Vec::new(),
             path: None,
             trigger: Some(trigger.clone()),
         };

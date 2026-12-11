@@ -1,6 +1,7 @@
 //! Fog, clear colour and sky light from the level environment and the time
 //! of day.
 
+use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::prelude::*;
 
 use crate::content::level::LevelGeometry;
@@ -74,45 +75,20 @@ pub(super) fn actor_light(
 #[derive(Component, Debug)]
 pub struct LevelAppearance(pub Handle<LevelGeometry>);
 
-/// On an entry being prepared: its appearance, loading alongside it.
-#[derive(Component, Debug)]
-pub struct PreparedAppearance(Handle<LevelGeometry>);
-
-/// Start loading an entry's appearance while gameplay prepares it, so it
-/// is likely ready when the level commits. It never holds the entry: a
-/// level whose looks are late shows them when they arrive
-/// ([`attach_level_visuals`]).
-pub fn prepare_appearance(
+/// Keep the same appearance handle from preparation through play.
+pub fn request_appearance(
     mut commands: Commands,
-    entries: Query<(Entity, &Destination), Without<PreparedAppearance>>,
+    levels: Query<(Entity, AnyOf<(&Destination, &Level)>), Without<LevelAppearance>>,
     assets: Res<AssetServer>,
 ) {
-    for (entity, destination) in &entries {
-        let handle = assets.load(crate::content::paths::retail(&destination.level.path));
-        commands.entity(entity).insert(PreparedAppearance(handle));
+    for (entity, (entry, level)) in &levels {
+        let path = level.map(|level| &level.path).or_else(|| entry.map(|entry| &entry.level.path));
+        if let Some(path) = path {
+            commands
+                .entity(entity)
+                .insert(LevelAppearance(assets.load(crate::content::paths::retail(path))));
+        }
     }
-}
-
-/// Request an active level's render payload as it becomes active: the
-/// appearance its entry prepared, or (for a level entered without a
-/// renderer's preparation) loading it now. Building it waits for the asset
-/// ([`attach_level_visuals`]).
-pub fn request_level_visuals(
-    add: On<Add<Level>>,
-    mut commands: Commands,
-    levels: Query<(&Level, Option<&PreparedAppearance>)>,
-    assets: Res<AssetServer>,
-) -> Result {
-    let (level, prepared) = levels.get(add.entity)?;
-    let handle = prepared.map_or_else(
-        || assets.load(crate::content::paths::retail(&level.path)),
-        |prepared| prepared.0.clone(),
-    );
-    commands
-        .entity(add.entity)
-        .remove::<PreparedAppearance>()
-        .insert((LevelAppearance(handle), Visibility::default()));
-    Ok(())
 }
 
 /// The render inputs applied to this camera. A replacement camera needs its
@@ -126,7 +102,7 @@ pub struct AppliedEnvironment(AssetId<LevelGeometry>, u8);
 /// with the phase's sky light.
 pub fn apply_environment(
     clock: Res<GameClock>,
-    level: Single<Ref<LevelAppearance>>,
+    level: Single<Ref<LevelAppearance>, With<Level>>,
     geometry: Res<Assets<LevelGeometry>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut clear: ResMut<ClearColor>,
@@ -185,7 +161,10 @@ pub struct LevelVisuals;
 /// prop part's meshes under the part, and sprites turning to the view.
 pub fn attach_level_visuals(
     mut commands: Commands,
-    levels: Query<(Entity, &LevelAppearance, Option<&LevelEntities>), Without<LevelVisuals>>,
+    levels: Query<
+        (Entity, &LevelAppearance, Option<&LevelEntities>),
+        (With<Level>, Without<LevelVisuals>),
+    >,
     geometry: Res<Assets<LevelGeometry>>,
     source_materials: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<super::lighting::SceneMaterial>>,
@@ -262,4 +241,100 @@ pub fn attach_level_visuals(
             }
         }
     }
+}
+
+/// Sky fades for monsters, and switches immediately for lying items.
+#[derive(Component)]
+pub(crate) struct LightingSample {
+    monster: bool,
+    sky: f32,
+    at: Option<(Vec3, f32, Vec3)>,
+}
+
+impl LightingSample {
+    pub fn monster() -> Self {
+        Self { monster: true, sky: 0.75, at: None }
+    }
+
+    pub fn item() -> Self {
+        Self { monster: false, sky: 0.0, at: None }
+    }
+}
+
+pub(super) fn light_models(
+    time: Res<Time>,
+    clock: Res<GameClock>,
+    torch: PartyTorch,
+    hover: Res<super::hover::Hover>,
+    level: Single<
+        (Entity, &LevelAppearance, Option<Ref<crate::game::world::triggers::LightActivation>>),
+        With<crate::game::world::level::InPlay>,
+    >,
+    geometry: Res<Assets<LevelGeometry>>,
+    spatial: SpatialQuery,
+    mut models: Query<(
+        Entity,
+        &GlobalTransform,
+        &mut LightingSample,
+        &mut super::surfaces::ActorLight,
+    )>,
+) {
+    let (root, appearance, state) = level.into_inner();
+    let Some(level) = geometry.get(&appearance.0) else { return };
+    let sky = sky_now(level, &clock);
+    let torch = torch.light();
+    // Lying items pulse green when hovered (retail: 30 steps at 50ms).
+    let phase = (time.elapsed_secs() / 1.5).fract();
+    let pulse = 0.25 + 0.75 * (1.0 - (2.0 * phase - 1.0).abs());
+    for (entity, transform, mut sample, mut light) in &mut models {
+        let at = transform.translation();
+        let (target, fixed) = match sample.at {
+            Some((pos, sky, fixed))
+                if pos == at
+                    && !geometry.is_changed()
+                    && !state.as_ref().is_some_and(|s| s.is_changed()) =>
+            {
+                (sky, fixed)
+            }
+            _ => {
+                let target = if sunlit(&spatial, root, level, at) {
+                    if sample.monster { 0.75 } else { 1.0 }
+                } else {
+                    0.0
+                };
+                let fixed = actor_light(&level.lighting, state.as_deref(), at);
+                sample.at = Some((at, target, fixed));
+                (target, fixed)
+            }
+        };
+        let highlight = if sample.monster {
+            let step = 2.0 * time.delta_secs();
+            sample.sky += (target - sample.sky).clamp(-step, step);
+            Vec3::ZERO
+        } else {
+            sample.sky = target;
+            if hover.entity() == Some(entity) { Vec3::Y * pulse } else { Vec3::ZERO }
+        };
+        light.set_if_neq(super::surfaces::ActorLight {
+            sky: sky * sample.sky,
+            fixed: fixed + highlight + torch.as_ref().map_or(Vec3::ZERO, |light| light.at(at)),
+        });
+    }
+}
+/// Whether the level's `SUN` light is in sight from `at`, past the level's
+/// own geometry. A level without one has no sunlight.
+fn sunlit(spatial: &SpatialQuery, level_entity: Entity, level: &LevelGeometry, at: Vec3) -> bool {
+    level.lighting.sun.is_some_and(|sun| {
+        let Ok(direction) = Dir3::new(sun - at) else { return true };
+        spatial
+            .cast_ray_predicate(
+                at,
+                direction,
+                at.distance(sun),
+                true,
+                &SpatialQueryFilter::default(),
+                &|hit| hit == level_entity,
+            )
+            .is_none()
+    })
 }

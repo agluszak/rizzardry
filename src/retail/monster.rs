@@ -39,17 +39,22 @@ pub fn read_cycle(data: &[u8]) -> Result<MonsterCycle, DecodeError> {
     let animation = read_animation(&mut bytes, true)?;
     // The nearest level of detail is the highest non-empty channel.
     let part = animation
-        .channels
-        .iter()
-        .rev()
-        .find_map(|channel| channel.first())
+        .parts
+        .into_iter()
+        .next()
         .ok_or_else(|| bytes.invalid("monster cycle has no mesh"))?;
-    let records = &part.mesh.frames;
-    let mesh = records[0].clone();
-    let frames = match &mesh.vertices {
-        MeshVertices::Frames(frames) => frames.clone(),
+    let mut records = part.mesh.frames.into_iter();
+    let mut mesh = records.next().expect("an animated mesh has at least one frame");
+    let first = std::mem::replace(&mut mesh.vertices, MeshVertices::Static(Vec::new()));
+    let frames = match first {
+        MeshVertices::Frames(frames) => frames,
         // A few cycles store one record per frame.
-        MeshVertices::Static(_) => records.iter().map(|r| r.vertices.first().to_vec()).collect(),
+        MeshVertices::Static(first) => std::iter::once(first)
+            .chain(records.map(|record| match record.vertices {
+                MeshVertices::Static(frame) => frame,
+                MeshVertices::Frames(frames) => frames.into_iter().next().unwrap_or_default(),
+            }))
+            .collect(),
     };
     if frames.iter().any(|frame| frame.len() != frames[0].len()) {
         return Err(bytes.invalid("monster cycle frames differ in vertex count"));

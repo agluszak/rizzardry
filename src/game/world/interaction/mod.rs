@@ -93,9 +93,6 @@ const FORCE_STRENGTH: u32 = 50;
 pub struct Guarded {
     /// The lock or trap, as the level authored it.
     pub lock: Lock,
-    /// A trap's type, authored or rolled from its grade when first faced
-    /// (retail `SelectTrapType`), and then kept.
-    pub trap: Option<u8>,
     /// Game time the party last faced it.
     pub faced_at: Option<u64>,
     /// Remaining practice opportunities; leaving the panel does not reset them.
@@ -104,11 +101,11 @@ pub struct Guarded {
 
 impl Guarded {
     pub fn new(lock: Lock) -> Self {
-        let (trap, practice_left) = match lock {
-            Lock::Trap { kind, .. } => (kind, 0),
-            Lock::Pickable { difficulty } => (None, difficulty.clamp(2, 8) * 3),
+        let practice_left = match lock {
+            Lock::Trap { .. } => 0,
+            Lock::Pickable { difficulty } => difficulty.clamp(2, 8) * 3,
         };
-        Guarded { lock, trap, faced_at: None, practice_left }
+        Guarded { lock, faced_at: None, practice_left }
     }
 }
 
@@ -166,13 +163,12 @@ impl Tumbler {
 pub struct Picking {
     pub difficulty: u8,
     pub tumblers: Vec<Tumbler>,
-    picker: Option<Entity>,
 }
 
 impl Picking {
     fn new(difficulty: u8) -> Self {
         let tumblers = usize::from(difficulty).clamp(2, 8);
-        Picking { difficulty, tumblers: vec![Tumbler::Down; tumblers], picker: None }
+        Picking { difficulty, tumblers: vec![Tumbler::Down; tumblers] }
     }
 }
 
@@ -323,10 +319,11 @@ fn confront(
             news.write(LockNews::Locked);
             Work::Picking(Picking::new(difficulty))
         }
-        Lock::Trap { difficulty, .. } => {
+        Lock::Trap { difficulty, kind } => {
             let remark = guarded.faced_at.is_none_or(|at| clock.ms - at > REMARK_AGAIN_MS);
             guarded.faced_at = Some(clock.ms);
-            let trap = *guarded.trap.get_or_insert_with(|| roll_trap(difficulty, &mut rng));
+            let trap = kind.unwrap_or_else(|| roll_trap(difficulty, &mut rng));
+            guarded.lock = Lock::Trap { difficulty, kind: Some(trap) };
             news.write(LockNews::Trapped { remark });
             Work::Disarming(Disarming {
                 difficulty,
@@ -468,13 +465,10 @@ fn pick(
     if picking.tumblers.get(tumbler).is_none_or(|pin| pin.raised()) {
         return Ok(());
     }
-    if picking.picker != Some(actor) {
-        for held in &mut picking.tumblers {
-            if matches!(*held, Tumbler::Held(owner) if Some(owner) == picking.picker) {
-                *held = Tumbler::Down;
-            }
+    for pin in &mut picking.tumblers {
+        if matches!(*pin, Tumbler::Held(holder) if holder != actor) {
+            *pin = Tumbler::Down;
         }
-        picking.picker = Some(actor);
     }
     let penalty = 5 * *setting as u32;
     let chance = (skill + 5).max(penalty) - penalty;

@@ -101,7 +101,6 @@ impl Plugin for PresentationPlugin {
         .add_observer(party_view::attach_camera)
         .add_observer(monsters::remove_monster_visuals)
         .add_observer(world_items::hide_taken_items)
-        .add_observer(environment::request_level_visuals)
         .add_observer(sky::request_skies)
         .add_observer(dialog::open_travel_question)
         .add_observer(automap::close_ended_map)
@@ -233,14 +232,15 @@ impl Plugin for PresentationPlugin {
                     .after(environment::attach_level_visuals)
                     .after(monsters::build_monster_instances)
                     .after(world_items::build_world_items),
-                surfaces::tint_surfaces
-                    .after(monsters::light_monsters)
-                    .after(world_items::light_world_items),
+                surfaces::tint_surfaces.after(environment::light_models),
                 environment::apply_environment,
                 sky::shade_clouds,
                 sky::build_sky,
-                environment::prepare_appearance.before(GameplaySet::LevelActivation),
+                environment::request_appearance.before(GameplaySet::LevelActivation),
                 environment::attach_level_visuals,
+                environment::light_models
+                    .after(monsters::animate_monsters)
+                    .after(world_items::turn_world_items),
                 billboards::face_camera.after(party_view::aim_camera),
                 music::play_music,
                 (ambience::place_ambient_sounds, ambience::play_ambient_sounds).chain(),
@@ -254,7 +254,6 @@ impl Plugin for PresentationPlugin {
                     monsters::request_monster_visuals,
                     monsters::build_monster_instances,
                     monsters::animate_monsters,
-                    monsters::light_monsters,
                 )
                     .chain()
                     // A monster killed this frame starts dying this frame.
@@ -263,7 +262,6 @@ impl Plugin for PresentationPlugin {
                     world_items::show_world_items,
                     world_items::build_world_items,
                     world_items::turn_world_items,
-                    world_items::light_world_items,
                 )
                     .chain(),
             ),

@@ -48,10 +48,10 @@ impl Device {
     fn authored<'a>(
         &self,
         owner: &LevelOwned,
-        definitions: &'a super::level::OwnedDefinitions,
+        definitions: &'a super::level::PlayedLevel,
     ) -> Result<&'a crate::content::level::TriggerDefinition> {
         definitions
-            .of(owner)
+            .of(owner.0)
             .and_then(|level| level.triggers.get(self.definition))
             .ok_or_else(|| "a device has a definition".into())
     }
@@ -360,7 +360,7 @@ fn activate(
         Has<NpcSpeaker>,
     )>,
     mut doors: Query<&mut DoorState>,
-    definitions: super::level::OwnedDefinitions,
+    definitions: super::level::PlayedLevel,
     (recipients, motions): (Query<&Recipients>, Query<&PropMotion>),
     (levels, moving): (Query<&LevelState>, Query<(), With<PendingPartyMove>>),
     party: Single<(Entity, &Position), With<PartyBody>>,
@@ -483,7 +483,7 @@ fn activate(
 fn perform(
     In((device, doing)): In<(Entity, Doing)>,
     devices: Query<(&Device, &LevelOwned, Has<super::containers::Container>, Option<&Gate>)>,
-    definitions: super::level::OwnedDefinitions,
+    definitions: super::level::PlayedLevel,
     readings: crate::game::npcs::story::Readings,
     (story, factions): (
         Res<crate::game::npcs::story::StoryFacts>,
@@ -561,7 +561,7 @@ fn perform(
 fn committed(
     committed: On<Committed>,
     devices: Query<(&Device, &LevelOwned, Option<&Reach>, Option<&Recipients>)>,
-    definitions: super::level::OwnedDefinitions,
+    definitions: super::level::PlayedLevel,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
@@ -588,7 +588,7 @@ fn committed(
 fn settle(
     In((device, doing)): In<(Entity, Doing)>,
     mut devices: Query<(&Device, &mut TriggerState, &LevelOwned)>,
-    definitions: super::level::OwnedDefinitions,
+    definitions: super::level::PlayedLevel,
     mut levels: Query<(&Level, &mut LevelState)>,
     mut effects: MessageWriter<TriggerEffect>,
 ) -> Result {

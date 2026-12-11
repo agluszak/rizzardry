@@ -16,7 +16,7 @@ pub fn level_collision(octree: &[u8], level: &[u8]) -> Result<CollisionMesh, Dec
     let sections = read_sections(&mut Bytes::new(&level[compiled_level_end(level)?..]))?;
     let props = sections.props.iter().chain(&sections.bitmaps);
     for prop in props.filter(|p| p.flags & PROP_COLLIDABLE != 0) {
-        for (part, (transform, _)) in prop.detailed_parts().iter().zip(part_transforms(prop)) {
+        for (part, (transform, _)) in prop.parts.iter().zip(part_transforms(prop)) {
             let record = &part.mesh.frames[part.mesh.first_frame];
             collision.append(&record_collision(record), &transform, false);
         }

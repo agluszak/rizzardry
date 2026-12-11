@@ -30,9 +30,9 @@ impl Prop {
     pub fn model<'a>(
         &self,
         owner: &LevelOwned,
-        definitions: &'a super::level::OwnedDefinitions,
+        definitions: &'a super::level::PlayedLevel,
     ) -> Option<&'a PropModel> {
-        definitions.of(owner)?.props.get(self.definition)
+        definitions.of(owner.0)?.props.get(self.definition)
     }
 }
 
@@ -151,7 +151,7 @@ pub fn pose(keys: &[Transform], frame: f32) -> Transform {
 pub(super) fn animate_props(
     time: Res<Time>,
     mut props: Query<(&Prop, &LevelOwned, &mut PropMotion, &Children)>,
-    definitions: super::level::OwnedDefinitions,
+    definitions: super::level::PlayedLevel,
     mut parts: Query<(&PropPart, &mut Transform)>,
 ) {
     for (prop, owner, mut motion, children) in &mut props {

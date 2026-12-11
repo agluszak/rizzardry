@@ -98,7 +98,7 @@ pub fn sync_door_links(
         Or<(Changed<PropMotion>, Added<DoorLink>)>,
     >,
     links: Query<(), With<AnimationLink3d>>,
-    definitions: crate::game::world::level::OwnedDefinitions,
+    definitions: crate::game::world::level::PlayedLevel,
     navigation: Single<&LevelNavigation>,
 ) {
     for (entity, prop, owner, motion, door, children) in &doors {
