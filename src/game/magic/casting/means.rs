@@ -12,7 +12,6 @@ use crate::content::characters::Skill;
 use crate::content::items::UseType;
 use crate::content::spells::{PowerChoice, SpellDefinition, SpellId, Working};
 use crate::game::actors::{CanFight, KeepsAlchemy, Modifiers, Skills, UsableSkills};
-use crate::game::camp::Camp;
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
 };
@@ -23,11 +22,11 @@ use crate::game::difficulty::Difficulty;
 use crate::game::items::{Burden, Casts, Items};
 use crate::game::magic::castable::{Boost, FailsAt, Learned, MostPower, Silenced, StrengthFigure};
 use crate::game::magic::may::{self, Refusal, UseContext};
-use crate::game::magic::occasion::{Occupied, SpokenTo, Unsteady};
+use crate::game::magic::occasion::Occasion;
 use crate::game::magic::reach::Aim;
 use crate::game::magic::roll::{self, Pace};
 use crate::game::magic::{SpellPoints, Strength, cost, power};
-use crate::game::party::roster::{PartyMember, PartyRoster};
+use crate::game::party::roster::PartyMember;
 use crate::game::rng::GameRng;
 
 /// Whether an auto cast's caster can go again: stamina past the spell's
@@ -91,19 +90,16 @@ pub struct Means<'w, 's> {
     pools: Query<'w, 's, &'static SpellPoints>,
     victims: Query<'w, 's, (&'static Vitals, &'static Conditions, Has<PartyMember>)>,
     held: Items<'w, 's>,
-    #[allow(clippy::type_complexity)]
-    party: Single<
-        'w,
-        's,
-        (&'static UseContext, Has<Occupied>, Has<SpokenTo>, Has<Unsteady>),
-        With<PartyRoster>,
-    >,
-    camp: Option<Res<'w, Camp>>,
+    occasion: Occasion<'w, 's>,
     round: Option<Single<'w, 's, &'static Round, With<Battle>>>,
     difficulty: Res<'w, Difficulty>,
 }
 
 impl Means<'_, '_> {
+    pub(super) fn context(&self) -> UseContext {
+        self.occasion.context()
+    }
+
     /// How the round paces a roll now: a moment late in it fails more often.
     fn pace(&self) -> Pace {
         let moment = self.round.as_deref().map_or(0, |round| round.moment());
@@ -146,8 +142,6 @@ impl Means<'_, '_> {
         let Ok((learned, slot, silenced, most, ..)) = self.castables.get(choice.castable) else {
             return Some(Refusal::NoItem);
         };
-        let (&context, occupied, spoken_to, unsteady) = *self.party;
-        let camped = self.camp.is_some();
         let Ok((can_fight, member, conditions, keeps)) = self.casters.get(caster) else {
             return Some(Refusal::CannotAct);
         };
@@ -162,9 +156,20 @@ impl Means<'_, '_> {
                 None
             };
         }
+        let context = self.context();
+        let suits = |repeats| {
+            may::suits(
+                spell,
+                context,
+                self.occasion.occupied(),
+                self.occasion.camped(),
+                self.occasion.spoken_to(),
+                self.occasion.unsteady(),
+                repeats,
+            )
+        };
         if learned {
             let repeats = choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
-            let suits = may::suits(spell, context, occupied, camped, spoken_to, unsteady, repeats);
             return if !can_fight || !member {
                 Some(Refusal::CannotAct)
             } else if silenced {
@@ -175,7 +180,7 @@ impl Means<'_, '_> {
                 Some(Refusal::NoSpellPoints)
             } else if !resolvable(spell) {
                 Some(Refusal::Unsupported)
-            } else if !suits {
+            } else if !suits(repeats) {
                 Some(Refusal::WrongTime)
             } else {
                 None
@@ -196,8 +201,6 @@ impl Means<'_, '_> {
                 may::activates(casts, worn, user, attributes, skills)
             })
         };
-        let suits =
-            |spell| may::suits(spell, context, occupied, camped, spoken_to, unsteady, false);
         if pooled && context == UseContext::Combat {
             Some(Refusal::CannotUse)
         } else if conditions.has(Condition::Silenced)
@@ -215,7 +218,7 @@ impl Means<'_, '_> {
                 Some(Refusal::NoCharges)
             } else if !resolvable(spell) {
                 Some(Refusal::Unsupported)
-            } else if !suits(spell) {
+            } else if !suits(false) {
                 Some(Refusal::WrongTime)
             } else {
                 None

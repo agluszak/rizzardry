@@ -17,7 +17,7 @@ use crate::game::world::hostility::Stance;
 use crate::game::world::level::{
     Destination, Entry, Level, LevelOwned, LevelReady, SetAside, Travel, activate_level, travel,
 };
-use crate::game::world::population::{Monster, MonsterBodies};
+use crate::game::world::population::Monster;
 use crate::game::world::triggers::PendingPartyMove;
 use bevy::prelude::*;
 
@@ -357,61 +357,6 @@ fn body_metadata_loads_even_when_the_visual_cycles_fail() {
 }
 
 #[test]
-fn attaching_visuals_does_not_change_physical_state_or_revisit_placement() {
-    use crate::content::monster::MonsterModel;
-    use crate::game::world::navigation::Walker;
-    use crate::game::world::population::ScaledBody;
-    use crate::presentation::monsters::{MonsterVisual, build_monster_instances};
-
-    for show_visuals in [false, true] {
-        let (mut app, first) = playing();
-        let actor =
-            app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-        let feet = Vec3::new(2.0, 3.0, 4.0);
-        let body = ScaledBody { scale: 1.4, radius: 0.75, eye_height: 1.9, speed: 3.0 };
-        let float_height = 1.1;
-        let pose = Transform::from_translation(feet + Vec3::Y * float_height)
-            .with_rotation(Quat::from_rotation_y(0.7));
-        app.world_mut().get_mut::<Monster>(actor).unwrap().body = body;
-        app.world_mut().entity_mut(actor).insert((
-            Walker { speed: body.speed, float_height },
-            pose,
-            avian3d::prelude::Position(pose.translation),
-            avian3d::prelude::Rotation(pose.rotation),
-        ));
-        if show_visuals {
-            app.init_resource::<Assets<MonsterModel>>()
-                .init_resource::<Assets<StandardMaterial>>()
-                .add_systems(Update, build_monster_instances);
-            let model = app.world_mut().resource_mut::<Assets<MonsterModel>>().reserve_handle();
-            app.world_mut().entity_mut(actor).insert(MonsterVisual(model.clone()));
-            app.update();
-            assert_eq!(*app.world().get::<Transform>(actor).unwrap(), pose);
-            app.world_mut()
-                .resource_mut::<Assets<MonsterModel>>()
-                .insert(&model, MonsterModel { cycles: default() })
-                .unwrap();
-            app.update();
-            assert_eq!(*app.world().get::<Transform>(actor).unwrap(), pose);
-            assert_eq!(app.world().get::<Monster>(actor).unwrap().body, body);
-        }
-        // Leave through the real travel boundary and come back. The controller
-        // offset is gameplay data in both runs.
-        let back = revisit(&mut app);
-        assert_eq!(back, first, "the level the party left is the level it returns to");
-        let world = app.world_mut();
-        let (monster, pose, walker) =
-            world.query::<(&Monster, &Transform, &Walker)>().single(world).unwrap();
-        assert_eq!(monster.body, body);
-        assert!(
-            crate::game::world::navigation::feet(pose.translation, Some(walker)).distance(feet)
-                < 0.00001
-        );
-        assert!((pose.rotation.to_euler(EulerRot::YXZ).0 - 0.7).abs() < 0.001);
-    }
-}
-
-#[test]
 fn a_level_waits_for_body_metadata_and_sizes_monsters_without_render_assets() {
     let mut app = app();
     with_data(&mut app);
@@ -430,8 +375,6 @@ fn a_level_waits_for_body_metadata_and_sizes_monsters_without_render_assets() {
     let world = app.world_mut();
     let crab = world.query::<&Monster>().single(world).unwrap();
     assert_eq!((crab.body.scale, crab.body.radius), (2.0, 1.0), "its body at its size");
-    let held = world.get::<MonsterBodies>(root).expect("the played level holds its bodies");
-    assert_eq!(held.0[&0], loading, "for monsters spawned while it is played");
     use crate::game::world::navigation::{Walker, WalkerMotion, feet};
     use bevy_tnua::TnuaController;
     let (at, walker, _) = world

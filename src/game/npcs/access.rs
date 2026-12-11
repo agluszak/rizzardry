@@ -8,7 +8,7 @@ use crate::game::{
     world::{
         ActorPose,
         hostility::{self, Stance},
-        level::{Level, LevelOwned},
+        level::{InPlay, Level, LevelOwned},
         population::Monster,
     },
 };
@@ -34,7 +34,7 @@ pub struct NpcActors<'w, 's> {
     >,
     sides: Query<'w, 's, &'static hostility::Side>,
     members: Query<'w, 's, &'static Vitals, With<PartyMember>>,
-    levels: Query<'w, 's, (Entity, &'static Level)>,
+    levels: Query<'w, 's, (Entity, &'static Level), With<InPlay>>,
     pub content: If<Res<'w, Catalogs>>,
     clock: Res<'w, GameClock>,
 }

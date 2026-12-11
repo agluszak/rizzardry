@@ -45,7 +45,6 @@ pub fn cast(
     (standings, levels): (Query<&Standing>, Query<&CasterLevels>),
     casters: Query<(&Conditions, Has<PartyMember>, Option<&SeesBlind>)>,
     underwater: Option<Single<&LevelState, With<InPlay>>>,
-    context: Single<&UseContext, With<crate::game::party::roster::PartyRoster>>,
     held: Items,
     content: Res<Catalogs>,
     mut rng: ResMut<GameRng>,
@@ -75,7 +74,7 @@ pub fn cast(
     }
     // In a fight a potion or food is taken by its user: it is at them.
     let by_user = means.item(choice.castable).is_some_and(|casts| {
-        matches!(casts.by, UseType::Potion | UseType::Food) && **context == UseContext::Combat
+        matches!(casts.by, UseType::Potion | UseType::Food) && means.context() == UseContext::Combat
     });
     let kind = if by_user { Targeting::Caster } else { spell.targeting };
     let aiming = kind.aiming();

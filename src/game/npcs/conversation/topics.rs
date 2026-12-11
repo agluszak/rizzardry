@@ -43,7 +43,7 @@ static WHERE_IS: LazyLock<WhereIs> = LazyLock::new(|| {
 });
 
 fn begins(text: &str, with: &str) -> bool {
-    text.len() >= with.len() && text[..with.len()].eq_ignore_ascii_case(with)
+    text.get(..with.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(with))
 }
 
 /// What the speaker answers when asked where a name is (retail
@@ -67,14 +67,18 @@ fn whereabouts(name: &str, speaker: &NpcDefinition, region: usize) -> Option<u16
 /// words, both; with more than two, 0x20; with none, nothing.
 fn matched(script: &DialogueScript, text: &str) -> (Option<u16>, Option<u16>) {
     let words: Vec<_> = text.split_whitespace().collect();
-    let singles: Vec<u16> = words.iter().filter_map(|word| script.topic(word)).collect();
-    match script
+    if let Some(quote) = script
         .topic(text)
         .or_else(|| words.windows(2).find_map(|pair| script.topic(&pair.join(" "))))
     {
-        Some(quote) => (Some(quote), None),
-        None if singles.len() > 2 => (Some(0x20), None),
-        None => (singles.first().copied(), singles.get(1).copied().filter(|q| *q != singles[0])),
+        return (Some(quote), None);
+    }
+    let mut singles = words.into_iter().filter_map(|word| script.topic(word));
+    let (first, second) = (singles.next(), singles.next());
+    if singles.next().is_some() {
+        (Some(0x20), None)
+    } else {
+        (first, second.filter(|&quote| Some(quote) != first))
     }
 }
 

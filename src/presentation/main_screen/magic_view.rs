@@ -33,7 +33,7 @@ use crate::game::magic::castable::{
 };
 use crate::game::magic::casting::{MagicChoice, resolvable, usable_item, usable_items};
 use crate::game::magic::may::{UseContext, usable_now};
-use crate::game::magic::occasion::SpokenTo;
+use crate::game::magic::occasion::Occasion;
 use crate::game::magic::power::AUTO as AUTO_POWER;
 use crate::game::magic::reach::Aim;
 use crate::game::magic::{MagicRequest, SpellPoints};
@@ -691,7 +691,7 @@ pub(super) fn follow_caster(
     view: Single<(Entity, &mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
     (selected, roster): (Res<super::SelectedMember>, Single<&PartyRoster>),
     able: Query<(), With<crate::game::actors::CanAct>>,
-    party: Single<(&UseContext, Has<SpokenTo>), With<PartyRoster>>,
+    occasion: Occasion,
     attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
 ) {
     let (root, mut view, casts_at, conversation_target) = view.into_inner();
@@ -714,7 +714,7 @@ pub(super) fn follow_caster(
         };
     }
     let unable = attempt.is_some() && !able.contains(view.caster);
-    let (&context, spoken_to) = *party;
+    let (context, spoken_to) = (occasion.context(), occasion.spoken_to());
     let at_attempt = (attempt.is_some(), attempt.is_some_and(|a| attempts.contains(a)));
     if unable || !fits(context, spoken_to, at_attempt, conversation_target.is_some()) {
         commands.entity(root).despawn();
@@ -741,7 +741,8 @@ pub(super) fn draw_magic_view(
     casters: Query<(Option<&Castables>, &SpellPoints)>,
     castables: Query<(Entity, &CastableSpell, &MostPower, Has<Silenced>), With<Learned>>,
     figures: Query<(&MostPower, &FailsAt)>,
-    (party, held): (Single<(Entity, &UseContext, Has<SpokenTo>), With<PartyRoster>>, Items),
+    (party, held): (Single<Entity, With<PartyRoster>>, Items),
+    occasion: Occasion,
     attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
     content: If<Res<Catalogs>>,
     (art, assets, strings): (
@@ -772,7 +773,8 @@ pub(super) fn draw_magic_view(
     let (mut view, scroll, casts_at, conversation_target) = view.into_inner();
     let attempt = casts_at.map(|casts_at| casts_at.0);
     let (spells, items) = (&content.spells, &content.items);
-    let (party, &context, spoken_to) = *party;
+    let party = *party;
+    let (context, spoken_to) = (occasion.context(), occasion.spoken_to());
     let at_attempt = (attempt.is_some(), attempt.is_some_and(|a| attempts.contains(a)));
     if !fits(context, spoken_to, at_attempt, conversation_target.is_some()) {
         return Ok(());
@@ -1072,13 +1074,15 @@ fn choose_row(
     )>,
     casters: Query<Option<&Castables>>,
     castables: Query<(Entity, &CastableSpell, &MostPower, Has<Silenced>), With<Learned>>,
-    (party, held): (Single<(Entity, &UseContext, Has<SpokenTo>), With<PartyRoster>>, Items),
+    (party, held): (Single<Entity, With<PartyRoster>>, Items),
+    occasion: Occasion,
     attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
     content: If<Res<Catalogs>>,
 ) -> Result {
     let row = rows.get(click.entity)?;
     let (mut view, casts_at, conversation_target) = view.into_inner();
-    let (party, &context, spoken_to) = *party;
+    let party = *party;
+    let (context, spoken_to) = (occasion.context(), occasion.spoken_to());
     let attempt = casts_at.map(|casts_at| casts_at.0);
     let at_attempt = (attempt.is_some(), attempt.is_some_and(|a| attempts.contains(a)));
     if !fits(context, spoken_to, at_attempt, conversation_target.is_some()) {

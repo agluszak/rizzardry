@@ -243,7 +243,7 @@ fn a_price_refused_or_beyond_the_purse_is_not_paid() {
 fn topics_are_matched_by_word() {
     let mut scene = scene(friend());
     scene.begin();
-    scene.act(|conversation| Ask { conversation, text: "dragons".into(), where_is: false });
+    scene.act(|conversation| Ask { conversation, text: "éééé".into(), where_is: false });
     let unknown = scene.hear();
     assert!(unknown == ["q35"] || unknown == ["q36"], "{unknown:?}");
     scene.act(|conversation| Ask {

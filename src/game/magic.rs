@@ -324,7 +324,7 @@ pub struct MagicPlugin;
 
 impl Plugin for MagicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((occasion::plugin, castable::plugin, casting::plugin))
+        app.add_plugins((castable::plugin, casting::plugin))
             .add_message::<MagicRequest>()
             .add_message::<casting::MagicNews>()
             .add_observer(pointcasts::answer)

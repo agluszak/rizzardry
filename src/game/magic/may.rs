@@ -2,8 +2,6 @@
 //! cast what, from what, when. A function of the facts it is about and
 //! nothing else.
 
-use bevy::prelude::*;
-
 use crate::content::items::UseType;
 use crate::content::spells::{SpellDefinition, Usable, Working};
 use crate::game::items::Casts;
@@ -29,9 +27,8 @@ pub enum Refusal {
     PlayedBadly,
 }
 
-/// Where the party is, which decides which spells suit the moment: a
-/// figure on the party, written by [`crate::game::magic::occasion`].
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where the party is, which decides which spells suit the moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UseContext {
     /// Exploring.
     #[default]

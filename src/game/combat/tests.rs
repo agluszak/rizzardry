@@ -936,9 +936,6 @@ fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     let fight = world.spawn(Battle::default()).id();
     play(world, fight, 1);
     refresh(world);
-    // The party's occasion follows the fight.
-    world.run_system_cached(crate::game::magic::occasion::follow).unwrap();
-    world.flush();
     let at = Vec3::new(0.0, 0.0, 3.0);
     let news = cast_at_spot(world, member, SpellId::SUMMON_ELEMENTAL, at);
     assert!(
