@@ -41,8 +41,9 @@ impl Default for EquipSlot {
 }
 
 /// The two slots of the weapon set in use, which attack.
-#[derive(Debug, Hash, Enum, EnumSetType)]
+#[derive(Default, Debug, Hash, Enum, EnumSetType)]
 pub enum WeaponSlot {
+    #[default]
     Primary,
     Secondary,
 }

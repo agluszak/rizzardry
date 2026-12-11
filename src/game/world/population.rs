@@ -245,11 +245,7 @@ pub struct CastChance(pub u8);
 pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     use crate::content::characters::{Attribute, Resist};
     use crate::content::species::{MonsterKind, Reach};
-    use crate::game::actors::arm::{
-        Ambushes, ArmInitiative, ArmOf, Arms, AttacksARound, BlowEffects, DamagePercent,
-        FatiguePierces, Hand, LandsOnParty, Modern, Modes, Rating, Reaches, Rolls, Slays,
-        SoundClass, Swings, Word,
-    };
+    use crate::game::actors::arm::{Arm, ArmOf, Arms, Rolls, Swings};
     use crate::game::actors::{Abilities, Kind, Level, Nature};
     use crate::game::inventory::WeaponSlot;
     use bevy::ecs::relationship::RelatedSpawner;
@@ -289,23 +285,23 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     let natural: Vec<_> = kind.attacks.clone();
     let arms = Arms::spawn(SpawnWith(move |arms: &mut RelatedSpawner<ArmOf>| {
         for swung in natural {
-            let mut arm = arms.spawn((
-                (Hand(WeaponSlot::Primary), Reaches(swung.reach), Modes(swung.modes)),
-                Rolls { dice: swung.damage, punch: swung.damage, kick: swung.damage },
-                (BlowEffects(swung.effects), Slays::default(), Rating(i32::from(swung.score))),
-                (DamagePercent(0), AttacksARound(attacks), ArmInitiative(0)),
-                (Swings { most: swings, extra: 0 }, Word(swung.word, swung.named())),
-                LandsOnParty(lands),
-            ));
-            if let Some(sound) = swung.sound_class {
-                arm.insert(SoundClass(sound));
-            }
-            if swung.tires_little() {
-                arm.insert((Modern, FatiguePierces));
-            }
-            if rogue && swung.reach <= Reach::Touch {
-                arm.insert(Ambushes);
-            }
+            arms.spawn(Arm {
+                hand: WeaponSlot::Primary,
+                reach: swung.reach,
+                modes: swung.modes,
+                rolls: Rolls { dice: swung.damage, punch: swung.damage, kick: swung.damage },
+                effects: swung.effects,
+                rating: swung.score as i32,
+                attacks,
+                swings: Swings { most: swings, extra: 0 },
+                word: Some((swung.word, swung.named())),
+                lands_on_party: Some(lands),
+                sound: swung.sound_class,
+                modern: swung.tires_little(),
+                fatigue_pierces: swung.tires_little(),
+                ambushes: rogue && swung.reach <= Reach::Touch,
+                ..default()
+            });
         }
     }));
     (

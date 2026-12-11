@@ -14,7 +14,7 @@ use super::{ACTION_SECONDS, Battle, Combatant, PartyMove, Pause, Round};
 use crate::content::characters::Trait;
 use crate::content::spells::SpellId;
 use crate::game::actors::Initiative;
-use crate::game::actors::arm::{Arms, AttacksARound, Grip, Hand, Reaches, Sword, Tempo};
+use crate::game::actors::arm::{Arm, Arms, Grip, Tempo};
 use crate::game::characters::{Calling, Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::inventory::WeaponSlot;
@@ -208,7 +208,7 @@ fn member_takes_up(
         (&Order, &crate::game::actors::Traits, &Calling, &Conditions),
         (Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Arms),
     )>,
-    arms: Query<(&Hand, &Reaches, &AttacksARound, Has<Sword>)>,
+    arms: Query<&Arm>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let ((order, traits, calling, conditions), (can_fight, own, tempo, held)) =
@@ -216,10 +216,10 @@ fn member_takes_up(
     let mut close = true;
     let mut sword_in_hand = false;
     for &arm in held.entities() {
-        let (hand, reach, attacks, sword) = arms.get(arm)?;
-        if hand.0 == WeaponSlot::Primary && attacks.0 > 0 {
-            close &= reach.0 <= crate::content::species::Reach::Short;
-            sword_in_hand |= sword;
+        let arm = arms.get(arm)?;
+        if arm.hand == WeaponSlot::Primary && arm.attacks > 0 {
+            close &= arm.reach <= crate::content::species::Reach::Short;
+            sword_in_hand |= arm.sword;
         }
     }
     let striking = tempo.attacks.values().any(|&attacks| attacks > 0);
@@ -260,14 +260,16 @@ pub(super) fn take_up_attacks(
     In(actor): In<Entity>,
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Arms)>,
-    hands: Query<(&Hand, &Grip)>,
+    hands: Query<&Arm>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let (can_fight, own, tempo, arms) = actors.get(actor)?;
     let Some(slot) = tempo.opening().filter(|_| can_fight) else { return Ok(()) };
     let mut accepted = EnumMap::default();
-    for (&Hand(slot), grip) in hands.iter_many(arms.entities()).flatten() {
-        accepted[slot] = grip.weapon();
+    for arm in hands.iter_many(arms.entities()).flatten() {
+        if let Some(grip) = arm.grip {
+            accepted[arm.hand] = grip.weapon();
+        }
     }
     commands.entity(actor).insert((
         AttacksLeft { left: tempo.attacks, due: slot },
@@ -321,7 +323,7 @@ fn revalidate(
     moment: On<Moment>,
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AcceptedWith>)>,
-    hands: Query<(&Hand, &Grip)>,
+    hands: Query<&Arm>,
     orders: Query<&Ordered>,
 ) -> Result {
     let actor = moment.actor;
@@ -329,8 +331,8 @@ fn revalidate(
     // The weapons accepted, or nothing where one was used up.
     let weapons_hold = accepted.is_none_or(|accepted| {
         let equipped = arms.into_iter().flat_map(|arms| arms.entities());
-        hands.iter_many(equipped).flatten().all(|(&Hand(slot), grip)| {
-            grip.weapon().is_none_or(|now| Some(now) == accepted.0[slot])
+        hands.iter_many(equipped).flatten().all(|arm| {
+            arm.grip.and_then(Grip::weapon).is_none_or(|now| Some(now) == accepted.0[arm.hand])
         })
     });
     if !can_fight || !weapons_hold {

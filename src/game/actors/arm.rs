@@ -39,25 +39,39 @@ impl Arms {
 }
 
 /// The hand it is; a monster's natural attacks are all its main hand's.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Hand(pub WeaponSlot);
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Arm {
+    pub hand: WeaponSlot,
+    /// Present only on party members; monsters have natural attacks.
+    pub grip: Option<Grip>,
+    pub reach: Reach,
+    pub modes: EnumSet<AttackMode>,
+    pub rolls: Rolls,
+    pub effects: AttackEffects,
+    pub slays: [Option<MonsterKind>; 2],
+    pub rating: i32,
+    pub to_hit: i32,
+    pub damage: i32,
+    pub attacks: u32,
+    pub initiative: i32,
+    pub swings: Swings,
+    pub loaded: Option<EnumSet<AttackMode>>,
+    pub critical: Option<u32>,
+    pub trains: &'static [Skill],
+    pub heft: Option<u16>,
+    pub modern: bool,
+    pub fatigue_pierces: bool,
+    pub sword: bool,
+    pub ambushes: bool,
+    pub sure_throw: bool,
+    /// Monster announcement and whether it is named.
+    pub word: Option<(AttackWord, bool)>,
+    pub lands_on_party: Option<EnumMap<BodyPart, u8>>,
+    pub sound: Option<u8>,
+}
 
-/// What a member's hand fights with now: a weapon (with the ammunition the
-/// other hand holds for it, if any), its fist, or nothing.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[require(
-    Reaches,
-    Modes,
-    Rolls,
-    BlowEffects,
-    Slays,
-    Rating,
-    ToHit,
-    DamagePercent,
-    AttacksARound,
-    ArmInitiative,
-    Swings
-)]
+/// What a party member's hand fights with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Grip {
     /// A shield, a missile, a launcher without its missile, a gun out of
     /// shots, anything else: it does not strike.
@@ -85,17 +99,9 @@ impl Grip {
     }
 }
 
-/// How far it reaches.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Reaches(pub Reach);
-
-/// The ways it strikes.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modes(pub EnumSet<AttackMode>);
-
 /// The dice its blows roll; a punch rolls the off hand's (what it holds,
 /// else its fist), a kick the main hand's fist.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rolls {
     pub dice: Dice,
     pub punch: Dice,
@@ -112,93 +118,13 @@ impl Rolls {
     }
 }
 
-/// What its blows may do besides damage.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BlowEffects(pub AttackEffects);
-
-/// The monster kinds it slays, each a die more.
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Slays(pub Vec<MonsterKind>);
-
-/// How well it strikes: a member's hand rating with five times its to-hit, a
-/// monster's attack score. What spells and conditions add is the bearer's
-/// own ([`super::AimBonus`]).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rating(pub i32);
-
-/// What its blows' dice are raised by, in percent.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DamagePercent(pub i32);
-
-/// Attacks a round with it.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AttacksARound(pub u32);
-
-/// Its initiative, added to its bearer's.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ArmInitiative(pub i32);
-
 /// Most swings an attack with it makes, before what its weapon adds (which
 /// may be negative).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Swings {
     pub most: u32,
     pub extra: i32,
 }
-
-/// The ways of a launcher's missile, from which the mode that pierces is
-/// drawn.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Loaded(pub EnumSet<AttackMode>);
-
-/// Training that adds a kill chance to its blows: the skill's points.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Critical(pub u32);
-
-/// The skills a blow of it that does damage practises.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Trains(pub &'static [Skill]);
-
-/// What swinging it weighs, for the stamina it costs.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Heft(pub u16);
-
-/// Swinging it costs stamina.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Tires;
-
-/// A modern weapon's: fatigue tells on its aim half as much.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Modern;
-
-/// Fatigue tells on its penetration too.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct FatiguePierces;
-
-/// A sword, which a Samurai's Lightning Strike needs.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Sword;
-
-/// It strikes naturally from hiding at arm's length: a Rogue's sword or
-/// dagger, a rogue kind's close attack.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Ambushes;
-
-/// A Ninja's throw: it always gets through armour when it strikes.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct SureThrow;
-
-/// How a monster's attack is announced, and whether "at" follows.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Word(pub AttackWord, pub bool);
-
-/// Where its blows land on a member, by its species' chances.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LandsOnParty(pub EnumMap<BodyPart, u8>);
-
-/// How its blows sound (a row of the hit-sound table).
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SoundClass(pub u8);
 
 /// Unarmed damage by Martial Arts level / 11 (retail
 /// `g_unarmed_damage_dice`).
@@ -224,7 +150,8 @@ fn unarmed_dice(martial_arts: u32) -> Dice {
 /// A member has two hands.
 fn grow_hands(added: On<Add<Calling>>, mut commands: Commands) {
     for slot in [WeaponSlot::Primary, WeaponSlot::Secondary] {
-        commands.spawn((ArmOf(added.entity), Hand(slot), Grip::default(), Tires));
+        commands
+            .spawn((ArmOf(added.entity), Arm { hand: slot, grip: Some(Grip::Idle), ..default() }));
     }
 }
 
@@ -272,30 +199,6 @@ fn strength_divisor(weapon: Option<&Weapon>, slot: WeaponSlot, bonus: bool) -> O
     Some(if bonus && slot == WeaponSlot::Secondary { divisor * 2 } else { divisor })
 }
 
-/// The attack bonus shown on the character sheet.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ToHit(pub i32);
-
-#[derive(bevy::ecs::query::QueryData)]
-#[query_data(mutable)]
-struct HandStats {
-    entity: Entity,
-    slot: &'static Hand,
-    grip: &'static mut Grip,
-    reaches: &'static mut Reaches,
-    modes: &'static mut Modes,
-    rolls: &'static mut Rolls,
-    effects: &'static mut BlowEffects,
-    slays: &'static mut Slays,
-    to_hit: &'static mut ToHit,
-    rating: &'static mut Rating,
-    damage: &'static mut DamagePercent,
-    attacks: &'static mut AttacksARound,
-    initiative: &'static mut ArmInitiative,
-    swings: &'static mut Swings,
-    critical: Option<&'static Critical>,
-}
-
 fn write_hands(
     members: Query<(
         Entity,
@@ -304,19 +207,17 @@ fn write_hands(
         &Skills,
         &Calling,
         &super::Abilities,
-        Ref<Traits>,
+        &Traits,
         &Burden,
     )>,
     held: Items,
     items: Query<HeldWeapon>,
-    strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
-    mut hands: Query<HandStats>,
-    mut commands: Commands,
+    mut hands: Query<&mut Arm>,
 ) -> Result {
     for (member, arms, a, skills, calling, abilities, traits, burden) in &members {
         let [main, off] = *arms.entities() else { return Err("a member has two hands".into()) };
         let [mut main, mut off] = hands.get_many_mut([main, off])?;
-        if main.slot.0 != WeaponSlot::Primary {
+        if main.hand != WeaponSlot::Primary {
             std::mem::swap(&mut main, &mut off);
         }
         let get = |slot: WeaponSlot| {
@@ -346,13 +247,9 @@ fn write_hands(
         let kick = Dice { base: fist.base + 2, ..fist };
         // A punch uses what the off hand actually holds, even if it can't
         // attack with it (retail `ResolveCharacterAttackDamage`).
-        let punch = match held.worn(member, WeaponSlot::Secondary.equip()) {
-            Some(item) => {
-                let (weapon, missile) = strikers.get(item)?;
-                weapon.map(|w| w.dice).or_else(|| missile.map(|m| m.dice)).unwrap_or_default()
-            }
-            None => fist,
-        };
+        let punch = off_item.as_ref().map_or(fist, |item| {
+            item.weapon.map(|w| w.dice).or_else(|| item.missile.map(|m| m.dice)).unwrap_or_default()
+        });
         let [strength, dexterity, senses, speed] =
             [Attribute::Strength, Attribute::Dexterity, Attribute::Senses, Attribute::Speed]
                 .map(|attribute| a[attribute] as i32);
@@ -362,7 +259,7 @@ fn write_hands(
             (main, main_grip, main_item, off_item, off_weapon),
             (off, off_grip, off_item, main_item, main_weapon),
         ] {
-            let slot = hand.slot.0;
+            let slot = hand.hand;
             let primary = slot == WeaponSlot::Primary;
             let item = item.filter(|_| grip.weapon().is_some());
             let (weapon, launcher) = item.map_or((None, None), |item| (item.weapon, item.launcher));
@@ -401,17 +298,6 @@ fn write_hands(
                 },
                 |w| shot.map_or(w.effects, |m| w.effects.with(&m.effects)),
             );
-            hand.reaches.set_if_neq(Reaches(reach));
-            hand.modes.set_if_neq(Modes(modes));
-            hand.rolls.set_if_neq(Rolls { dice, punch, kick });
-            hand.effects.set_if_neq(BlowEffects(effects));
-            hand.slays.set_if_neq(Slays(
-                [weapon.and_then(|w| w.slays), shot.and_then(|m| m.slays)]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-            ));
-
             let (mut to_hit, mut rating, mut damage, mut attacks, mut initiative, mut swings) =
                 (0, 0, 0, 0, 0, Swings::default());
             if grip.strikes() {
@@ -466,13 +352,6 @@ fn write_hands(
                 };
                 swings = Swings { most, extra: weapon.map_or(0, |w| w.extra_swings) };
             }
-            hand.to_hit.set_if_neq(ToHit(to_hit));
-            hand.rating.set_if_neq(Rating(rating));
-            hand.damage.set_if_neq(DamagePercent(damage));
-            hand.attacks.set_if_neq(AttacksARound(attacks));
-            hand.initiative.set_if_neq(ArmInitiative(initiative));
-            hand.swings.set_if_neq(swings);
-
             let critical = if !ranged {
                 Some(Skill::CriticalStrike)
             } else if matches!(skill, Skill::ModernWeapon | Skill::Bow)
@@ -484,52 +363,43 @@ fn write_hands(
             } else {
                 None
             }
-            .map(|skill| Critical(skills[skill]));
-            let mut entity = commands.entity(hand.entity);
-            if critical != hand.critical.copied() {
-                if let Some(critical) = critical {
-                    entity.insert(critical);
-                } else {
-                    entity.remove::<Critical>();
-                }
-            }
-            let grip_changed = hand.grip.set_if_neq(grip);
-            if !grip_changed && !hand.grip.is_added() && !traits.is_changed() {
-                continue;
-            }
-            entity.remove::<(Loaded, SureThrow, Heft, SoundClass, Modern, FatiguePierces, Sword, Ambushes)>();
-            if let Some(shot) = shot {
-                entity.insert(Loaded(shot.modes));
-            }
+            .map(|skill| skills[skill]);
             let thrown_criticals = traits.has(Trait::ThrownCriticals);
-            if thrown_criticals && ranged && skill == Skill::ThrowingAndSling && !sling {
-                entity.insert(SureThrow);
-            }
-            entity.insert(Trains(match (ranged, thrown_criticals) {
-                (false, _) => &[Skill::CriticalStrike, Skill::PowerStrike],
-                (true, true) => &[Skill::EagleEye, Skill::CriticalStrike],
-                (true, false) => &[Skill::EagleEye],
-            }));
-            if let Some(item) = item {
-                entity.insert(Heft(item.weight.0));
-            }
-            if let Some(sound) = weapon.map_or(Some(FIST_SOUND), |w| w.sound_class) {
-                entity.insert(SoundClass(sound));
-            }
-            if modern {
-                entity.insert(Modern);
-            } else {
-                entity.insert(FatiguePierces);
-            }
-            if skill == Skill::Sword {
-                entity.insert(Sword);
-            }
-            if traits.has(Trait::Backstab)
-                && reach <= Reach::Touch
-                && matches!(skill, Skill::Sword | Skill::Dagger)
-            {
-                entity.insert(Ambushes);
-            }
+            hand.set_if_neq(Arm {
+                hand: slot,
+                grip: Some(grip),
+                reach,
+                modes,
+                rolls: Rolls { dice, punch, kick },
+                effects,
+                slays: [weapon.and_then(|w| w.slays), shot.and_then(|m| m.slays)],
+                rating,
+                to_hit,
+                damage,
+                attacks,
+                initiative,
+                swings,
+                loaded: shot.map(|shot| shot.modes),
+                critical,
+                trains: match (ranged, thrown_criticals) {
+                    (false, _) => &[Skill::CriticalStrike, Skill::PowerStrike],
+                    (true, true) => &[Skill::EagleEye, Skill::CriticalStrike],
+                    (true, false) => &[Skill::EagleEye],
+                },
+                heft: item.map(|item| item.weight.0),
+                modern,
+                fatigue_pierces: !modern,
+                sword: skill == Skill::Sword,
+                ambushes: traits.has(Trait::Backstab)
+                    && reach <= Reach::Touch
+                    && matches!(skill, Skill::Sword | Skill::Dagger),
+                sure_throw: thrown_criticals
+                    && ranged
+                    && skill == Skill::ThrowingAndSling
+                    && !sling,
+                sound: weapon.map_or(Some(FIST_SOUND), |w| w.sound_class),
+                ..default()
+            });
         }
     }
     Ok(())
@@ -574,35 +444,25 @@ impl Furthest {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GuardReach(pub Option<Reach>);
 
-/// An actor's tempo follows its arms'.
-fn tempo_of_hands(
-    mut bearers: Query<(&Arms, &mut Tempo)>,
-    arms: Query<(&Hand, &AttacksARound, &ArmInitiative)>,
+fn summarize(
+    mut bearers: Query<(&Arms, &mut Tempo, &mut Furthest, &mut GuardReach)>,
+    arms: Query<&Arm>,
 ) -> Result {
-    for (own, mut tempo) in &mut bearers {
+    for (own, mut tempo, mut furthest, mut guard) in &mut bearers {
         let mut now = Tempo::default();
-        for &arm in own.entities() {
-            let (&Hand(slot), attacks, initiative) = arms.get(arm)?;
-            now.attacks[slot] = now.attacks[slot].max(attacks.0);
-            now.initiative[slot] = now.initiative[slot].max(initiative.0);
+        let mut reach = None;
+        let mut first = None;
+        for &entity in own.entities() {
+            let arm = arms.get(entity)?;
+            now.attacks[arm.hand] = now.attacks[arm.hand].max(arm.attacks);
+            now.initiative[arm.hand] = now.initiative[arm.hand].max(arm.initiative);
+            if arm.attacks > 0 {
+                first.get_or_insert(arm.reach);
+                reach = reach.max(Some(arm.reach));
+            }
         }
         tempo.set_if_neq(now);
-    }
-    Ok(())
-}
-
-/// How far an actor reaches, and guards from, follows its arms that strike.
-fn furthest(
-    mut bearers: Query<(&Arms, &mut Furthest, &mut GuardReach)>,
-    arms: Query<(&Reaches, &AttacksARound)>,
-) -> Result {
-    for (own, mut furthest, mut guard) in &mut bearers {
-        let mut striking = arms
-            .iter_many(own.entities())
-            .flatten()
-            .filter_map(|(reach, attacks)| (attacks.0 > 0).then_some(reach.0));
-        let first = striking.next();
-        furthest.set_if_neq(Furthest(first.into_iter().chain(striking).max()));
+        furthest.set_if_neq(Furthest(reach));
         guard.set_if_neq(GuardReach(first));
     }
     Ok(())
@@ -613,7 +473,7 @@ pub fn plugin(app: &mut App) {
     crate::game::world::aside::follows::<ArmOf>(app);
     app.add_observer(grow_hands).add_systems(
         super::Settle,
-        (write_hands, (tempo_of_hands, furthest))
+        (write_hands, summarize)
             .chain()
             .in_set(super::Written)
             .after(super::figures::skills)
@@ -683,14 +543,14 @@ mod tests {
         world.run_schedule(Settle);
         world.run_schedule(Settle);
         let hands = world.get::<Arms>(member).unwrap().entities().to_vec();
-        let slot = |hand: Entity| world.get::<Hand>(hand).unwrap().0;
+        let slot = |hand: Entity| world.get::<Arm>(hand).unwrap().hand;
         let main = *hands.iter().find(|&&hand| slot(hand) == WeaponSlot::Primary).unwrap();
         let off = *hands.iter().find(|&&hand| slot(hand) == WeaponSlot::Secondary).unwrap();
         (app, [main, off])
     }
 
-    fn get<T: Component + Clone>(app: &App, entity: Entity) -> T {
-        app.world().get::<T>(entity).unwrap().clone()
+    fn hand(app: &App, entity: Entity) -> &Arm {
+        app.world().get::<Arm>(entity).unwrap()
     }
 
     /// Retail `ResolveCharacterAttackDamage`: empty hands roll Martial Arts
@@ -701,15 +561,15 @@ mod tests {
     fn a_punch_rolls_the_dice_of_whatever_the_off_hand_holds() {
         let fighter = Profession::Fighter;
         let (app, [main, _]) = member(fighter, &[], |_| {});
-        assert_eq!(get::<Modes>(&app, main).0, EnumSet::only(AttackMode::Punch));
-        let rolls = get::<Rolls>(&app, main);
+        assert_eq!(hand(&app, main).modes, EnumSet::only(AttackMode::Punch));
+        let rolls = hand(&app, main).rolls;
         assert_eq!(rolls.punch, Dice { base: 0, count: 1, sides: 2 });
         assert_eq!(rolls.kick, Dice { base: 2, count: 1, sides: 2 });
         let (app, [main, _]) = member(fighter, &[(EquipSlot::Secondary, &shield())], |_| {});
-        assert_eq!(get::<Rolls>(&app, main).punch, Dice::default());
+        assert_eq!(hand(&app, main).rolls.punch, Dice::default());
         let arrows = arrows();
         let (app, [main, _]) = member(fighter, &[(EquipSlot::Secondary, &arrows)], |_| {});
-        assert_eq!(get::<Rolls>(&app, main).punch, arrows.damage);
+        assert_eq!(hand(&app, main).rolls.punch, arrows.damage);
     }
 
     /// Retail `CalcAttacks`: an empty off hand beside a weapon does not
@@ -723,13 +583,13 @@ mod tests {
         let train = |training: &mut Training| training.0[Skill::DualWeapons] = 40;
         let fighter = Profession::Fighter;
         let (app, [_, off]) = member(fighter, &[(EquipSlot::Primary, &sword)], train);
-        assert_eq!(get::<Grip>(&app, off), Grip::Idle);
+        assert_eq!(hand(&app, off).grip.unwrap(), Grip::Idle);
         let both = [(EquipSlot::Primary, &sword), (EquipSlot::Secondary, &dagger)];
         let (app, [main, off]) = member(fighter, &both, train);
-        assert!(get::<Grip>(&app, main).weapon().is_some());
-        assert!(get::<Grip>(&app, off).weapon().is_some());
-        assert_eq!(get::<Modes>(&app, off).0, dagger.attack_modes);
-        assert!(get::<Rating>(&app, main).0 > get::<Rating>(&app, off).0);
+        assert!(hand(&app, main).grip.unwrap().weapon().is_some());
+        assert!(hand(&app, off).grip.unwrap().weapon().is_some());
+        assert_eq!(hand(&app, off).modes, dagger.attack_modes);
+        assert!(hand(&app, main).rating > hand(&app, off).rating);
     }
 
     /// A shield keeps the off hand out; a bow without arrows cannot shoot,
@@ -742,21 +602,25 @@ mod tests {
         let ranger = Profession::Ranger;
         let shielded = [(EquipSlot::Primary, &sword), (EquipSlot::Secondary, &shield())];
         let (app, [main, off]) = member(ranger, &shielded, |_| {});
-        assert!(get::<Grip>(&app, main).strikes() && !get::<Grip>(&app, off).strikes());
+        assert!(
+            hand(&app, main).grip.unwrap().strikes() && !hand(&app, off).grip.unwrap().strikes()
+        );
         let mut bow = weapon(2, EquipClass::RangedWeapon, Skill::Bow);
         bow.kind = ItemKind::LONGBOW;
         bow.reach = Reach::Long;
         bow.damage = Dice { base: 2, count: 1, sides: 4 };
         let (app, [main, _]) = member(ranger, &[(EquipSlot::Primary, &bow)], |_| {});
-        assert_eq!(get::<Grip>(&app, main), Grip::Idle);
+        assert_eq!(hand(&app, main).grip.unwrap(), Grip::Idle);
         let mut arrows = arrows();
         arrows.effects.chances[AttackEffect::Poison] = 10;
         let loaded = [(EquipSlot::Primary, &bow), (EquipSlot::Secondary, &arrows)];
         let (app, [main, off]) = member(ranger, &loaded, |_| {});
-        assert!(get::<Grip>(&app, main).strikes() && !get::<Grip>(&app, off).strikes());
-        assert_eq!(get::<Loaded>(&app, main).0, arrows.attack_modes);
-        assert_eq!(get::<Rolls>(&app, main).dice, arrows.damage);
-        assert_eq!(get::<BlowEffects>(&app, main).0.chances[AttackEffect::Poison], 10);
+        assert!(
+            hand(&app, main).grip.unwrap().strikes() && !hand(&app, off).grip.unwrap().strikes()
+        );
+        assert_eq!(hand(&app, main).loaded.unwrap(), arrows.attack_modes);
+        assert_eq!(hand(&app, main).rolls.dice, arrows.damage);
+        assert_eq!(hand(&app, main).effects.chances[AttackEffect::Poison], 10);
         let mut app = app;
         let world = app.world_mut();
         let abilities = world.query_filtered::<&Abilities, With<Calling>>().single(world).unwrap();
@@ -766,6 +630,6 @@ mod tests {
             50 => 0,
             _ => 2 * strength - 100,
         };
-        assert_eq!(get::<DamagePercent>(&app, main).0, 20 + from_strength);
+        assert_eq!(hand(&app, main).damage, 20 + from_strength);
     }
 }

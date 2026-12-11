@@ -481,15 +481,7 @@ pub(super) fn refresh(
         crate::game::actors::Laid,
         Option<Single<Entity, With<crate::game::party::roster::Party>>>,
         Items,
-        Query<(
-            &crate::game::actors::arm::Hand,
-            &crate::game::actors::arm::Rolls,
-            &crate::game::actors::arm::DamagePercent,
-            &crate::game::actors::arm::AttacksARound,
-            &crate::game::actors::arm::Swings,
-            &crate::game::actors::arm::ToHit,
-            &crate::game::actors::arm::ArmInitiative,
-        )>,
+        Query<&crate::game::actors::arm::Arm>,
         Query<&Cursed>,
     ),
     bearers: Query<(&crate::game::actors::arm::Arms, &crate::game::actors::Initiative)>,
@@ -520,11 +512,11 @@ pub(super) fn refresh(
     // The sheet shows the primary weapon slot's numbers.
     let primary = crate::game::inventory::WeaponSlot::Primary;
     let (arms, attacks) = bearers.get(member)?;
-    let Some((_, rolls, percent, a_round, swings, to_hit, hand_initiative)) = arms
+    let Some(hand) = arms
         .entities()
         .iter()
         .filter_map(|&arm| hands.get(arm).ok())
-        .find(|(hand, ..)| hand.0 == primary)
+        .find(|hand| hand.hand == primary)
     else {
         return Ok(());
     };
@@ -717,21 +709,21 @@ pub(super) fn refresh(
                 } else {
                     match index {
                         1 => {
-                            let dice = rolls.dice;
+                            let dice = hand.rolls.dice;
                             let min = dice.base + dice.count;
                             let max = dice.base + dice.count * dice.sides;
-                            let scale = 100 + percent.0;
+                            let scale = 100 + hand.damage;
                             format!(
                                 "{}-{}",
                                 ((min * scale + 50) / 100).max(1),
                                 ((max * scale + 50) / 100).max(1)
                             )
                         }
-                        3 => a_round.0.to_string(),
-                        4 => swings.most.to_string(),
-                        5 => format!("{:+}", to_hit.0),
-                        7 => format!("{:+}%", percent.0),
-                        8 => (attacks.0 + hand_initiative.0).to_string(),
+                        3 => hand.attacks.to_string(),
+                        4 => hand.swings.most.to_string(),
+                        5 => format!("{:+}", hand.to_hit),
+                        7 => format!("{:+}%", hand.damage),
+                        8 => (attacks.0 + hand.initiative).to_string(),
                         _ => String::new(),
                     }
                 }

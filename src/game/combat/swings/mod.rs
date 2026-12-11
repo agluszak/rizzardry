@@ -15,11 +15,7 @@ use super::turn::{
 use super::{Announcement, Battle, CombatNews, Combatants, Round};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::{AttackEffects, AttackMode};
-use crate::game::actors::arm::{
-    Ambushes, Arms, BlowEffects, Critical, DamagePercent, FatiguePierces, Furthest, Grip,
-    GuardReach, Hand, Heft, LandsOnParty, Loaded, Modern, Modes, Rating, Reaches, Rolls, Slays,
-    SoundClass, SureThrow, Swings, Sword, Tempo, Tires as TiresToSwing, Trains, Word,
-};
+use crate::game::actors::arm::{Arm, Arms, Furthest, Grip, GuardReach, Tempo};
 use crate::game::actors::{
     Abilities, Against, AimBonus, Armour, Attributes, Backstab, BlindFighting, Block, CanFight,
     CanGuard, Fatigue, HitPlaces, KnockOut, Laying, Level, MissileShield, Modifiers, Places,
@@ -191,7 +187,7 @@ fn seek(
     candidates: Query<(&Vitals, Allegiances, &Skills)>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     roster: Single<&PartyRoster>,
-    (weapons, arms): (Query<(Option<&AttacksLeft>, &Arms)>, Query<(&Hand, &Reaches, &Modes)>),
+    (weapons, arms): (Query<(Option<&AttacksLeft>, &Arms)>, Query<&Arm>),
     npcs: Query<(), With<Embodies>>,
     trained: Query<(&Calling, &Abilities)>,
     places: Places,
@@ -233,14 +229,14 @@ fn seek(
         }
         let mut ways = Vec::new();
         for &arm in held.entities() {
-            let (hand, reach, modes) = arms.get(arm)?;
-            if hand.0 != slot {
+            let weapon = arms.get(arm)?;
+            if weapon.hand != slot {
                 continue;
             }
             for &(other, lost) in &sought {
                 let there = places.of(other);
                 if (ordered && npcs.contains(other))
-                    || !reaches(&formation, (actor, &at), (other, &there), reach.0)
+                    || !reaches(&formation, (actor, &at), (other, &there), weapon.reach)
                     || (!ordered && !obstacles.clear(at.eye, there.centre))
                 {
                     continue;
@@ -251,7 +247,7 @@ fn seek(
                     }
                     continue;
                 }
-                ways.extend(modes.0.iter().map(|mode| Way { arm, mode, target: other }));
+                ways.extend(weapon.modes.iter().map(|mode| Way { arm, mode, target: other }));
             }
         }
         if !ways.is_empty() {
@@ -281,7 +277,7 @@ fn pick(
     In((actor, fights, stance, slot, ways)): In<(Entity, Fights, Stance, WeaponSlot, Vec<Way>)>,
     mut commands: Commands,
     mut actors: Query<(&mut AttacksLeft, Has<Ordered>)>,
-    modes: Query<&Modes>,
+    arms: Query<&Arm>,
     candidates: Query<(&Conditions, &Furthest)>,
     places: Places,
     formation: Single<&Formation>,
@@ -315,7 +311,7 @@ fn pick(
         let mode = if fights.berserk {
             AttackMode::Berserk
         } else {
-            attack::choose_mode(&mut rng, modes.get(best.arm)?.0)
+            attack::choose_mode(&mut rng, arms.get(best.arm)?.modes)
         };
         Some(Way { mode, ..best })
     } else {
@@ -395,15 +391,7 @@ fn close_in(
 fn open(
     In((with, stance)): In<(Attack, Stance)>,
     mut commands: Commands,
-    arms: Query<(
-        &Reaches,
-        Has<Ambushes>,
-        &Hand,
-        &Swings,
-        Has<Sword>,
-        Option<&Word>,
-        Option<&SoundClass>,
-    )>,
+    arms: Query<&Arm>,
     attackers: Query<(&Conditions, Has<Ordered>, Option<&Lightning>)>,
     mut targets: Query<(Option<&mut Spotted>, Option<&Ordered>, &Vitals, &Conditions, &Attributes)>,
     places: Places,
@@ -413,7 +401,7 @@ fn open(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let Attack { actor, target, .. } = with;
-    let (reach, ambushes, hand, swings, sword, word, sound) = arms.get(with.arm)?;
+    let arm = arms.get(with.arm)?;
     let (conditions, ordered, lightning) = attackers.get(actor)?;
     // An attack at friends is a berserk one.
     if ordered && stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
@@ -422,8 +410,8 @@ fn open(
     round.attacked(true);
     let attacker_on = places.of(target).quadrant(places.of(actor).feet);
     let facing = formation.facing(target).unwrap_or(crate::game::party::formation::Row::Front);
-    let mut surprise = Surprise { unaware: false, natural: ambushes };
-    if reach.0 <= crate::content::species::Reach::Short && facing != attacker_on {
+    let mut surprise = Surprise { unaware: false, natural: arm.ambushes };
+    if arm.reach <= crate::content::species::Reach::Short && facing != attacker_on {
         let (spotted, orders, their, ailing, a) = targets.get_mut(target)?;
         let watching = orders.is_some_and(Ordered::defends)
             && !their.is_dead()
@@ -446,20 +434,20 @@ fn open(
             surprise.unaware = facing.opposite() == Some(attacker_on);
         }
     }
-    let mut most = (rng.below(swings.most) as i32 + 1 + swings.extra).max(1) as u32;
-    if let Some(&Lightning(level)) = lightning.filter(|_| hand.0 == WeaponSlot::Primary) {
-        if sword && !conditions.has(Condition::Slowed) {
+    let mut most = (rng.below(arm.swings.most) as i32 + 1 + arm.swings.extra).max(1) as u32;
+    if let Some(&Lightning(level)) = lightning.filter(|_| arm.hand == WeaponSlot::Primary) {
+        if arm.sword && !conditions.has(Condition::Slowed) {
             most += if rng.below(11) + u32::from(level) < 20 { 3 } else { 4 };
         }
         commands.entity(actor).remove::<Lightning>();
     }
-    let how = match word {
-        Some(&Word(word, named)) => Announcement::Monster { word, mode: with.mode, named },
+    let how = match arm.word {
+        Some((word, named)) => Announcement::Monster { word, mode: with.mode, named },
         None => Announcement::Mode(with.mode),
     };
     news.write(CombatNews::Attack { attacker: actor, target, how, swings: most, surprise });
-    if word.is_none() {
-        news.write(CombatNews::Swung { sound_class: sound.map(|sound| sound.0) });
+    if arm.word.is_none() {
+        news.write(CombatNews::Swung { sound_class: arm.sound });
     }
     commands.queue(move |world: &mut World| attack(world, with, most, surprise));
     Ok(())
@@ -529,7 +517,7 @@ fn swing(world: &mut World, attack: Attack, surprise: &mut Surprise, tally: &mut
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fate(
     (In(with), InMut(surprise)): (In<Attack>, InMut<Surprise>),
-    arms: Query<(&Reaches, Has<SureThrow>, &Rating, Has<Modern>)>,
+    arms: Query<&Arm>,
     attackers: Query<(
         &AimBonus,
         &Fatigue,
@@ -556,13 +544,13 @@ fn fate(
     mut news: MessageWriter<CombatNews>,
 ) -> Result<(i32, Fate)> {
     let Attack { actor, target, .. } = with;
-    let (reach, sure_throw, rating, modern) = arms.get(with.arm)?;
+    let arm = arms.get(with.arm)?;
     let (bonus, fatigue, agility, standing, own, conditions) = attackers.get(actor)?;
     let blind = conditions.has(Condition::Blind);
     let (armour, unaware, unseated, their_agility, member, walking) = targets.get(target)?;
-    let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
+    let tired = if arm.modern { fatigue.0 / 2 } else { fatigue.0 };
     let surprised = 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
-    let base = rating.0 + bonus.0 + attack::mode_to_hit(with.mode) + surprised - tired;
+    let base = arm.rating + bonus.0 + attack::mode_to_hit(with.mode) + surprised - tired;
     let in_place = moving(member, walking, &round) && !unseated;
     let past = if surprise.any() { unaware.0 } else { 0 }
         + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
@@ -576,10 +564,10 @@ fn fate(
     let fumble_odds = capped(base);
     let combatants = fight.map_or(&[][..], Combatants::entities);
     let (from, at) = (places.of(actor), places.of(target));
-    let fate = if attack::is_missile(reach.0) {
+    let fate = if attack::is_missile(arm.reach) {
         let point = attack::scatter(&mut rng, from.eye, at.centre, aim, blind);
         if attack::strikes(at.centre, point, at.radius, at.half_height) {
-            Fate::Reached { roll: rng.below(100) + 1, lands: true, sure: sure_throw }
+            Fate::Reached { roll: rng.below(100) + 1, lands: true, sure: arm.sure_throw }
         } else {
             Fate::Missed
         }
@@ -588,7 +576,7 @@ fn fate(
         for &other in combatants.iter().filter(|&&other| other != target) {
             if !vitals.get(other)?.is_dead()
                 && (other == actor
-                    || reaches(&formation, (actor, &from), (other, &places.of(other)), reach.0))
+                    || reaches(&formation, (actor, &from), (other, &places.of(other)), arm.reach))
             {
                 astray.push(other);
             }
@@ -624,7 +612,7 @@ fn step_in(
     (In((with, fate)), InMut(surprise)): (In<(Attack, Fate)>, InMut<Surprise>),
     mut commands: Commands,
     presses: Query<(&Attributes, &AimBonus, &Fatigue, Option<&Arms>)>,
-    arms: Query<(&Rating, Has<Modern>)>,
+    arms: Query<&Arm>,
     wards: Query<&Guards>,
     mut guards: Query<(Has<CanGuard>, &GuardReach, &mut Interceptions)>,
     places: Places,
@@ -642,7 +630,7 @@ fn step_in(
         let first = own.and_then(|arms| arms.entities().first());
         let (rating, modern) = first
             .and_then(|&arm| arms.get(arm).ok())
-            .map_or((0, false), |(rating, modern)| (rating.0, modern));
+            .map_or((0, false), |arm| (arm.rating, arm.modern));
         let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
         Ok(attributes[Attribute::Speed] as i32 + rating + aim.0 - tired)
     };
@@ -677,7 +665,7 @@ fn step_in(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn land(
     In((with, victim, fate, aim, surprise)): In<(Attack, Entity, Fate, i32, Surprise)>,
-    arms: Query<(&Rating, Has<FatiguePierces>, Option<&Loaded>, Option<&LandsOnParty>)>,
+    arms: Query<&Arm>,
     attackers: Query<(&AimBonus, &Fatigue, &Attributes, Allegiances)>,
     victims: Query<(
         (&HitPlaces, &Armour, &Against, &MissileShield),
@@ -686,11 +674,11 @@ fn land(
     round: Single<&Round, With<Battle>>,
     difficulty: Res<Difficulty>,
     blocks: Query<&Block>,
-    sounds: Query<Option<&SoundClass>>,
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
 ) -> Result<Option<usize>> {
     let actor = with.actor;
+    let arm = arms.get(with.arm)?;
     let (roll, sure) = match fate {
         Fate::Reached { roll, lands: true, sure } => (roll, sure),
         Fate::Astray { roll, .. } => (roll, false),
@@ -698,26 +686,25 @@ fn land(
             let block = blocks.get(victim)?;
             let within = if surprise.any() { block.unaware } else { block.aware };
             if roll as i32 - aim <= within {
-                let sound_class = sounds.get(with.arm)?.map(|sound| sound.0);
+                let sound_class = arm.sound;
                 news.write(CombatNews::Blocked { victim, sound_class });
             }
             return Ok(None);
         }
         Fate::Missed => return Ok(None),
     };
-    let (rating, pierces_tired, loaded, lands_on_party) = arms.get(with.arm)?;
     let (bonus, fatigue, agility, standing) = attackers.get(actor)?;
     let ((places, armour, against, shield), (unaware, unseated, their_agility, member, walking)) =
         victims.get(victim)?;
-    let place = attack::lands_at(rng.below(100), places, lands_on_party.map(|lands| &lands.0));
-    let by = attack::piercing_mode(&mut rng, with.mode, loaded.map(|loaded| loaded.0));
+    let place = attack::lands_at(rng.below(100), places, arm.lands_on_party.as_ref());
+    let by = attack::piercing_mode(&mut rng, with.mode, arm.loaded);
     let in_place = moving(member, walking, &round) && !unseated;
     let past = if surprise.any() { unaware.0 } else { 0 }
         + if in_place && !attack::keeps_distance(by) { 4 } else { 0 };
     let at_place = armour.at(&places.places[place.0]) + against.0[by] - 2 * past;
-    let tired = if pierces_tired { fatigue.0 } else { 0 };
+    let tired = if arm.fatigue_pierces { fatigue.0 } else { 0 };
     let penetration = difficulty.scale(
-        rating.0 + bonus.0 + attack::mode_penetration(by) - tired - 5 * at_place
+        arm.rating + bonus.0 + attack::mode_penetration(by) - tired - 5 * at_place
             + attack::agility_difference(agility.agility(), their_agility.agility()),
         standing.stance(),
     );
@@ -732,7 +719,7 @@ fn land(
 #[allow(clippy::type_complexity)]
 fn answer(
     In((with, victim, fate)): In<(Attack, Entity, Fate)>,
-    arms: Query<&Reaches>,
+    arms: Query<&Arm>,
     reductions: Query<&Reduction>,
     mut laying: Laying,
     content: Res<Catalogs>,
@@ -742,7 +729,7 @@ fn answer(
         return Ok(None);
     }
     let actor = with.actor;
-    if attack::is_missile(arms.get(with.arm)?.0) {
+    if attack::is_missile(arms.get(with.arm)?.reach) {
         return Ok(None);
     }
     let Some((cloak, dice)) = laying.answer_blow(victim) else { return Ok(None) };
@@ -772,15 +759,7 @@ fn answer(
 fn blow(
     In((with, victim, fate, place, surprise)): In<(Attack, Entity, Fate, usize, Surprise)>,
     mut commands: Commands,
-    arms: Query<(
-        &Rolls,
-        &DamagePercent,
-        &BlowEffects,
-        &Slays,
-        Option<&Critical>,
-        Has<Word>,
-        Option<&SoundClass>,
-    )>,
+    arms: Query<&Arm>,
     attackers: Query<(&Backstab, Option<&KnockOut>, &Level)>,
     victims: Query<(&Reduction, &Vitals, Option<&Ordered>, Has<PartyMember>, Has<CombatMove>)>,
     kinds: Query<&crate::game::actors::Kind>,
@@ -793,8 +772,8 @@ fn blow(
     use crate::content::items::AttackEffect;
     let astray = matches!(fate, Fate::Astray { .. });
     let actor = with.actor;
-    let (rolls, percent, effects, slays, critical, by_monster, sound) = arms.get(with.arm)?;
-    news.write(CombatNews::Struck { victim, place, sound_class: sound.map(|sound| sound.0) });
+    let arm = arms.get(with.arm)?;
+    news.write(CombatNews::Struck { victim, place, sound_class: arm.sound });
     practise(victim, Skill::IronSkin, &trained, &mut commands);
     let (backstab, knock_out, level) = attackers.get(actor)?;
     let (reduction, vitals, orders, member, walking) = victims.get(victim)?;
@@ -812,17 +791,17 @@ fn blow(
         count -= 1;
     }
     if let Ok(&crate::game::actors::Kind(kind)) = kinds.get(victim) {
-        count += slays.0.iter().filter(|&&slain| slain == kind).count() as u32;
+        count += arm.slays.iter().flatten().filter(|&&slain| slain == kind).count() as u32;
     }
-    let rolled = attack::roll_dice(&mut rng, rolls.of(with.mode), count);
-    let mut damage = attack::reduce(attack::damage_of(percent.0, rolled) as i32, reduction.0);
-    let mut carried = effects.0;
+    let rolled = attack::roll_dice(&mut rng, arm.rolls.of(with.mode), count);
+    let mut damage = attack::reduce(attack::damage_of(arm.damage, rolled) as i32, reduction.0);
+    let mut carried = arm.effects;
     if astray {
         if damage > 0 {
             damage = damage.min((vitals.health.max / 5).max(1));
         }
     } else {
-        if let Some(&Critical(skill)) = critical {
+        if let Some(skill) = arm.critical {
             let kill = &mut carried.chances[AttackEffect::Kill];
             *kill = (*kill + skill / 25 + u32::from(rng.below(25) < skill % 25)).min(100);
         }
@@ -835,7 +814,7 @@ fn blow(
     if damage == 0 {
         return Ok(None);
     }
-    let blow = Blow { damage, effects: carried, by_monster };
+    let blow = Blow { damage, effects: carried, by_monster: arm.word.is_some() };
     let strength = attack::effect_strength(level.0);
     let strike = effects::Strike::new(Rows::Blow(blow), strength, Some(actor), &content);
     Ok(Some(strike))
@@ -853,7 +832,7 @@ fn tell(
         InMut<Tally>,
     ),
     mut commands: Commands,
-    arms: Query<Option<&Trains>>,
+    arms: Query<&Arm>,
     trained: Query<(&Calling, &Abilities)>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
@@ -881,7 +860,7 @@ fn tell(
         alone(victim, attacker, answered);
     }
     if trains {
-        for &skill in arms.get(with.arm)?.map_or(&[][..], |trains| trains.0) {
+        for &skill in arms.get(with.arm)?.trains {
             practise(attacker, skill, &trained, &mut commands);
         }
     }
@@ -892,7 +871,7 @@ fn tell(
 fn pay_for_swing(
     In(with): In<Attack>,
     mut commands: Commands,
-    arms: Query<(&Hand, Option<&Grip>, Has<Loaded>, Option<&Heft>, Has<TiresToSwing>)>,
+    arms: Query<&Arm>,
     mut turns: Query<&mut AttacksLeft>,
     strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
     held: Items,
@@ -900,10 +879,11 @@ fn pay_for_swing(
     mut rng: ResMut<GameRng>,
 ) -> Result<bool> {
     let actor = with.actor;
-    let (hand, grip, loaded, heft, tires) = arms.get(with.arm)?;
+    let arm = arms.get(with.arm)?;
+    let loaded = arm.loaded.is_some();
     if let Ok((conditions, own, burden)) = attackers.get(actor) {
-        if let Some(burden) = burden.filter(|_| tires) {
-            let (below, add) = attack::stamina_draw(with.mode, heft.map(|heft| heft.0));
+        if let Some(burden) = burden.filter(|_| arm.grip.is_some()) {
+            let (below, add) = attack::stamina_draw(with.mode, arm.heft);
             let cost = (rng.below(below) + add)
                 * if with.fury { 2 } else { 1 }
                 * if conditions.has(Condition::Diseased) { 2 } else { 1 };
@@ -913,11 +893,12 @@ fn pay_for_swing(
         }
     }
     // A monster's natural attack has no grip, and shoots nothing.
-    let ranged = grip
-        .and_then(|grip| grip.weapon())
+    let ranged = arm
+        .grip
+        .and_then(Grip::weapon)
         .and_then(|item| strikers.get(item).ok())
         .is_some_and(|(weapon, _)| weapon.is_some_and(|weapon| weapon.ranged));
-    let slot = if loaded { hand.0.other() } else { hand.0 };
+    let slot = if loaded { arm.hand.other() } else { arm.hand };
     let Some(item) = held.worn(actor, slot.equip()).filter(|_| ranged) else { return Ok(false) };
     let kept = strikers.get(item).is_ok_and(|(weapon, missile)| {
         weapon.is_some_and(|weapon| weapon.casts) || missile.is_some_and(|missile| missile.kept)
@@ -929,7 +910,7 @@ fn pay_for_swing(
     let left = held.charges(item).or(held.count(item));
     let spent = left.is_some_and(|left| left <= 1);
     if spent {
-        turns.get_mut(actor)?.run_out(hand.0);
+        turns.get_mut(actor)?.run_out(arm.hand);
     }
     Ok(spent)
 }
