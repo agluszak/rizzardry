@@ -10,7 +10,7 @@
 //! and join the fight or open one ([`open_battle`]). NPC bodies keep to
 //! their roles.
 
-use super::monster::aim::{self, Considers, Proposals, Weigh};
+use super::monster::aim::{self, Considers};
 use super::monster::slot::{AtEnemies, Breath, Slots};
 use super::monster::special::SpecialReady;
 use super::*;
@@ -133,6 +133,9 @@ struct LookFor(Entity);
 #[relationship_target(relationship = LookFor, linked_spawn)]
 struct Looks(Vec<Entity>);
 
+#[derive(Component)]
+struct CanCastAtParty(bool);
+
 /// A group's fighters have looked at the party.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 struct Looked {
@@ -144,7 +147,7 @@ struct Looked {
 /// party looks at it: each fighter as it would deliberate, at itself and
 /// the living members, weighing its slots at enemies that may be cast, if
 /// it casts, and its breath if it is ready.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn look_to_open(
     groups: Query<(Entity, &GroupMembers, &LevelOwned), With<MonsterGroup>>,
     monsters: Query<
@@ -158,6 +161,7 @@ pub(super) fn look_to_open(
     members_alive: Query<&Vitals>,
     level: PlayedLevel,
     perception: aim::Perception,
+    aiming: aim::Aiming,
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
@@ -177,18 +181,15 @@ pub(super) fn look_to_open(
         for &(fighter, ..) in &fighting {
             let bodies = std::iter::once(fighter).chain(living.iter().copied());
             let views = perception.view(fighter, bodies);
-            let look = commands.spawn((Considers(fighter), LookFor(group), views)).id();
-            let Ok((chance, owned, ready)) = casters.get(fighter) else { continue };
-            for slot in owned.iter() {
-                let Ok((at_enemies, silenced, breath)) = slots.get(slot) else { continue };
-                let weighed = match breath {
-                    true => ready,
-                    false => chance.0 != 0 && !silenced && at_enemies,
-                };
-                if weighed {
-                    commands.trigger(Weigh { slot, considering: look });
-                }
-            }
+            let can_cast = casters.get(fighter).is_ok_and(|(chance, owned, ready)| {
+                owned.iter().any(|slot| {
+                    let Ok((at_enemies, silenced, breath)) = slots.get(slot) else { return false };
+                    let eligible = chance.0 != 0 && !silenced && at_enemies;
+                    let weighed = if breath { ready } else { eligible };
+                    weighed && !aiming.aims(slot, fighter, &views).is_empty()
+                })
+            });
+            commands.spawn((Considers(fighter), LookFor(group), CanCastAtParty(can_cast)));
         }
         commands.trigger(Looked { group });
     }
@@ -202,7 +203,7 @@ pub(super) fn look_to_open(
 fn open_if_able(
     looked: On<Looked>,
     groups: Query<Option<&Looks>>,
-    looks: Query<(&Considers, Option<&Proposals>)>,
+    looks: Query<(&Considers, &CanCastAtParty)>,
     fighters: Query<(
         &Monster,
         &crate::game::actors::arm::Furthest,
@@ -214,10 +215,9 @@ fn open_if_able(
 ) -> Result {
     // A group none of whose fighters looked has nothing to weigh.
     let Some(taken) = groups.get(looked.group)? else { return Ok(()) };
-    let can_act = |(&Considers(fighter), made): (&Considers, Option<&Proposals>)| {
+    let can_act = |(&Considers(fighter), &CanCastAtParty(aimed)): (&Considers, &CanCastAtParty)| {
         let (monster, reach, fit) = fighters.get(fighter).expect("a fighter is a monster");
         let close = reach.0.is_some_and(|r| r <= crate::content::species::Reach::Short);
-        let aimed = made.is_some_and(|aims| !aims.0.is_empty());
         fit && (reach.reaches(places.gap(fighter, *party))
             || (close && monster.body.speed > 0.0)
             || aimed)

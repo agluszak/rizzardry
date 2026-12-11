@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::aim::{Considers, Proposals, Weigh};
+use super::aim::{Aiming, Considers, Views};
 use super::slot::{Breath, Slots};
 use super::spell::WeighsSpells;
 use super::{ClosesIn, PartyGap};
@@ -82,12 +82,14 @@ pub struct WeighsSpecial {
 pub(super) fn special_attack(
     weighs: On<WeighsSpecial>,
     mut commands: Commands,
-    deliberations: Query<(&Considers, &PartyGap, &ClosesIn)>,
+    deliberations: Query<(&Considers, &PartyGap, &ClosesIn, &Views)>,
     monsters: Query<(&Special, &Standing, Option<&Slots>), With<SpecialReady>>,
     breaths: Query<(), With<Breath>>,
+    aiming: Aiming,
+    mut rng: ResMut<GameRng>,
 ) -> Result {
     let deliberation = weighs.deliberation;
-    let (&Considers(monster), &PartyGap(gap), &ClosesIn(closes)) =
+    let (&Considers(monster), &PartyGap(gap), &ClosesIn(closes), views) =
         deliberations.get(deliberation)?;
     let ready = if closes { None } else { monsters.get(monster).ok() };
     let Some((Special(attack), standing, slots)) = ready else {
@@ -101,42 +103,13 @@ pub(super) fn special_attack(
         return Ok(());
     }
     let breath = slots.and_then(|slots| slots.iter().find(|&slot| breaths.contains(slot)));
-    if let Some(slot) = breath {
-        commands.trigger(Weigh { slot, considering: deliberation });
-    }
-    commands.trigger(ConeWeighed { deliberation });
-    Ok(())
-}
-
-/// A breath's cone has been weighed.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct ConeWeighed {
-    #[event_target]
-    deliberation: Entity,
-}
-
-/// A breath with an aim worth making that spoils nothing is aimed at one of
-/// them at random; one with none is not made.
-fn aim_breath(
-    breathes: On<ConeWeighed>,
-    mut commands: Commands,
-    made: Query<&Proposals>,
-    breaths: Query<(), With<Breath>>,
-    mut rng: ResMut<GameRng>,
-) {
-    let deliberation = breathes.deliberation;
-    let aims: Vec<_> = made
-        .get(deliberation)
-        .into_iter()
-        .flat_map(|made| &made.0)
-        .filter(|(slot, _)| breaths.contains(*slot))
-        .flat_map(|(_, aims)| aims.iter().copied())
-        .collect();
+    let aims = breath.map_or_else(Vec::new, |slot| aiming.aims(slot, monster, views));
     let placed = match aims.len() {
         0 => Placed::Not,
         count => Placed::Breath(aims[rng.below(count as u32) as usize]),
     };
     commands.trigger(Makes { deliberation, placed });
+    Ok(())
 }
 
 /// Where a special attack would go.
@@ -200,5 +173,5 @@ fn make(
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(special_attack).add_observer(aim_breath).add_observer(make);
+    app.add_observer(special_attack).add_observer(make);
 }

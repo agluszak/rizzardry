@@ -69,23 +69,11 @@ impl Perception<'_, '_> {
     }
 }
 
-/// Viable aims in the order they were proposed.
-#[derive(Component, Default)]
-pub struct Proposals(pub Vec<(Entity, Vec<Aim>)>);
-
-/// A consideration weighs a slot: its aims are made.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Weigh {
-    #[event_target]
-    pub slot: Entity,
-    pub considering: Entity,
-}
-
 /// Score each affected body while evaluating a candidate. Only a viable
 /// proposal outlives that calculation; the list of affected bodies does not.
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
-pub(super) struct Aiming<'w, 's> {
+pub(crate) struct Aiming<'w, 's> {
     slots: Query<'w, 's, (&'static CastableSpell, Option<&'static Works>, Has<AtEnemies>)>,
     bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,
     neutrals: Query<'w, 's, (&'static Side, &'static Vitals), With<Monster>>,
@@ -101,8 +89,8 @@ pub(super) struct Aiming<'w, 's> {
 impl Aiming<'_, '_> {
     fn propose(
         &self,
-        commands: &mut Commands,
-        (considering, slot, caster): (Entity, Entity, Entity),
+        aims: &mut Vec<Aim>,
+        (slot, caster): (Entity, Entity),
         at: Aim,
         bodies: impl Iterator<Item = Entity>,
     ) {
@@ -128,74 +116,55 @@ impl Aiming<'_, '_> {
             }
         }
         if felt != 0 && felt >= total.div_ceil(2) {
-            commands.queue(move |world: &mut World| {
-                let Ok(mut entity) = world.get_entity_mut(considering) else { return };
-                let Some(mut proposals) = entity.get_mut::<Proposals>() else {
-                    entity.insert(Proposals(vec![(slot, vec![at])]));
-                    return;
-                };
-                let proposals = &mut proposals.0;
-                match proposals.last_mut() {
-                    Some((previous, aims)) if *previous == slot => aims.push(at),
-                    _ => proposals.push((slot, vec![at])),
-                }
-            });
+            aims.push(at);
         }
     }
-}
-
-/// Resolve a slot's target shape from the spell itself.
-#[allow(clippy::type_complexity)]
-pub(super) fn weigh(
-    weigh: On<Weigh>,
-    mut commands: Commands,
-    aiming: Aiming,
-    considering: Query<(&Considers, &Views)>,
-) -> Result {
-    let Weigh { slot, considering: parent } = *weigh;
-    let (&Considers(monster), viewed) = considering.get(parent)?;
-    let (CastableSpell(spell), ..) = aiming.slots.get(slot)?;
-    let range = spell.reach.metres();
-    let mut propose = |aim, body| {
-        aiming.propose(&mut commands, (parent, slot, monster), aim, std::iter::once(body));
-    };
-    match spell.targeting {
-        Targeting::Caster => propose(Aim::Body(monster), monster),
-        Targeting::Ally | Targeting::Enemy => {
-            let side = if spell.targeting == Targeting::Ally {
-                Stance::Friendly
-            } else {
-                Stance::Hostile
-            };
-            for View { body, stance, .. } in viewed.iter().filter(|view| view.seen) {
-                if stance == side && aiming.places.gap(monster, body) <= range {
-                    propose(Aim::Body(body), body);
-                }
-            }
-        }
-        Targeting::Cone | Targeting::Radius => {
-            aiming.areas(&mut commands, (parent, slot, monster), spell, viewed);
-        }
-        Targeting::EnemyGroup => {
-            aiming.groups(&mut commands, (parent, slot, monster), viewed, range);
-        }
-        Targeting::AllEnemies => {
-            let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile);
-            if foes().any(|view| view.seen && aiming.places.gap(monster, view.body) <= range) {
-                let taken = foes().map(|view| view.body);
-                aiming.propose(&mut commands, (parent, slot, monster), Aim::Ahead, taken);
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 impl Aiming<'_, '_> {
+    pub(crate) fn aims(&self, slot: Entity, monster: Entity, viewed: &Views) -> Vec<Aim> {
+        let Ok((CastableSpell(spell), ..)) = self.slots.get(slot) else { return Vec::new() };
+        let mut aims = Vec::new();
+        let range = spell.reach.metres();
+        let mut propose = |aim, body| {
+            self.propose(&mut aims, (slot, monster), aim, std::iter::once(body));
+        };
+        match spell.targeting {
+            Targeting::Caster => propose(Aim::Body(monster), monster),
+            Targeting::Ally | Targeting::Enemy => {
+                let side = if spell.targeting == Targeting::Ally {
+                    Stance::Friendly
+                } else {
+                    Stance::Hostile
+                };
+                for View { body, stance, .. } in viewed.iter().filter(|view| view.seen) {
+                    if stance == side && self.places.gap(monster, body) <= range {
+                        propose(Aim::Body(body), body);
+                    }
+                }
+            }
+            Targeting::Cone | Targeting::Radius => {
+                self.areas(&mut aims, (slot, monster), spell, viewed);
+            }
+            Targeting::EnemyGroup => {
+                self.groups(&mut aims, (slot, monster), viewed, range);
+            }
+            Targeting::AllEnemies => {
+                let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile);
+                if foes().any(|view| view.seen && self.places.gap(monster, view.body) <= range) {
+                    let taken = foes().map(|view| view.body);
+                    self.propose(&mut aims, (slot, monster), Aim::Ahead, taken);
+                }
+            }
+            _ => {}
+        }
+        aims
+    }
+
     fn areas(
         &self,
-        commands: &mut Commands,
-        (parent, slot, monster): (Entity, Entity, Entity),
+        aims: &mut Vec<Aim>,
+        (slot, monster): (Entity, Entity),
         spell: &crate::content::spells::SpellDefinition,
         viewed: &Views,
     ) {
@@ -224,14 +193,14 @@ impl Aiming<'_, '_> {
                     }
                 }
             });
-            self.propose(commands, (parent, slot, monster), Aim::Body(foe), taken);
+            self.propose(aims, (slot, monster), Aim::Body(foe), taken);
         }
     }
 
     fn groups(
         &self,
-        commands: &mut Commands,
-        (parent, slot, monster): (Entity, Entity, Entity),
+        aims: &mut Vec<Aim>,
+        (slot, monster): (Entity, Entity),
         viewed: &Views,
         range: f32,
     ) {
@@ -259,7 +228,7 @@ impl Aiming<'_, '_> {
                 .then(|| members().find(|&body| self.places.gap(monster, body) <= range))
                 .flatten();
             if let Some(first) = reached {
-                self.propose(commands, (parent, slot, monster), Aim::Body(first), members());
+                self.propose(aims, (slot, monster), Aim::Body(first), members());
             }
         }
     }

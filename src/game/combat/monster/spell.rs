@@ -8,8 +8,8 @@
 
 use bevy::prelude::*;
 
-use super::aim::{Considers, Proposals, Weigh};
-use super::slot::{Breath, SlotOf, Slots, Weight};
+use super::aim::{Aiming, Considers, Views};
+use super::slot::{Breath, Slots, Weight};
 use super::{ClosesIn, PartyGap};
 use crate::content::spells::{MAX_POWER, SpellDefinition};
 use crate::game::actors::arm::Furthest;
@@ -34,66 +34,44 @@ pub struct CastsNothing {
     pub deliberation: Entity,
 }
 
-/// A deliberation picks among the slots it weighed.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct PicksSpell {
-    #[event_target]
-    deliberation: Entity,
-}
-
-/// A deliberation that made no special attack weighs each slot that may be
-/// cast now (section 5), unless it closes in or never casts; then it picks
-/// among them.
+/// Choose a slot and one of its viable aims in authored slot order.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn weigh_spells(
     weighs: On<WeighsSpells>,
     mut commands: Commands,
-    deliberations: Query<(&Considers, &ClosesIn)>,
-    casters: Query<Option<(&CastChance, &Slots)>>,
-    castable: Query<(), (Without<Silenced>, Without<Breath>)>,
+    deliberations: Query<(&Considers, &PartyGap, &ClosesIn, &Views)>,
+    casters: Query<(&CastChance, &Furthest, &SpellBudget, &Slots)>,
+    slots: Query<(&CastableSpell, &Weight), (Without<Silenced>, Without<Breath>)>,
+    aiming: Aiming,
+    mut rng: ResMut<GameRng>,
 ) -> Result {
     let deliberation = weighs.deliberation;
-    let (&Considers(monster), &ClosesIn(closes)) = deliberations.get(deliberation)?;
-    // One with no spells, one that never casts, or one closing in casts none.
-    let caster = casters.get(monster)?.filter(|(chance, _)| !closes && chance.0 != 0);
-    let Some((_, slots)) = caster else {
+    let (&Considers(monster), &PartyGap(gap), &ClosesIn(closes), views) =
+        deliberations.get(deliberation)?;
+    let Ok((chance, reach, &SpellBudget(budget), owned)) = casters.get(monster) else {
         commands.trigger(CastsNothing { deliberation });
         return Ok(());
     };
-    for slot in slots.iter().filter(|&slot| castable.contains(slot)) {
-        commands.trigger(Weigh { slot, considering: deliberation });
-    }
-    commands.trigger(PicksSpell { deliberation });
-    Ok(())
-}
-
-/// Whether it casts, and what (section 5): its chance (the species' while
-/// one of its attacks reaches the party, 100 when none does), rolled once if
-/// any slot weighed has an aim worth casting that spoils nothing; then one of
-/// those slots by their weights, at one of its aims at random, at the power
-/// its budget covers.
-#[allow(clippy::type_complexity)]
-fn pick(
-    picks: On<PicksSpell>,
-    mut commands: Commands,
-    deliberations: Query<(&Considers, &PartyGap, Option<&Proposals>)>,
-    slots: Query<(&CastableSpell, &Weight), (With<SlotOf>, Without<Breath>)>,
-    casters: Query<(&CastChance, &Furthest, &SpellBudget)>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let deliberation = picks.deliberation;
-    let (&Considers(monster), &PartyGap(gap), made) = deliberations.get(deliberation)?;
-    let (chance, reach, &SpellBudget(budget)) = casters.get(monster)?;
-    let usable = made.map_or(&[][..], |made| made.0.as_slice());
-    let chance = if reach.reaches(gap) { u32::from(chance.0) } else { 100 };
-    let weights = || usable.iter().filter_map(|(slot, _)| slots.get(*slot).ok()).map(|s| s.1.0);
-    let total = weights().sum();
-    if total == 0 || rng.below(100) >= chance {
+    if closes || chance.0 == 0 {
         commands.trigger(CastsNothing { deliberation });
         return Ok(());
     }
-    let which = weighted(rng.below(total), weights()).expect("a slot has weight");
-    let (slot, aims) =
-        usable.iter().filter(|(slot, _)| slots.contains(*slot)).nth(which).expect("weighed slot");
+    let usable: Vec<_> = owned
+        .iter()
+        .filter_map(|slot| {
+            let (_, weight) = slots.get(slot).ok()?;
+            let aims = aiming.aims(slot, monster, views);
+            (!aims.is_empty()).then_some((slot, weight.0, aims))
+        })
+        .collect();
+    let chance = if reach.reaches(gap) { u32::from(chance.0) } else { 100 };
+    if usable.is_empty() || rng.below(100) >= chance {
+        commands.trigger(CastsNothing { deliberation });
+        return Ok(());
+    }
+    let weights = || usable.iter().map(|(_, weight, _)| *weight);
+    let which = weighted(rng.below(weights().sum()), weights()).unwrap_or(usable.len() - 1);
+    let (slot, _, aims) = &usable[which];
     let slot = *slot;
     let (CastableSpell(spell), _) = slots.get(slot)?;
     let aim = aims[rng.below(aims.len() as u32) as usize];
@@ -106,7 +84,7 @@ fn pick(
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(weigh_spells).add_observer(pick);
+    app.add_observer(weigh_spells);
 }
 
 /// The power a budget comfortably covers: up from 1 while the spell's
