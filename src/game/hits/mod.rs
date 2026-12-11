@@ -103,8 +103,6 @@ pub struct Deed {
     targets: Vec<(Entity, Option<Timer>)>,
     effects: Vec<Effect>,
     harm: u32,
-    /// How the row last weighed on the victim it is landing on came out.
-    outcome: Option<applied::Outcome>,
     /// Its party effects have landed, with the first member reached.
     party_reached: bool,
 }
@@ -131,13 +129,7 @@ impl Deed {
                 (victim, Some(Timer::from_seconds(seconds.unwrap_or(0.0), TimerMode::Once)))
             })
             .collect();
-        Self { strike, targets, effects: Vec::new(), harm: 0, outcome: None, party_reached: false }
-    }
-
-    /// A row landed, and did this.
-    fn landed(&mut self, effect: Effect) {
-        self.outcome = Some(applied::Outcome::Landed);
-        self.effects.push(effect);
+        Self { strike, targets, effects: Vec::new(), harm: 0, party_reached: false }
     }
 }
 
@@ -158,16 +150,9 @@ impl Landed {
     }
 }
 
-/// A deed has reached some of its victims.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Arrival {
-    #[event_target]
-    deed: Entity,
-}
-
 /// A deed is made: it lands on those it reaches at once.
 fn release(made: On<Add<Deed>>, mut commands: Commands) {
-    commands.trigger(Arrival { deed: made.entity });
+    commands.run_system_cached_with(arrive, made.entity);
 }
 
 /// Missiles fly on: each step brings them nearer those they are aimed at.
@@ -180,7 +165,7 @@ pub fn fly(mut commands: Commands, mut deeds: Query<(Entity, &mut Deed)>, time: 
             }
         }
         if due {
-            commands.trigger(Arrival { deed });
+            commands.run_system_cached_with(arrive, deed);
         }
     }
 }
@@ -189,13 +174,13 @@ pub fn fly(mut commands: Commands, mut deeds: Query<(Entity, &mut Deed)>, time: 
 /// each in turn; its party effects land once, with the first member
 /// reached. Once nobody is left to reach it has landed, and is gone.
 fn arrive(
-    arrival: On<Arrival>,
+    In(id): In<Entity>,
     mut commands: Commands,
     mut deeds: Query<&mut Deed>,
     members: Query<(), With<PartyMember>>,
     bodies: Query<(), With<crate::game::characters::Vitals>>,
 ) -> Result {
-    let mut deed = deeds.get_mut(arrival.deed)?;
+    let mut deed = deeds.get_mut(id)?;
     let Deed { targets, party_reached, .. } = &mut *deed;
     let mut flying = false;
     for (victim, flight) in targets {
@@ -208,33 +193,28 @@ fn arrive(
         if !bodies.contains(*victim) {
             continue;
         }
-        commands.trigger(effects::Lands { deed: arrival.deed, victim: *victim, row: 0 });
-        if members.contains(*victim) && !*party_reached {
+        let (deed, victim) = (id, *victim);
+        commands.queue(move |world: &mut World| effects::land(world, deed, victim));
+        if members.contains(victim) && !*party_reached {
             *party_reached = true;
-            commands.trigger(effects::LandsOnParty { deed: arrival.deed });
+            commands.run_system_cached_with(effects::lands_on_party, deed);
         }
     }
     if !flying {
-        commands.trigger(Reached { deed: arrival.deed });
+        commands.run_system_cached_with(reached, id);
     }
     Ok(())
 }
 
 /// A deed has reached everyone it was aimed at: it has landed, and is gone.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Reached {
-    #[event_target]
-    deed: Entity,
-}
-
-fn reached(reached: On<Reached>, mut deeds: Query<&mut Deed>, mut commands: Commands) -> Result {
-    let mut deed = deeds.get_mut(reached.deed)?;
+fn reached(In(id): In<Entity>, mut deeds: Query<&mut Deed>, mut commands: Commands) -> Result {
+    let mut deed = deeds.get_mut(id)?;
     commands.trigger(Landed {
-        deed: reached.deed,
+        deed: id,
         effects: std::mem::take(&mut deed.effects),
         harm: deed.harm,
     });
-    commands.entity(reached.deed).despawn();
+    commands.entity(id).despawn();
     Ok(())
 }
 
@@ -242,10 +222,6 @@ pub struct HitsPlugin;
 
 impl Plugin for HitsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(release)
-            .add_observer(arrive)
-            .add_observer(reached)
-            .add_message::<Damaged>();
-        effects::plugin(app);
+        app.add_observer(release).add_message::<Damaged>();
     }
 }

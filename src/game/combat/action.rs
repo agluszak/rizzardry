@@ -7,8 +7,7 @@ use super::monster::close;
 use super::monster::conduct::Conduct;
 use super::swings::Strike;
 use super::turn::{
-    Berserk, Done, Fleeing, Guarding, Interceptions, MadeSpecial, Moved, Ordered, Shown,
-    SpecialCooldown, Waited,
+    Berserk, Fleeing, Guarding, Interceptions, MadeSpecial, Moved, Ordered, SpecialCooldown, Waited,
 };
 use super::{Battle, CombatNews, Combatants, Round, summon};
 use crate::content::characters::Attribute;
@@ -201,21 +200,21 @@ fn interrupt(
                 }
                 Attempt::Hold => {
                     commands.entity(actor).insert(Waited);
-                    commands.trigger(Done { actor });
+                    super::turn::finish(&mut commands, actor);
                     commands.trigger(Exerted { actor, effort: Effort::Wait });
                 }
                 Attempt::Guard(ward) => {
                     let allowed = tempo.get(actor)?.attacks[WeaponSlot::Primary];
-                    commands.trigger(Done { actor });
-                    commands.trigger(Shown { actor });
+                    super::turn::finish(&mut commands, actor);
+                    commands.run_system_cached(super::turn::pause);
                     commands
                         .entity(actor)
                         .insert((Guarding(ward), Interceptions { taken: 0, allowed }));
                 }
                 Attempt::Breathe(attack) => commands.trigger(Breath { actor, attack }),
                 Attempt::Cast { choice, .. } => {
-                    commands.trigger(Done { actor });
-                    commands.trigger(Shown { actor });
+                    super::turn::finish(&mut commands, actor);
+                    commands.run_system_cached(super::turn::pause);
                     commands.trigger(Cast { caster: actor, choice, again: false });
                 }
             }
@@ -226,8 +225,8 @@ fn interrupt(
     if berserk && monster {
         commands.trigger(Strike { actor, fights: Fights { waits: false, berserk: false } });
     } else {
-        commands.trigger(Done { actor });
-        commands.trigger(Shown { actor });
+        super::turn::finish(&mut commands, actor);
+        commands.run_system_cached(super::turn::pause);
     }
     Ok(())
 }
@@ -249,7 +248,7 @@ fn turn_on_friends(
     // One that took up no attacks takes them up now (retail
     // `PrepareCharacterAttacks`, `Combat.cpp:2224`).
     if !has_attacks {
-        commands.trigger(super::turn::TakesUpAttacks { actor });
+        commands.run_system_cached_with(super::turn::take_up_attacks, actor);
     }
     let fights = Fights { waits: false, berserk: false };
     super::swings::begin(
@@ -287,7 +286,7 @@ pub(super) fn fit_instead(
         Interrupt::Insane { fit: rng.below(3) as u8 }
     };
     news.write(CombatNews::Interrupted { actor, interrupt });
-    commands.trigger(Done { actor });
+    super::turn::finish(&mut commands, actor);
 }
 
 /// A lure draws it, at half its stride whatever hastes or slows it (retail's
@@ -314,8 +313,8 @@ fn follow_lure(
         ));
     }
     commands.trigger(Exerted { actor, effort: Effort::Wait });
-    commands.trigger(Done { actor });
-    commands.trigger(Shown { actor });
+    super::turn::finish(&mut commands, actor);
+    commands.run_system_cached(super::turn::pause);
     Ok(())
 }
 
@@ -342,8 +341,8 @@ pub(super) fn retreat(
 ) -> Result {
     let Retreat { actor, conduct, quiet } = *retreat;
     let (walker, moves, moved) = actors.get(actor)?;
-    commands.trigger(Done { actor });
-    commands.trigger(Shown { actor });
+    super::turn::finish(&mut commands, actor);
+    commands.run_system_cached(super::turn::pause);
     if !walker.is_some_and(|w| w.speed > 0.0) || moved {
         commands.entity(actor).insert(Waited);
         commands.trigger(Exerted { actor, effort: Effort::Wait });
@@ -390,8 +389,8 @@ fn breathe(
     let Breath { actor, attack: breathes } = *breath;
     let (mut round, combatants) = fight.into_inner();
     let combatants = combatants.map_or(&[][..], Combatants::entities);
-    commands.trigger(Done { actor });
-    commands.trigger(Shown { actor });
+    super::turn::finish(&mut commands, actor);
+    commands.run_system_cached(super::turn::pause);
     commands.entity(actor).insert(MadeSpecial);
     round.attacked(true);
     news.write(match breathes.special {

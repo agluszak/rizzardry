@@ -15,8 +15,8 @@ use super::attack::{self, Surprise};
 use super::effort::{Effort, Exerted, Tires};
 use super::monster::close::{self, Charges, Move};
 use super::turn::{
-    AttacksLeft, Berserk, Done, Guards, Interceptions, Lightning, Moved, NextMoment, Ordered,
-    Shown, Spotted, Waited,
+    AttacksLeft, Berserk, Guards, Interceptions, Lightning, Moved, NextMoment, Ordered, Spotted,
+    Waited,
 };
 use super::{Announcement, Battle, CombatNews, Combatants, Round};
 use crate::content::characters::{Attribute, Skill};
@@ -157,7 +157,7 @@ pub fn monster_strikes(
     // One that took up no attacks this round takes them up now (retail
     // `PrepareCharacterAttacks` before an attack its ailments forced).
     if !has_attacks {
-        commands.trigger(super::turn::TakesUpAttacks { actor });
+        commands.run_system_cached_with(super::turn::take_up_attacks, actor);
     }
     let looks_for = if berserk { Stance::Friendly } else { Stance::Hostile };
     begin(&mut commands, actor, fights, looks_for, SearchAs::Monster);
@@ -227,7 +227,7 @@ pub(super) fn begin(
     stance: Stance,
     as_actor: SearchAs,
 ) {
-    commands.trigger(Shown { actor });
+    commands.run_system_cached(super::turn::pause);
     commands.queue(move |world: &mut World| -> Result {
         let fellows = match as_actor {
             SearchAs::Monster => false,
@@ -410,7 +410,7 @@ fn pick(
     };
     let Some(Way { arm, mode, target }) = picked else {
         commands.entity(actor).insert(Waited);
-        commands.trigger(Done { actor });
+        super::turn::finish(&mut commands, actor);
         commands.trigger(Exerted { actor, effort: Effort::Wait });
         return Ok(());
     };
@@ -449,7 +449,7 @@ fn close_in(
 ) -> Result {
     let ((moved, walker, moves, charges), (furthest, standing, vitals)) = actors.get(actor)?;
     let (Some(walker), Some(moves)) = (walker, moves.filter(|_| !moved)) else {
-        commands.trigger(Done { actor });
+        super::turn::finish(&mut commands, actor);
         return Ok(());
     };
     let at = places.of(actor);
@@ -465,7 +465,7 @@ fn close_in(
         Stance::Neutral => None,
     };
     let Some(goal) = goal else {
-        commands.trigger(Done { actor });
+        super::turn::finish(&mut commands, actor);
         return Ok(());
     };
     let budget = if charges { moves.charging } else { moves.walking };
@@ -1066,7 +1066,7 @@ fn finish_attack(
         left.due = next.slot;
         commands.entity(actor).insert(NextMoment(next.moment));
     } else {
-        commands.trigger(Done { actor });
+        super::turn::finish(&mut commands, actor);
     }
     Ok(())
 }

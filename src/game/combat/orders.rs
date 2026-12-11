@@ -193,7 +193,7 @@ pub(super) fn end_party_move(
             if rng.below(100) < keep {
                 next.0 = next.0.max(round.moment);
             } else {
-                commands.trigger(super::turn::Done { actor: member });
+                super::turn::finish(&mut commands, member);
             }
         }
         if vitals.is_dead() {

@@ -52,9 +52,18 @@ pub fn shelves(held: &Items, merchant: Entity, catalog: &ItemCatalog) -> Vec<She
     shelves
 }
 
-/// The shelf an item of a merchant's stock is on.
+/// Resolve one selected shelf without rebuilding the other shelves.
 pub fn shelf(held: &Items, merchant: Entity, of: Entity, catalog: &ItemCatalog) -> Option<Shelf> {
-    shelves(held, merchant, catalog).into_iter().find(|shelf| shelf.items.contains(&of))
+    let stock = held.stowed(merchant);
+    let id = held.id(of).filter(|_| stock.contains(&of))?;
+    let bundled = catalog[id].class == EquipClass::Ammunition;
+    let items: Vec<_> = stock
+        .iter()
+        .copied()
+        .filter(|&item| if bundled { item == of } else { held.id(item) == Some(id) })
+        .collect();
+    let units = items.iter().map(|&item| held.units(item)).sum();
+    Some(Shelf { item: id, items, units })
 }
 
 /// Put `units` of an item on a merchant's shelves: ammunition come from the
@@ -259,13 +268,30 @@ impl Pricing<'_, '_> {
         source: TradeSource,
         units: u32,
     ) -> Result<Quote, TradeError> {
+        self.terms(merchant, source)?.quote(merchant, source, units)
+    }
+
+    pub fn quote_split(
+        &self,
+        merchant: Entity,
+        source: TradeSource,
+        units: u32,
+    ) -> Result<(Quote, ItemId, u32, u32), TradeError> {
+        let terms = self.terms(merchant, source)?;
+        let quote = terms.quote(merchant, source, units)?;
+        let remaining = terms.units - units;
+        let price = if remaining == 0 { 0 } else { terms.quote(merchant, source, remaining)?.gold };
+        Ok((quote, terms.item.id, terms.units, price))
+    }
+
+    fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
         let roster = *self.roster;
         let members = roster.iter().map(|m| self.members.get(m).expect("a member"));
         let skill =
             communication(members.filter(|(_, can_act)| *can_act).map(|(skills, _)| skills));
         let d = &self.content.npcs[id.0];
-        let gold = match source {
+        let (item, units, identified, shelf) = match source {
             TradeSource::Stock(of) => {
                 let shelf = shelf(&self.held, merchant, of, &self.content.items)
                     .ok_or(TradeError::StaleSelection)?;
@@ -273,8 +299,7 @@ impl Pricing<'_, '_> {
                 if item.merchant_cannot_sell {
                     return Err(TradeError::Unavailable);
                 }
-                quantity(item, units, shelf.units)?;
-                price(d, item, units, true, true, skill)
+                (item, shelf.units, true, Some(shelf))
             }
             TradeSource::Party(source) => {
                 for_sale(source, roster, &self.held)?;
@@ -289,37 +314,30 @@ impl Pricing<'_, '_> {
                 {
                     return Err(TradeError::Rejected);
                 }
-                quantity(item, units, self.held.units(source))?;
-                price(d, item, units, known.identified, false, skill)
+                (item, self.held.units(source), known.identified, None)
             }
         };
-        Ok(Quote { merchant, source, quantity: units, gold })
+        Ok(Terms { merchant: d, item, units, identified, skill, shelf })
     }
-}
-#[derive(SystemParam)]
-pub struct Settlement<'w, 's> {
-    stocks: Query<'w, 's, (), With<MerchantStock>>,
-    party: Single<'w, 's, (Entity, &'static PartyRoster, &'static mut PartyInventory)>,
-    held: Items<'w, 's>,
-    content: Res<'w, Catalogs>,
-    commands: Commands<'w, 's>,
-}
-impl Settlement<'_, '_> {
-    fn settle(&mut self, q: Quote, current: Quote) -> Result<(), TradeError> {
+
+    pub fn settle(
+        &self,
+        party: Entity,
+        inventory: &mut PartyInventory,
+        q: Quote,
+        commands: &mut Commands,
+    ) -> Result<(), TradeError> {
+        let terms = self.terms(q.merchant, q.source)?;
+        let current = terms.quote(q.merchant, q.source, q.quantity)?;
         if current.gold != q.gold {
             return Err(TradeError::PriceChanged);
         }
-        if !self.stocks.contains(q.merchant) {
-            return Err(TradeError::Unavailable);
-        }
-        let (party, roster, inventory) = &mut *self.party;
         match q.source {
             // What is bought is the merchant's own items, handed over: whole
             // ones first, then part of a stack.
-            TradeSource::Stock(of) => {
-                let shelf = shelf(&self.held, q.merchant, of, &self.content.items)
-                    .ok_or(TradeError::StaleSelection)?;
-                let item = &self.content.items[shelf.item];
+            TradeSource::Stock(_) => {
+                let shelf = terms.shelf.expect("a stock quote names an available shelf");
+                let item = terms.item;
                 if inventory.gold < q.gold {
                     return Err(TradeError::Funds);
                 }
@@ -328,7 +346,7 @@ impl Settlement<'_, '_> {
                 } else {
                     1
                 };
-                if self.held.pool_room(*party, item.id, true, per_row) < q.quantity {
+                if self.held.pool_room(party, item.id, true, per_row) < q.quantity {
                     return Err(TradeError::Capacity);
                 }
                 let mut remaining = q.quantity;
@@ -337,7 +355,7 @@ impl Settlement<'_, '_> {
                         break;
                     }
                     let units = self.held.units(on_shelf);
-                    self.commands.trigger(Give {
+                    commands.trigger(Give {
                         item: on_shelf,
                         limit: Some(remaining.min(units) as u16),
                         to: None,
@@ -351,27 +369,50 @@ impl Settlement<'_, '_> {
             // What is sold goes onto the merchant's shelves as the thing it
             // is, known for what it is and with its charges made up.
             TradeSource::Party(source) => {
-                for_sale(source, roster, &self.held)?;
-                let sold = if q.quantity < self.held.units(source) {
-                    split(&mut self.commands, source, q.quantity as u16)
+                let sold = if q.quantity < terms.units {
+                    split(commands, source, q.quantity as u16)
                 } else {
                     source
                 };
-                let mut item = self.commands.entity(sold);
+                let mut item = commands.entity(sold);
                 item.entry::<Known>().and_modify(|mut known| known.identified = true);
                 item.entry::<Charges>().and_modify(|mut charges| charges.left = charges.full);
-                self.commands.trigger(Put { item: sold, at: Place::Container(q.merchant) });
+                commands.trigger(Put { item: sold, at: Place::Container(q.merchant) });
                 inventory.gold += q.gold;
             }
         }
         Ok(())
     }
 }
-/// Buy or sell at a quoted price, if it is still the price.
-pub fn settle(market: &mut ParamSet<(Pricing, Settlement)>, q: Quote) -> Result<(), TradeError> {
-    let current = market.p0().quote(q.merchant, q.source, q.quantity)?;
-    market.p1().settle(q, current)
+struct Terms<'a> {
+    merchant: &'a NpcDefinition,
+    item: &'a ItemDefinition,
+    units: u32,
+    identified: bool,
+    skill: u32,
+    shelf: Option<Shelf>,
 }
+
+impl Terms<'_> {
+    fn quote(
+        &self,
+        merchant: Entity,
+        source: TradeSource,
+        units: u32,
+    ) -> Result<Quote, TradeError> {
+        quantity(self.item, units, self.units)?;
+        let gold = price(
+            self.merchant,
+            self.item,
+            units,
+            self.identified,
+            self.shelf.is_some(),
+            self.skill,
+        );
+        Ok(Quote { merchant, source, quantity: units, gold })
+    }
+}
+
 /// A merchant visited keeps shop: after half a day what it always keeps is
 /// made up; after a day what it does not always keep turns over (one of each
 /// stack goes, and all of anything else, but for what is crucial or not for

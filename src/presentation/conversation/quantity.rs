@@ -30,23 +30,18 @@ pub(super) enum Control {
     Adjust(i32),
 }
 
-fn stack(world: &mut World, q: TradeQuote) -> Option<(crate::content::items::ItemId, u32)> {
-    let merchant = world.get::<Conversation>(q.conversation)?.actor;
-    world.run_system_cached_with(stack_for, (merchant, q.offer.source)).ok()?
-}
-
-fn stack_for(
-    In((merchant, source)): In<(Entity, TradeSource)>,
-    held: crate::game::items::Items,
-    content: Res<crate::game::data::Catalogs>,
-) -> Option<(crate::content::items::ItemId, u32)> {
-    match source {
-        TradeSource::Stock(of) => {
-            let shelf = trade::shelf(&held, merchant, of, &content.items)?;
-            Some((shelf.item, shelf.units))
-        }
-        TradeSource::Party(item) => Some((held.id(item)?, held.units(item))),
+fn split_quote(
+    In((conversation, source, units)): In<(Entity, TradeSource, u32)>,
+    talks: Query<DialogueReadOnly>,
+    market: trade::Pricing,
+) -> Option<(TradeQuote, crate::content::items::ItemId, u32, u32)> {
+    let talk = talks.get(conversation).ok()?;
+    if !talk.idle() {
+        return None;
     }
+    let (offer, item, maximum, remaining) =
+        market.quote_split(talk.conversation.actor, source, units).ok()?;
+    Some((TradeQuote { conversation, offer }, item, maximum, remaining))
 }
 
 pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
@@ -54,34 +49,19 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         return;
     }
     let Some(q) = world.get::<DialogueState>(view).and_then(|s| s.quote()) else { return };
-    if world
-        .run_system_cached_with(quote_trade, (q.conversation, q.offer.source, q.offer.quantity))
-        .unwrap()
-        .is_err()
-    {
+    let Some((q, item, maximum, remaining_price)) = world
+        .run_system_cached_with(split_quote, (q.conversation, q.offer.source, q.offer.quantity))
+        .ok()
+        .flatten()
+    else {
         return;
-    }
-    let Some((item, maximum)) = stack(world, q) else { return };
+    };
     let item = &world.resource::<crate::game::data::Catalogs>().items[item];
     if maximum < 2 || item.class == EquipClass::Ammunition {
         return;
     }
     let (name, image, unit_weight, class, generic) =
         (item.name.clone(), item.image.clone(), item.weight, item.class, item.kind_name.clone());
-    let remaining_price = if maximum == q.offer.quantity {
-        0
-    } else {
-        let Ok(remaining) = world
-            .run_system_cached_with(
-                quote_trade,
-                (q.conversation, q.offer.source, maximum - q.offer.quantity),
-            )
-            .unwrap()
-        else {
-            return;
-        };
-        remaining.offer.gold
-    };
     let assets = world.resource::<AssetServer>().clone();
     let previous_focus = world.resource::<InputFocus>().get();
     let overlay = world
@@ -271,26 +251,15 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
 
 fn change(world: &mut World, panel: Entity, n: u32, rewrite: bool) {
     let Some(d) = world.get::<Draft>(panel) else { return };
-    let (q, max) = (d.quote, d.maximum);
-    if n == 0 || n > max {
-        return;
-    }
-    if let Ok(quote) =
-        world.run_system_cached_with(quote_trade, (q.conversation, q.offer.source, n)).unwrap()
+    let q = d.quote;
+    if let Some((quote, _, maximum, remaining)) = world
+        .run_system_cached_with(split_quote, (q.conversation, q.offer.source, n))
+        .ok()
+        .flatten()
     {
-        let remaining = if max == n {
-            0
-        } else {
-            let Ok(remaining) = world
-                .run_system_cached_with(quote_trade, (q.conversation, q.offer.source, max - n))
-                .unwrap()
-            else {
-                return;
-            };
-            remaining.offer.gold
-        };
         let mut draft = world.get_mut::<Draft>(panel).unwrap();
         draft.quote = quote;
+        draft.maximum = maximum;
         draft.remaining_price = remaining;
         if rewrite {
             let children: Vec<_> =
@@ -345,7 +314,9 @@ fn finish(world: &mut World, panel: Entity, accept: bool) {
                 return;
             }
         }
-        select(world, view, q.offer.source, q.offer.quantity);
+        if let Some(mut state) = world.get_mut::<DialogueState>(view) {
+            state.selection = Some(Selection::Priced(verified));
+        }
     }
     world.despawn(overlay);
 }

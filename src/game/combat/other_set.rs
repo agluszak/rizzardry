@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use super::action::{Fights, Interrupt};
 use super::swings::{SearchAs, begin};
-use super::turn::{Berserk, Done, Shown, TakesUpAttacks};
+use super::turn::Berserk;
 use super::{Battle, CombatNews, CombatSettings};
 use crate::game::characters::{Condition, Conditions, Identity, Vitals};
 use crate::game::inventory::EquipSlot;
@@ -46,7 +46,7 @@ pub fn member_strikes(
     // ailments forced takes them up now (retail `PrepareCharacterAttacks`,
     // `Combat.cpp:2224`).
     if !has_attacks {
-        commands.trigger(TakesUpAttacks { actor });
+        commands.run_system_cached_with(super::turn::take_up_attacks, actor);
     }
     let looks_for = if berserk { Stance::Friendly } else { Stance::Hostile };
     let fellows = berserk || conditions.has(Condition::Turncoat);
@@ -123,9 +123,9 @@ pub(super) fn nobody(
     }
     if turned {
         news.write(CombatNews::Interrupted { actor, interrupt: Interrupt::CannotStrike });
-        commands.trigger(Shown { actor });
+        commands.run_system_cached(super::turn::pause);
     }
-    commands.trigger(Done { actor });
+    super::turn::finish(&mut commands, actor);
     Ok(())
 }
 
@@ -142,7 +142,7 @@ pub fn strike_with_other_set(
     for (member, &OtherSet(fights), conditions) in &waiting {
         commands.entity(member).remove::<OtherSet>().insert(WithOtherSet);
         if conditions.has(Condition::Turncoat) {
-            commands.trigger(TakesUpAttacks { actor: member });
+            commands.run_system_cached_with(super::turn::take_up_attacks, member);
         }
         commands.trigger(super::swings::Strike { actor: member, fights });
     }

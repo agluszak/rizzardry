@@ -3,23 +3,9 @@
 use crate::bytes::{Bytes, DecodeError, lenient_string, u32_at};
 use crate::content::level::TRAP_TYPES;
 
-/// One placed monster (a `MONS` monster record).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Placement {
-    /// Unique within the level; what triggers and groups refer to.
-    pub location: i32,
-    pub group: i32,
-    /// Index into `monsters.dbs`.
-    pub species: u32,
-    /// Retail units, at the feet.
-    pub position: [f32; 3],
-    /// Heading: the monster faces retail `(sin yaw, 0, cos yaw)`.
-    pub yaw: f32,
-    /// Frozen until a script births it.
-    pub unborn: bool,
-    /// The script it is placed with, by its file's name.
-    pub script: Option<String>,
-}
+use super::space::{retail_position, retail_yaw};
+use crate::content::items::ItemId;
+use crate::content::level::{ItemPlacement, MonsterPlacement};
 
 const GROUP_VERSION_AT: usize = 0xc4;
 /// Where a monster record's position and yaw start.
@@ -61,24 +47,8 @@ pub(super) fn level_chunk<'a>(
 }
 
 /// The monsters placed in a level's `.sts` file.
-pub fn read_placements(data: &[u8]) -> Result<Vec<Placement>, DecodeError> {
+pub fn read_placements(data: &[u8]) -> Result<Vec<MonsterPlacement>, DecodeError> {
     level_chunk(data, b"MONS")?.map_or(Ok(Vec::new()), read_monsters)
-}
-
-/// One item lying in a level (a `W8WorldItem` record of the `ITEM` chunk,
-/// retail `LoadItem`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct WorldItemRecord {
-    /// Index into `items.dbs`.
-    pub item: u32,
-    /// A stack's count, or charges or uses, by the item's quantity kind.
-    pub stack: u8,
-    pub uses: u8,
-    pub identified: bool,
-    /// Retail units: the item's origin, about 125 units above the ground.
-    pub position: [f32; 3],
-    /// Unseen until found by searching (`W8_WORLD_ITEM_HIDDEN`).
-    pub hidden: bool,
 }
 
 const WORLD_ITEM_SIZE: usize = 0xad;
@@ -87,7 +57,7 @@ const WORLD_ITEM_HIDDEN: u32 = 1;
 /// The items lying in a level's `.sts` file. An entry may chain more items
 /// into a pile (retail builds those at runtime for its item picker); no
 /// retail level has one, and the chained items are skipped.
-pub fn read_world_items(data: &[u8]) -> Result<Vec<WorldItemRecord>, DecodeError> {
+pub fn read_world_items(data: &[u8]) -> Result<Vec<ItemPlacement>, DecodeError> {
     let Some(payload) = level_chunk(data, b"ITEM")? else { return Ok(Vec::new()) };
     let mut bytes = Bytes::new(payload);
     let count = bytes.u32()?;
@@ -106,7 +76,14 @@ pub fn read_world_items(data: &[u8]) -> Result<Vec<WorldItemRecord>, DecodeError
                 let next = bytes.take(WORLD_ITEM_SIZE)?;
                 chained = Bytes::at(next, 0x31)?.u32()? != 0;
             }
-            Ok(WorldItemRecord { item, stack, uses, identified, position, hidden })
+            Ok(ItemPlacement {
+                item: ItemId(item as u16),
+                stack,
+                uses,
+                identified,
+                position: retail_position(position),
+                hidden,
+            })
         })
         .collect()
 }
@@ -176,7 +153,7 @@ pub fn read_locks(data: &[u8]) -> Result<Vec<LockRecord>, DecodeError> {
     Ok(locks)
 }
 
-fn read_monsters(data: &[u8]) -> Result<Vec<Placement>, DecodeError> {
+fn read_monsters(data: &[u8]) -> Result<Vec<MonsterPlacement>, DecodeError> {
     let mut bytes = Bytes::new(data);
     let groups = bytes.u32()?;
     let monsters = bytes.u32()?;
@@ -229,7 +206,15 @@ fn read_monsters(data: &[u8]) -> Result<Vec<Placement>, DecodeError> {
                     bytes.u8()?; // stay home
                 }
             }
-            Ok(Placement { location, group, species, position, yaw, unborn, script })
+            Ok(MonsterPlacement {
+                location,
+                group,
+                species,
+                position: retail_position(position),
+                yaw: retail_yaw(yaw, [0.0, 1.0, 0.0]),
+                unborn,
+                script,
+            })
         })
         .collect()
 }
@@ -326,11 +311,11 @@ pub(super) mod tests {
                 .unwrap();
         assert_eq!(items.len(), 58);
         // The first: item 350 lying in the open; the second hidden.
-        assert_eq!((items[0].item, items[0].hidden), (350, false));
-        assert_eq!(items[0].position.map(f32::round), [89732.0, 6192.0, 83747.0]);
+        assert_eq!((items[0].item, items[0].hidden), (ItemId(350), false));
+        assert!(items[0].position.distance(retail_position([89732.0, 6192.0, 83747.0])) < 0.002);
         assert!(items[1].hidden);
         // A stack of 21 of item 132.
-        assert_eq!((items[2].item, items[2].stack), (132, 21));
+        assert_eq!((items[2].item, items[2].stack), (ItemId(132), 21));
     }
 
     #[test]
@@ -347,7 +332,7 @@ pub(super) mod tests {
                 .unwrap();
         assert_eq!(placements.len(), 28);
         let burz = placements.iter().find(|p| p.species == 218).unwrap();
-        assert_eq!(burz.position.map(f32::round), [112152.0, 17354.0, 34302.0]);
+        assert!(burz.position.distance(retail_position([112152.0, 17354.0, 34302.0])) < 0.002);
         assert_eq!(models[218], "trynnie_npc");
         for placement in &placements {
             let model = &models[placement.species as usize];
@@ -365,11 +350,10 @@ pub(super) mod tests {
                 assert!(files.contains(&format!("data/monsters/{model}.mls")), "{name}: {model}");
             }
             for item in read_world_items(&state).unwrap() {
-                let id = crate::content::items::ItemId(item.item as u16);
                 assert!(
-                    catalog.get(id).is_some(),
+                    catalog.get(item.item).is_some(),
                     "{name}: item {} is not in the catalog",
-                    item.item
+                    item.item.0
                 );
             }
         }

@@ -12,9 +12,7 @@ use bevy::reflect::TypePath;
 use super::LoadError;
 use super::links::{level_entrances, level_links, teleport_arrival};
 use super::oct::read_collision;
-use super::population::{
-    LockKind, LockRecord, Placement, WorldItemRecord, read_locks, read_placements, read_world_items,
-};
+use super::population::{LockKind, LockRecord, read_locks, read_placements, read_world_items};
 use super::prop::{PROP_COLLIDABLE, Prop};
 use super::prop_loader::{
     PropLighting, key_transform, level_lighting, part_transforms, record_collision, record_meshes,
@@ -22,7 +20,7 @@ use super::prop_loader::{
 use super::pvl::{CompiledMesh, MaterialRecord, compiled_level_end, read_compiled_level};
 use super::sections::LevelSections;
 use super::sections::{Environment, read_sections};
-use super::space::{retail_direction, retail_position, retail_yaw};
+use super::space::{retail_direction, retail_position};
 use super::texture_loader::file_has_alpha;
 use super::trigger::{AmbientSound, ItemTrigger, StateMode, TriggerKind, action, flag};
 use crate::bytes::Bytes;
@@ -30,10 +28,10 @@ use crate::content::UNITS_PER_METRE;
 use crate::content::items::Dice;
 use crate::content::items::ItemId;
 use crate::content::level::{
-    AmbientSoundModel, Animation, CameraPathModel, DoorLock, Fountain, ItemPlacement,
-    LevelDefinition, LevelEnvironment, LevelGeometry, LevelPart, Lock, MonsterPlacement, PropModel,
-    PropModelPart, PropVisual, PropVisualPart, Restores, Spot, StateChange, TriggerAction,
-    TriggerDefinition, TriggerSound, TriggerUse, VertexLighting,
+    AmbientSoundModel, Animation, CameraPathModel, DoorLock, Fountain, LevelDefinition,
+    LevelEnvironment, LevelGeometry, LevelPart, Lock, PropModel, PropModelPart, PropVisual,
+    PropVisualPart, Restores, Spot, StateChange, TriggerAction, TriggerDefinition, TriggerSound,
+    TriggerUse, VertexLighting,
 };
 
 /// Time-of-day phase used for baked lighting until the game clock exists:
@@ -240,34 +238,6 @@ fn ambient_sound(name: &str, sound: &AmbientSound) -> AmbientSoundModel {
             seconds(or(sound.interval[0], 5000)),
             seconds(or(sound.interval[1], 20000)),
         ),
-    }
-}
-
-/// Placed monsters with their models, in Bevy space, the unborn among
-/// them.
-fn monster_placements(placements: &[Placement]) -> Vec<MonsterPlacement> {
-    placements
-        .iter()
-        .map(|placement| MonsterPlacement {
-            location: placement.location,
-            group: placement.group,
-            species: placement.species,
-            position: retail_position(placement.position),
-            yaw: retail_yaw(placement.yaw, [0.0, 1.0, 0.0]),
-            unborn: placement.unborn,
-            script: placement.script.clone(),
-        })
-        .collect()
-}
-
-fn item_placement(record: &WorldItemRecord) -> ItemPlacement {
-    ItemPlacement {
-        item: ItemId(record.item as u16),
-        stack: record.stack,
-        uses: record.uses,
-        identified: record.identified,
-        position: retail_position(record.position),
-        hidden: record.hidden,
     }
 }
 
@@ -772,10 +742,7 @@ impl AssetLoader for PvlDefinitionLoader {
             None => None,
         };
         let (monsters, items, locks) = match &state {
-            Some(state) => {
-                let items = read_world_items(state)?.iter().map(item_placement).collect();
-                (monster_placements(&read_placements(state)?), items, read_locks(state)?)
-            }
+            Some(state) => (read_placements(state)?, read_world_items(state)?, read_locks(state)?),
             None => (vec![], vec![], vec![]),
         };
         let encounters = match (&state, level_index) {

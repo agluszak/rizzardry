@@ -693,7 +693,9 @@ pub(super) fn invite(
 pub(super) fn trade(
     trade: On<TradeQuote>,
     mut talks: Query<Dialogue>,
-    mut market: ParamSet<(trade::Pricing, trade::Settlement)>,
+    market: trade::Pricing,
+    mut purse: Single<(Entity, &mut PartyInventory)>,
+    mut commands: Commands,
 ) -> Result {
     let mut talk = talks.get_mut(trade.conversation)?;
     if !talk.idle() {
@@ -702,7 +704,8 @@ pub(super) fn trade(
     let outcome = if trade.offer.merchant != talk.conversation.actor {
         Outcome::TradeRefused(TradeError::StaleSelection)
     } else {
-        match trade::settle(&mut market, trade.offer) {
+        let (party, ref mut inventory) = *purse;
+        match market.settle(party, inventory, trade.offer, &mut commands) {
             Ok(()) => Outcome::Traded,
             Err(error) => Outcome::TradeRefused(error),
         }

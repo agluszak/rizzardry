@@ -3,8 +3,7 @@
 //! each hand has left, the weapons it accepted them with; a member's order
 //! is locked. When its moment comes ([`Moment`]) it is revalidated and then
 //! decides by its kind: a member follows their order, a monster deliberates
-//! ([`super::monster`]). What it decided is an action entity
-//! ([`super::action`]). A moment ends by [`Done`] and [`Shown`].
+//! ([`super::monster`]). The accepted action runs immediately.
 
 use bevy::prelude::*;
 use enum_map::EnumMap;
@@ -182,18 +181,7 @@ pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
 #[derive(Event, Clone, Copy, Debug)]
 pub struct Accepts;
 
-/// A combatant takes up its attacks for the round.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub(super) struct TakesUpAttacks {
-    #[event_target]
-    pub(super) actor: Entity,
-}
-
-/// The party's move is placed for the round.
-#[derive(Event, Clone, Copy, Debug)]
-struct PlacesPartyMove;
-
-pub(super) fn accept(
+fn accept(
     _: On<Accepts>,
     fight: Single<(&mut Battle, &mut Round, Option<&super::Combatants>)>,
     orders: Query<(), With<Order>>,
@@ -212,10 +200,10 @@ pub(super) fn accept(
         if orders.contains(actor) {
             commands.run_system_cached_with(member_takes_up, (actor, surprised));
         } else {
-            commands.trigger(TakesUpAttacks { actor });
+            commands.run_system_cached_with(take_up_attacks, actor);
         }
     }
-    commands.trigger(PlacesPartyMove);
+    commands.run_system_cached(place_party_move);
 }
 
 /// A member takes up their turn: their order is locked. One turned on the
@@ -271,7 +259,7 @@ fn member_takes_up(
     }
     match action {
         Action::Attack { .. } => {
-            commands.trigger(TakesUpAttacks { actor });
+            commands.run_system_cached_with(take_up_attacks, actor);
         }
         Action::Magic(_) | Action::Breathe(_) if can_fight => {
             member.insert(NextMoment(phase(&mut rng, own.0)));
@@ -287,14 +275,13 @@ fn member_takes_up(
 /// One that can fight takes up its attacks: it opens with the hand of most
 /// attacks, its initiative counting (retail `AssignCombatPhases`), with the
 /// weapons it wields now.
-fn take_up_attacks(
-    takes: On<TakesUpAttacks>,
+pub(super) fn take_up_attacks(
+    In(actor): In<Entity>,
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Arms)>,
     hands: Query<(&Hand, &Grip)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let actor = takes.actor;
     let (can_fight, own, tempo, arms) = actors.get(actor)?;
     let Some(slot) = tempo.opening().filter(|_| can_fight) else { return Ok(()) };
     let mut accepted = EnumMap::default();
@@ -313,7 +300,6 @@ fn take_up_attacks(
 /// by the initiative its actions use, on a step of ten (retail
 /// `InitializePartyMovementPhase`).
 fn place_party_move(
-    _: On<PlacesPartyMove>,
     fight: Single<(&Round, &mut PartyMove)>,
     roster: Single<&PartyRoster>,
     members: Query<(&Vitals, &Initiative)>,
@@ -367,7 +353,7 @@ fn revalidate(
         })
     });
     if !can_fight || !weapons_hold {
-        commands.trigger(Done { actor });
+        finish(&mut commands, actor);
     } else if let Ok(order) = orders.get(actor) {
         commands.run_system_cached_with(follow_order, (actor, order.0));
     } else {
@@ -424,7 +410,7 @@ fn breathe_as_ordered(
         && spell_reaches(&places.of(actor), &places.of(target), cone, &obstacles);
     if !(can_breathe && aimed) {
         order.0 = Action::Defend;
-        commands.trigger(Done { actor });
+        finish(&mut commands, actor);
         return Ok(());
     }
     let action = Attempt::Breathe(Breathes {
@@ -458,27 +444,13 @@ fn decide_for_itself(
     Ok(())
 }
 
-/// Its moment is over and nothing is left to it this round.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Done {
-    #[event_target]
-    pub actor: Entity,
+/// Retire the actor's remaining actions for the round.
+pub(super) fn finish(commands: &mut Commands, actor: Entity) {
+    commands.entity(actor).try_remove::<(NextMoment, AttacksLeft)>();
 }
 
-/// It did something the player watches: the fight holds for the action's
-/// pause.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Shown {
-    #[event_target]
-    pub actor: Entity,
-}
-
-/// A dead actor's body may be gone by the time its moment is over.
-fn done(done: On<Done>, mut commands: Commands) {
-    commands.entity(done.actor).try_remove::<(NextMoment, AttacksLeft)>();
-}
-
-fn shown(_: On<Shown>, mut pause: Single<&mut Pause, With<Battle>>) {
+/// Hold the fight for the action the player is watching.
+pub(super) fn pause(mut pause: Single<&mut Pause, With<Battle>>) {
     pause.0 = Timer::from_seconds(ACTION_SECONDS, TimerMode::Once);
 }
 
@@ -495,11 +467,7 @@ fn by_temper(added: On<Add<Temper>>, mut commands: Commands) {
 
 pub(super) fn plugin(app: &mut App) {
     app.add_observer(accept)
-        .add_observer(take_up_attacks)
-        .add_observer(place_party_move)
         .add_observer(revalidate)
-        .add_observer(done)
-        .add_observer(shown)
         .add_observer(by_order)
         .add_observer(by_temper)
         .add_observer(clear_fight);
