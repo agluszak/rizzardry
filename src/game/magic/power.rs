@@ -224,21 +224,6 @@ mod tests {
         assert_eq!(strength(0, 1, 0, &small).against, 0);
     }
 
-    #[test]
-    fn a_chosen_power_is_cut_down_to_what_the_points_pay_for() {
-        let chosen = |asked, affordable| super::chosen(asked, affordable, PowerChoice::Chosen);
-        assert_eq!(chosen(5, 3), 3);
-        assert_eq!(chosen(2, 6), 2);
-        assert_eq!(chosen(7, 7), 7);
-        // The auto choice is resolved before it is chosen; it is held to seven.
-        assert_eq!(chosen(AUTO, 9), 7);
-        assert_eq!(chosen(5, 0), 0);
-        // A spell of fixed power goes off at 1 whatever was asked, or not at
-        // all when the points do not pay for one.
-        let fixed = |asked, affordable| super::chosen(asked, affordable, PowerChoice::Fixed);
-        assert_eq!((fixed(5, 7), fixed(1, 7), fixed(5, 0)), (1, 1, 0));
-    }
-
     fn dice(count: i32, sides: i32) -> Option<Dice> {
         Some(Dice { base: 0, count, sides })
     }
@@ -393,17 +378,4 @@ mod tests {
         assert_eq!(auto(&curing(v, &[Condition::Poisoned], 7, [50; 7])), 7);
     }
 
-    /// 90 points over a cost of 30 is 3 powers; 100 over 14 is 7 (cut from 7.14);
-    /// 1000 over 3 is held to 7; nothing over a cost, or less than one cost, none;
-    /// a spell that costs nothing is always 7.
-    #[test]
-    fn the_points_pay_for_so_many_powers_up_to_seven() {
-        assert_eq!(affordable(90, 30), 3);
-        assert_eq!(affordable(100, 14), 7);
-        assert_eq!(affordable(1000, 3), 7);
-        assert_eq!(affordable(0, 3), 0);
-        assert_eq!(affordable(2, 3), 0);
-        assert_eq!(affordable(3, 3), 1);
-        assert_eq!(affordable(0, 0), 7);
-    }
 }

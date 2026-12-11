@@ -22,43 +22,9 @@ Keep existing placement relationships and use their reverse lookups. Adding
 holder arrays alongside them would introduce a second authority. Reserve raw
 placement for construction and the internals of validated inventory operations.
 
-### What the relationship guarantees
-
-Bevy's relationship hooks maintain the reverse collection when the source
-edge is inserted, replaced or removed. Once a move has been applied, asking a
-wearer which items point to it has a structural answer. There is no inventory
-settlement pass to run first. A queued command still has to execute before a
-query can see its effects. [Bevy relationship implementation](https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/relationship/mod.rs.html)
-
-This gives the two-handed exchange a precise division of responsibility.
-The hooks can index two items that both claim the same slot. They can also
-index one item under both Worn and Packed, since those are separate relationship
-types. Inventory must validate slot occupancy, enforce exclusive placement and
-complete all displacements before announcing success. A hook on Worn removal
-cannot announce a successful gift or re-equip a displaced weapon. At that
-point the operation can still be between placements.
-
-The current five reverse collections also specify linked_spawn. In Bevy that
-makes despawning the holder despawn the related items. Decide that lifetime
-for each holder. Dismissing a companion who keeps gear stowed requires
-preserving the holder or moving those items before despawn. Opening a bag
-and buying its contents need distinct outcomes even if both ultimately
-remove the same containment edge. Save the game's meaningful slot and pool
-order and restore edges through the inventory owner.
-
-**An item address and an item identity serve different operations.** Preserve
-the existing Place value for addressing a destination. Use Entity for a
-specific item selected by the player, even when a pool row later changes.
-Today Items::bearer calls place, which can search an entire pool for the row
-of an item just to return no bearer. Make bearer follow Worn or Packed
-directly. Reserve row lookup for a caller asking for a row. The pool already
-uses Bevy's insert_related. For a Vec target Bevy appends new edges, ordinary
-edge removal preserves survivor order, and insert_related can reposition
-an existing member with place. Thus an ordered pool needs no parallel row
-components or renumbering pass. A pack slot, in contrast, is an address that
-can remain empty when another item moves. [Item readers](../../src/game/items.rs) ·
-[Bevy ordered insertion](https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/relationship/related_methods.rs.html) ·
-[Collection implementation](https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/relationship/relationship_source_collection.rs.html)
+Placement relationships already index the actual holders. Preserve the item's identity
+when it moves, the order of surviving pool rows, and the empty addresses in
+equipment slots and packs. Validate the whole move before applying it.
 
 ## Execution and outcomes
 
@@ -137,21 +103,3 @@ remainder in its quantity and price. Pool capacity alone cannot reject it.
   rows for display and insertion; keep the selected item identity through
   confirmation. Display the result or refusal returned by gameplay.
   [Inventory UI](../../src/presentation/inventory.rs)
-
-## Scope of the rewrite
-
-Replace the item movement model and every caller in one coordinated change.
-The implementation is complete when bag pickup, equipment exchange, weapon
-sets, trade, crafting, recruitment, combat, magic and story all use the new
-contracts. Delete the superseded Put, Stack, Rejoin, Lose and Spend observer
-chains and the possession sweep. Replace the broad Items accessor with cohesive
-equipment and belongings queries and direct capability reads.
-
-Stack compatibility requires equal item IDs and equal identification flags.
-Use the destination definition's maximum quantity. A partial transfer leaves
-a live remainder and a full merge consumes the source.
-
-Discard tests built around deleted components, events or intermediate steps.
-Verify the rewrite through a partial pickup with an exact remainder, a blocked
-exchange that reveals a curse, a purchase that delivers exactly what was paid
-for, and the last shot or charge affecting the next action.

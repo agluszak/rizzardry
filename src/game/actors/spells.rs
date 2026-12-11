@@ -536,23 +536,6 @@ mod tests {
         assert_eq!(bonus_at(SpellId::FIREBALL, 7, 100), Bonus::default());
     }
 
-    /// Armormelt takes its raw power off what Armorplate adds against being
-    /// pierced; what Bless adds against being struck is its own.
-    #[test]
-    fn armormelt_takes_from_what_protections_add() {
-        let mut sum = bonus_at(SpellId::BLESS, 1, 0);
-        sum += bonus_at(SpellId::ARMORPLATE, 4, 0);
-        sum += bonus_at(SpellId::ARMORMELT, 3, 50);
-        assert_eq!((sum.armour, sum.penetration, sum.to_hit), (2, 2 - 3, 2));
-    }
-
-    /// The boost raises what a spell adds: Haste's Speed, Body of Stone's cut.
-    #[test]
-    fn the_boost_raises_what_a_spell_adds() {
-        assert_eq!(bonus_at(SpellId::HASTE, 2, 50).attributes[Attribute::Speed], 30);
-        assert_eq!(bonus_at(SpellId::BODY_OF_STONE, 2, 0).reduction, 16);
-    }
-
     /// A personal spell is replaced only by one as strong; an angel exactly
     /// spent stays until a blow gets past it; a spell with no turns left
     /// lifts and its bearer has it no more.

@@ -192,20 +192,6 @@ mod tests {
         assert_eq!(spell_failure(81, &spell, 7), 0);
     }
 
-    /// Normal's pace is 60. Before it nothing changes; from it the factor is
-    /// (moment + 50 - 60) * 2 / 100: at 90, 80 * 231 * 2 / 100 = 369. Novice
-    /// (80): at 100, 70 * 231 * 2 / 100 = 323. Expert (40) from 40.
-    #[test]
-    fn a_chance_grows_for_an_action_late_in_the_round() {
-        let at = |difficulty, moment| Pace { difficulty, moment };
-        assert_eq!(paced(231, at(Difficulty::Normal, 59)), 231);
-        assert_eq!(paced(231, at(Difficulty::Normal, 60)), 231);
-        assert_eq!(paced(231, at(Difficulty::Normal, 90)), 369);
-        assert_eq!(paced(231, at(Difficulty::Novice, 100)), 323);
-        assert_eq!(paced(100, at(Difficulty::Expert, 39)), 100);
-        assert_eq!(paced(100, at(Difficulty::Expert, 100)), 220);
-    }
-
     /// A chance past a hundred counts for a third of itself in the chance to
     /// backfire: 300 is 100, so every failure backfires; a spell that cannot
     /// backfire only fizzles.

@@ -705,9 +705,10 @@ impl Items<'_, '_> {
 
     /// Whom an item is worn or packed by.
     pub fn bearer(&self, item: Entity) -> Option<Entity> {
-        match self.place(item)? {
-            Place::Slot { member, .. } | Place::Pack { member, .. } => Some(member),
-            _ => None,
+        if let Ok(worn) = self.worn.get(item) {
+            Some(worn.by)
+        } else {
+            self.packed.get(item).ok().map(|packed| packed.by)
         }
     }
 
@@ -1218,7 +1219,7 @@ fn take_into_pack(
     (item, member): (Entity, Entity),
     left: &mut u16,
 ) -> bool {
-    let carried = items.carried(member).filter(|&other| other != item).collect::<Vec<_>>();
+    let carried = items.carried(member).filter(|&other| other != item);
     let mut took = join(items, commands, item, carried, left);
     let free = items.pack(member).iter().position(Option::is_none);
     if let Some(slot) = free.filter(|_| *left > 0) {

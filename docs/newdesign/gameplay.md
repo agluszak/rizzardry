@@ -239,33 +239,9 @@ once. Subsequent group changes must leave that attribution intact.
 
 ## Party activity
 
-Freedom inspects camp, conversation, travel, device interaction, path flight
-and other ongoing activities. Advancement and travel each check their own
-subsets. The subsets encode genuine exceptions, including utility magic during
-camp and the world continuing while the party is occupied. [Freedom](../../src/game/freedom.rs) ·
-[Travel admission](../../src/game/world/level.rs) · [Advancement admission](../../src/game/characters/draft.rs)
-
-Before implementation, record admission by player action and activity, including
-the point when a closing conversation releases the party. Resolve uncertain
-differences against the game rules. Then make each activity entity carry the
-restrictions that share its lifetime. One gameplay query answers whether the
-requested action is available across the current activities. Travel retains
-destination validation and advancement retains member eligibility. Replace the
-existing scattered occupancy checks in the same rewrite.
-
-Check that closing dialogue releases input at the intended moment, device work
-blocks the relevant party actions while world time continues, and camping still
-permits the applicable utility magic. These outcomes require separate action
-permissions even when the same activity owns them.
-
-### Admission cases the rewrite must distinguish
-
-The following are observations of the current entry points. Where two paths
-disagree, establish the intended behavior before merging their checks.
-
-| Request | Current decision and consequence for the rewrite |
-| --- | --- |
-| Ordinary world action through Freedom | Requires a played level and excludes entry, active dialogue, travel questions, path flight, device work, member selection, game ending and camp. Closing dialogue already releases this particular check. |
-| Utility magic | Its occupancy check permits camp. Spell eligibility also distinguishes combat, device, dialogue, camp and exploration in that priority order. Preserve both the ability to attempt an action and the spell-specific decision. |
-| Advance a member | Independently checks battle, entry, travel question and any conversation. In particular it sees closing dialogue differently from Freedom. Verify that timing before assigning a shared restriction. |
-| Accept travel | Checks battle, camp and pending entry. On success it closes travel questions and clears movement. The question that initiated travel must be able to authorize its own transition. |
+[Freedom](../../src/game/freedom.rs) governs ordinary movement and world actions.
+Preserve the exceptions: camp allows some utility magic, closing dialogue already
+releases ordinary world actions, and a travel question must be able to authorize
+its own transition. Advancement still treats closing dialogue differently; verify
+the intended behavior before sharing that rule. Keep footing and dialogue
+readiness as inputs to the spell rule.

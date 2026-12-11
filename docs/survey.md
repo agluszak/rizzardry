@@ -5,36 +5,6 @@ game does that this one does not. Rule pages under [rules/](rules/) keep their
 own lists of defects and missing rules; this page points at those and lists
 what no rule page covers.
 
-## How it was done
-
-Every one of the decompilation's 212 source files was inventoried: 4,644
-routines, each with the comment the decompilation gives it. 532 of them are
-named somewhere in `src/`, `docs/` or `assets/tables/`. A name is weak
-evidence either way: this code names a retail routine only beside the
-formula it takes from it, and some names match by accident (`TurnUndead` is a
-trait here, not the action). So the unnamed routines of every gameplay file
-were judged by their comment, or by their name where the decompilation gives
-none, and those that read as a rule of the game were looked up in this code
-by what they do, and their bodies read where the answer was not plain. A
-second pass went through the undescribed routines of the gameplay files and
-the screens' routines by name. A third went system by system: every skill,
-condition, attribute, spell, party effect and attack effect of the original,
-and every field of its item, monster and NPC records, each looked for where
-the original reads it and where this code does.
-
-A fourth pass went subsystem by subsystem through what the first three
-touched only lightly: search, the journal, the automap, time of day, the main
-screen's panels, the character, trade and options screens, the front end,
-what combat shows in the world, and the level-specific code (its load-time
-setups, the places in a level, the camp's two faces).
-
-Not done: reading every body. The engine files were judged by their comments
-where the comments say they are rendering, collision, pathing or file work.
-The item-information and spell-information dialogs were not compared line by
-line. Monster behaviour, the fight and casting rest on the audits recorded on
-their rule pages; this survey did not redo them. The level devices rest on
-[devices](rules/devices.md), which lists what differs.
-
 ## Left out on purpose
 
 - **The engine's own machinery**: the octree, its paths and collision
@@ -57,7 +27,7 @@ their rule pages; this survey did not redo them. The level devices rest on
 
 - [attack](rules/attack.md) section 9: a waiting monster never notices an
   attack; members cannot Protect.
-- [casting](rules/casting.md) section "How this is built": practice from
+- [casting](rules/casting.md) section 10: practice from
   fizzles, the camp mode, Remove Curse's power, spells on monsters not at war,
   and the unsettled questions.
 - [monsters](rules/monsters.md) "Defects" and "Missing": the engagement
