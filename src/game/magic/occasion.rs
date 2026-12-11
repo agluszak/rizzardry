@@ -57,7 +57,8 @@ impl Occasion<'_, '_> {
     pub(super) fn unsteady(&self) -> bool {
         self.footing.as_ref().is_some_and(|controller| {
             let on = controller.basis_access().ok().and_then(|b| b.memory.standing_on_entity());
-            controller.is_airborne().unwrap_or(false) || on.is_some_and(|on| self.parts.contains(on))
+            controller.is_airborne().unwrap_or(false)
+                || on.is_some_and(|on| self.parts.contains(on))
         })
     }
 }

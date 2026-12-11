@@ -540,11 +540,9 @@ fn a_pooled_item_cannot_be_used_in_a_fight() {
     let item = world.spawn((crate::game::items::Pooled(party), castable)).id();
     let choice = MagicChoice { castable: item, power: 1, aim: Aim::Body(member) };
     world.spawn(Battle::default());
-    refresh(world);
     let news = cast_in(world, member, choice);
     assert!(matches!(news.as_slice(), [MagicNews::Refused { refusal: Refusal::CannotUse, .. }]));
     world.remove_resource::<Battle>();
-    refresh(world);
     let news = cast_in(world, member, choice);
     assert!(!matches!(news.as_slice(), [MagicNews::Refused { refusal: Refusal::CannotUse, .. }]));
 }
