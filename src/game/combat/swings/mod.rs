@@ -7,9 +7,8 @@
 //! swing aims, fares, is guarded, lands, hits and is settled, each a stage
 //! whose observers are independent of one another and add the facts later
 //! stages read: its [`Aim`], its [`Fate`], whom it [`Strikes`], whether it
-//! gets [`Through`], and the deeds of its blow ([`BlowOf`]) and of a cloak's
-//! answer ([`AnswerTo`]), whose outcomes are kept on it ([`Blew`],
-//! [`Answered`]). The one that starts a sequence queues its stages in order;
+//! gets [`Through`]. The blow and a cloak's answer report to the same swing.
+//! The one that starts a sequence queues its stages in order;
 //! Bevy carries out each, and all it sets off, before the next.
 //!
 //! Retail's voices on a miss, a kill or a fumble draw from the same random
@@ -167,33 +166,34 @@ pub struct StruckBy(Vec<Entity>);
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Through(pub usize);
 
-/// A deed that is a swing's blow.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = SwingBlow)]
-pub struct BlowOf(pub Entity);
+/// Both outcomes live on the swing that will report them.
+#[derive(Component, Default)]
+struct SwingResults {
+    blow: Option<attack::Dealt>,
+    answer: Option<attack::Dealt>,
+}
 
-/// The deed of a swing's blow, while it lands.
-#[derive(Component, Debug)]
-#[relationship_target(relationship = BlowOf, linked_spawn)]
-pub struct SwingBlow(Entity);
-
-/// A deed that is Razor Cloak's answer to a swing.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = SwingAnswer)]
-pub struct AnswerTo(pub Entity);
-
-/// The deed of Razor Cloak's answer to a swing, while it lands.
-#[derive(Component, Debug)]
-#[relationship_target(relationship = AnswerTo, linked_spawn)]
-pub struct SwingAnswer(Entity);
-
-/// What a swing's blow did once it landed.
-#[derive(Component, Clone, Debug)]
-pub struct Blew(pub attack::Dealt);
-
-/// What Razor Cloak's answer to a swing did.
-#[derive(Component, Clone, Debug)]
-pub struct Answered(pub attack::Dealt);
+fn record_hit(
+    strike: effects::Strike,
+    target: Entity,
+    swing: Entity,
+    answer: bool,
+    commands: &mut Commands,
+) {
+    commands
+        .spawn_empty()
+        .observe(move |landed: On<Landed>, mut swings: Query<&mut SwingResults>| -> Result {
+            let mut results = swings.get_mut(swing)?;
+            let done = Some(attack::dealt(landed.effects.iter().copied()));
+            if answer {
+                results.answer = done;
+            } else {
+                results.blow = done;
+            }
+            Ok(())
+        })
+        .insert(Deed::at(strike, [target]));
+}
 
 /// A monster strikes: at its friends when berserk, else at its foes; with
 /// nobody to strike, it closes in. Set on every monster as it is made.
@@ -664,7 +664,7 @@ fn swing_again(
     let alive = !vitals.get(target)?.is_dead();
     if count.made < count.most && !run_out && able.contains(actor) && alive {
         count.made += 1;
-        let swing = commands.spawn(SwingOf(attack)).id();
+        let swing = commands.spawn((SwingOf(attack), SwingResults::default())).id();
         commands.trigger(Faring { swing });
         commands.trigger(Guarding { swing });
         commands.trigger(Landing { swing });
@@ -916,11 +916,11 @@ fn land(
 /// section 7): the spell's dice rolled `count * power` times at the power the
 /// cloak had, less the attacker's own reduction, a deed at the attacker if
 /// it comes to anything.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn answer(
     landing: On<Landing>,
     mut commands: Commands,
-    swings: Query<(&SwingOf, &Fate, Option<&Strikes>)>,
+    mut swings: Query<(&SwingOf, &Fate, Option<&Strikes>, &mut SwingResults)>,
     attacks: Query<(&AttackBy, &AttackWith)>,
     arms: Query<&Reaches>,
     reductions: Query<&Reduction>,
@@ -929,7 +929,7 @@ fn answer(
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let swing = landing.swing;
-    let (&SwingOf(attack), fate, strikes) = swings.get(swing)?;
+    let (&SwingOf(attack), fate, strikes, mut results) = swings.get_mut(swing)?;
     let Some(&Strikes(victim)) = strikes else { return Ok(()) };
     if matches!(fate, Fate::Reached { lands: false, .. } | Fate::Missed) {
         return Ok(());
@@ -942,13 +942,13 @@ fn answer(
     let reduction = reductions.get(actor)?.0;
     let answer = attack::riposte(&mut rng, Some(dice), cloak.power, reduction);
     if answer == 0 {
-        commands.entity(swing).insert(Answered(attack::Dealt::default()));
+        results.answer = Some(attack::Dealt::default());
         return Ok(());
     }
     let blow = Blow { damage: answer, effects: AttackEffects::default(), by_monster: false };
     let strike =
         effects::Strike::new(Rows::Blow(blow), Strength::default(), Some(victim), &content);
-    commands.spawn(AnswerTo(swing)).observe(answered).insert(Deed::at(strike, [actor]));
+    record_hit(strike, actor, swing, true, &mut commands);
     Ok(())
 }
 
@@ -1055,24 +1055,7 @@ fn blow(
     let strength = attack::effect_strength(level.0);
     let strike = effects::Strike::new(Rows::Blow(blow), strength, Some(actor), &content);
     // Watched before it lands, which it does as it is made.
-    commands.spawn(BlowOf(swing)).observe(blew).insert(Deed::at(strike, [victim]));
-    Ok(())
-}
-
-/// What a swing's blow did, once it has landed: its deed's own observer.
-fn blew(landed: On<Landed>, blows: Query<&BlowOf>, mut commands: Commands) -> Result {
-    let &BlowOf(swing) = blows.get(landed.deed)?;
-    let done = attack::dealt(landed.effects.iter().copied());
-    commands.entity(swing).insert(Blew(done));
-    Ok(())
-}
-
-/// What Razor Cloak's answer did, once it has landed: its deed's own
-/// observer.
-fn answered(landed: On<Landed>, answers: Query<&AnswerTo>, mut commands: Commands) -> Result {
-    let &AnswerTo(swing) = answers.get(landed.deed)?;
-    let done = attack::dealt(landed.effects.iter().copied());
-    commands.entity(swing).insert(Answered(done));
+    record_hit(strike, victim, swing, false, &mut commands);
     Ok(())
 }
 
@@ -1085,42 +1068,37 @@ fn answered(landed: On<Landed>, answers: Query<&AnswerTo>, mut commands: Command
 fn tell(
     settling: On<Settling>,
     mut commands: Commands,
-    mut swings: Query<(
-        &SwingOf,
-        &Fate,
-        Option<&Strikes>,
-        Option<&mut Blew>,
-        Option<&mut Answered>,
-    )>,
+    mut swings: Query<(&SwingOf, &Fate, Option<&Strikes>, &mut SwingResults)>,
     mut attacks: Query<(&AttackBy, &AttackWith, &mut Tally)>,
     arms: Query<Option<&Trains>>,
     trained: Query<(&Calling, &Abilities)>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (&SwingOf(attack), fate, strikes, blew, answered) = swings.get_mut(settling.swing)?;
+    let (&SwingOf(attack), fate, strikes, mut results) = swings.get_mut(settling.swing)?;
+    let (blew, answered) = (results.blow.take(), results.answer.take());
     let Some(&Strikes(victim)) = strikes else { return Ok(()) };
     let (&AttackBy(attacker), with, mut tally) = attacks.get_mut(attack)?;
-    let mut alone = |by, at, done: Option<&mut attack::Dealt>| {
+    let mut alone = |by, at, done: Option<attack::Dealt>| {
         let damage = done.as_ref().map_or(0, |done| done.damage);
         news.write(CombatNews::Result { attacker: by, target: at, hits: 1, damage });
         if let Some(done) = done.filter(|done| !done.rest.is_empty()) {
-            news.write(CombatNews::Effects(std::mem::take(&mut done.rest)));
+            news.write(CombatNews::Effects(done.rest));
         }
     };
     let trains = blew.is_some() && !matches!(fate, Fate::Astray { .. });
     match fate {
-        Fate::Astray { .. } => alone(attacker, victim, blew.map(|blew| &mut blew.into_inner().0)),
+        Fate::Astray { .. } => alone(attacker, victim, blew),
         Fate::Reached { lands: true, .. } => {
             tally.hits += 1;
-            if let Some(mut blew) = blew {
-                tally.damage += blew.0.damage;
-                tally.effects.append(&mut blew.0.rest);
+            if let Some(blew) = blew {
+                tally.damage += blew.damage;
+                tally.effects.extend(blew.rest);
             }
         }
         _ => {}
     }
-    if let Some(mut answered) = answered {
-        alone(victim, attacker, Some(&mut answered.0));
+    if answered.is_some() {
+        alone(victim, attacker, answered);
     }
     if trains {
         for &skill in arms.get(with.arm)?.map_or(&[][..], |trains| trains.0) {
