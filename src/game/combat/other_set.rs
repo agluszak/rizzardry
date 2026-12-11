@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 
 use super::action::{Fights, Interrupt};
-use super::swings::{AmongFellows, AttackBy, Choosing, Found, Nobody, Seeks, begin};
+use super::swings::{SearchAs, begin};
 use super::turn::{Berserk, Done, Shown, TakesUpAttacks};
 use super::{Battle, CombatNews, CombatSettings};
 use crate::game::characters::{Condition, Conditions, Identity, Vitals};
@@ -49,13 +49,8 @@ pub fn member_strikes(
         commands.trigger(TakesUpAttacks { actor });
     }
     let looks_for = if berserk { Stance::Friendly } else { Stance::Hostile };
-    let attack = begin(&mut commands, actor, fights, looks_for);
-    let mut made = commands.entity(attack);
-    if berserk || conditions.has(Condition::Turncoat) {
-        made.insert(AmongFellows);
-    }
-    made.observe(found).observe(nobody);
-    commands.trigger(Seeks { attack });
+    let fellows = berserk || conditions.has(Condition::Turncoat);
+    begin(&mut commands, actor, fights, looks_for, SearchAs::Member { fellows });
     Ok(())
 }
 
@@ -63,15 +58,13 @@ pub fn member_strikes(
 /// (interrupt 9). With the set swapped to, they say so: a Turncoat that
 /// they swapped to strike, otherwise that the fight's swap found someone,
 /// which stays in use until the fight ends.
-fn found(
-    found: On<Found>,
+pub(super) fn found(
+    In(actor): In<Entity>,
     mut commands: Commands,
-    attacks: Query<&AttackBy>,
     members: Query<(&Identity, &Conditions, Has<WithOtherSet>, Has<SwappedForFight>)>,
     mut news: MessageWriter<CombatNews>,
     mut items: MessageWriter<ItemNews>,
 ) -> Result {
-    let &AttackBy(actor) = attacks.get(found.attack)?;
     let (identity, conditions, with_other, swapped) = members.get(actor)?;
     let turned = conditions.has(Condition::Turncoat);
     if with_other {
@@ -98,19 +91,15 @@ fn found(
 /// no curse holding one in use, swaps and waits for their arms. One
 /// Turncoat holds who can strike nobody loses the action (interrupt 10).
 #[allow(clippy::type_complexity)]
-fn nobody(
-    nobody: On<Nobody>,
+pub(super) fn nobody(
+    In((actor, fights, evaded)): In<(Entity, Fights, bool)>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &Choosing)>,
     members: Query<(&Conditions, Has<WithOtherSet>, &Vitals)>,
     curses: Query<&Cursed>,
     settings: Res<CombatSettings>,
     items: Items,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let attack = nobody.attack;
-    let (&AttackBy(actor), &Choosing(fights)) = attacks.get(attack)?;
-    commands.entity(attack).despawn();
     let (conditions, with_other, vitals) = members.get(actor)?;
     let turned = conditions.has(Condition::Turncoat);
     let hands = [
@@ -123,7 +112,7 @@ fn nobody(
     if with_other {
         commands.entity(actor).remove::<WithOtherSet>();
         commands.trigger(SwapsWeaponSets { member: actor, told: false });
-    } else if !nobody.evaded
+    } else if !evaded
         && (turned || settings.autoswap_weapons)
         && has_weapons
         && !held(&items, &curses, actor, vitals)

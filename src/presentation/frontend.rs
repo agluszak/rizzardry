@@ -177,46 +177,28 @@ struct Creation {
 }
 enum CreationMode {
     Party,
-    Editing { draft: Entity, step: EditStep },
-}
-#[derive(Clone, Copy)]
-enum EditStep {
-    Identity,
-    Magic,
-    Skills,
-    Review,
+    Editing { draft: Entity, page: Page },
 }
 impl CreationMode {
     fn draft(&self) -> Option<Entity> {
-        match self {
+        match *self {
             Self::Party => None,
-            Self::Editing { draft, .. } => Some(*draft),
+            Self::Editing { draft, .. } => Some(draft),
         }
     }
+
     fn page(&self) -> Page {
-        match self {
+        match *self {
             Self::Party => Page::Party,
-            Self::Editing { step, .. } => match step {
-                EditStep::Identity => Page::Identity,
-                EditStep::Magic => Page::Magic,
-                EditStep::Skills => Page::Skills,
-                EditStep::Review => Page::Review,
-            },
+            Self::Editing { page, .. } => page,
         }
     }
-    fn set_page(&mut self, page: Page) {
-        let next = match page {
-            Page::Party => {
-                *self = Self::Party;
-                return;
-            }
-            Page::Identity => EditStep::Identity,
-            Page::Magic => EditStep::Magic,
-            Page::Skills => EditStep::Skills,
-            Page::Review => EditStep::Review,
-        };
-        if let Self::Editing { step, .. } = self {
-            *step = next;
+
+    fn set_page(&mut self, next: Page) {
+        if next == Page::Party {
+            *self = Self::Party;
+        } else if let Self::Editing { page, .. } = self {
+            *page = next;
         }
     }
 }
@@ -596,7 +578,7 @@ fn activate(
                 gender: Gender::Male,
                 profession: Profession::Fighter,
             });
-            session.mode = CreationMode::Editing { draft, step: EditStep::Identity };
+            session.mode = CreationMode::Editing { draft, page: Page::Identity };
             session.choices = CreatorChoices::default();
             for (_, mut name, _) in &mut names {
                 name.clear();

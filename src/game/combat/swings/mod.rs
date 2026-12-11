@@ -1,6 +1,6 @@
 //! Weapon attacks in a fight (`docs/rules/attack.md`). An attack is an
 //! entity related to who makes it ([`AttackBy`]) and, once chosen, to whom
-//! it is made at ([`AttackAt`]). A swing is resolved in one sequence; the
+//! it is made at. A swing is resolved in one sequence; the
 //! blow and a cloak's reply still use the common deed rules so that their
 //! consequences settle before the next swing.
 //!
@@ -66,26 +66,15 @@ pub struct AttackBy(pub Entity);
 #[relationship_target(relationship = AttackBy, linked_spawn)]
 pub struct Attacking(Vec<Entity>);
 
-/// At whom an attack is made.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = AttackedBy)]
-pub struct AttackAt(pub Entity);
-
-/// The attacks made at an actor.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = AttackAt)]
-pub struct AttackedBy(Vec<Entity>);
-
 /// The arm an attack is made with, and how.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct AttackWith {
+    target: Entity,
+    stance: Stance,
+    fury: bool,
     pub arm: Entity,
     pub mode: AttackMode,
 }
-
-/// A Berserk order's fury, which costs twice the stamina.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Fury;
 
 /// How an attack catches its target; a blow gone astray or taken by a guard
 /// surprises nobody from then on.
@@ -171,49 +160,23 @@ pub fn monster_strikes(
         commands.trigger(super::turn::TakesUpAttacks { actor });
     }
     let looks_for = if berserk { Stance::Friendly } else { Stance::Hostile };
-    let attack = begin(&mut commands, actor, fights, looks_for);
-    commands.entity(attack).observe(close_in);
-    commands.trigger(Seeks { attack });
+    begin(&mut commands, actor, fights, looks_for, SearchAs::Monster);
     Ok(())
 }
 
-/// An attack being chosen, by an actor that fights as its turn says.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Choosing(pub Fights);
+/// Who chooses the attack, and what to do when there is no target.
+#[derive(Clone, Copy)]
+pub(super) enum SearchAs {
+    Monster,
+    Member { fellows: bool },
+    Insane { member: bool },
+}
 
-/// A way to strike: an arm, one of its modes, someone it reaches.
-#[derive(Clone, Copy, Debug)]
-pub struct Way {
+#[derive(Clone, Copy)]
+struct Way {
     arm: Entity,
     mode: AttackMode,
     target: Entity,
-}
-
-/// An attack being chosen looks for whom it could strike.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Seeks {
-    #[event_target]
-    pub attack: Entity,
-}
-
-/// An attack being chosen found ways to strike, with the hand they are in.
-#[derive(EntityEvent, Clone, Debug)]
-pub struct Found {
-    #[event_target]
-    pub attack: Entity,
-    slot: WeaponSlot,
-    ways: Vec<Way>,
-}
-
-/// An attack being chosen found nobody to strike; `evaded` when its eye
-/// missed someone it could otherwise have struck. What follows is set by
-/// its maker.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Nobody {
-    #[event_target]
-    pub attack: Entity,
-    pub evaded: bool,
-    nearest: Option<Entity>,
 }
 
 /// An attack is made, at whom and how, and opens.
@@ -257,34 +220,58 @@ fn moving(member: bool, walking: bool, round: &Round) -> bool {
     if member { round.pace == Some(super::PartyPace::Run) } else { walking }
 }
 
-/// An actor that fights begins choosing whom to strike and how (section
-/// 2), looking for those who stand so toward it; attacking holds the fight
-/// for the action's pause. Its maker sets what follows finding nobody, and
-/// then has it seek ([`Seeks`]).
-pub fn begin(commands: &mut Commands, actor: Entity, fights: Fights, looks_for: Stance) -> Entity {
+pub(super) fn begin(
+    commands: &mut Commands,
+    actor: Entity,
+    fights: Fights,
+    stance: Stance,
+    as_actor: SearchAs,
+) {
     commands.trigger(Shown { actor });
-    commands.spawn((AttackBy(actor), Choosing(fights), LooksFor(looks_for))).id()
+    commands.queue(move |world: &mut World| -> Result {
+        let fellows = match as_actor {
+            SearchAs::Monster => false,
+            SearchAs::Member { fellows } | SearchAs::Insane { member: fellows } => fellows,
+        };
+        let (found, evaded, nearest) =
+            world.run_system_cached_with(seek, (actor, stance, fellows))?;
+        match (found, as_actor) {
+            (Some((slot, ways)), how) => {
+                match how {
+                    SearchAs::Member { .. } => {
+                        let (): () =
+                            world.run_system_cached_with(super::other_set::found, actor)?;
+                    }
+                    SearchAs::Insane { .. } => {
+                        world.run_system_cached_with(super::action::turned_berserk, actor)?
+                    }
+                    SearchAs::Monster => {}
+                }
+                let (): () =
+                    world.run_system_cached_with(pick, (actor, fights, stance, slot, ways))?;
+            }
+            (None, SearchAs::Monster) => {
+                let (): () = world.run_system_cached_with(close_in, (actor, nearest))?;
+            }
+            (None, SearchAs::Member { .. }) => {
+                let (): () = world
+                    .run_system_cached_with(super::other_set::nobody, (actor, fights, evaded))?;
+            }
+            (None, SearchAs::Insane { .. }) => {
+                world.run_system_cached_with(super::action::fit_instead, (actor, evaded))?;
+            }
+        }
+        Ok(())
+    });
 }
-
-/// Whom an attack being chosen looks for: those who stand so toward its
-/// maker.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct LooksFor(pub Stance);
-
-/// It looks only among its maker's fellow members: a member turned or
-/// berserk strikes only at the party (retail `PickReachableSlotByDisposition`,
-/// `CanPartySlotAttackAnyTarget` with no monster scan).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct AmongFellows;
 
 /// Whom it looks for among the living combatants, or its maker's fellow
 /// members. Anyone not under orders misses a party member with chance
 /// `Stealth * 75 / 100` percent.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn seek(
-    seeks: On<Seeks>,
+    In((actor, seeks, fellows)): In<(Entity, Stance, bool)>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &LooksFor, Has<AmongFellows>)>,
     actors: Query<(Allegiances, Has<Ordered>)>,
     candidates: Query<(&Vitals, Allegiances, &Skills)>,
     fight: Single<Option<&Combatants>, With<Battle>>,
@@ -296,9 +283,7 @@ fn seek(
     formation: Single<&Formation>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
-) -> Result {
-    let attack = seeks.attack;
-    let (&AttackBy(actor), &LooksFor(seeks), fellows) = attacks.get(attack)?;
+) -> Result<(Option<(WeaponSlot, Vec<Way>)>, bool, Option<Entity>)> {
     let (standing, ordered) = actors.get(actor)?;
     let among: Vec<Entity> = match fellows {
         true => roster.iter().collect(),
@@ -323,8 +308,7 @@ fn seek(
         })
     };
     let Some(left) = left else {
-        commands.trigger(Nobody { attack, evaded: false, nearest: nearest() });
-        return Ok(());
+        return Ok((None, false, nearest()));
     };
     let mut evaded = Vec::new();
     let mut found = None;
@@ -364,11 +348,8 @@ fn seek(
     for member in evaded.into_iter().filter(|_| rng.below(2) == 0) {
         practise(member, Skill::Stealth, &trained, &mut commands);
     }
-    match found {
-        Some((slot, ways)) => commands.trigger(Found { attack, slot, ways }),
-        None => commands.trigger(Nobody { attack, evaded: missed, nearest: nearest() }),
-    }
-    Ok(())
+    let closest = if found.is_none() { nearest() } else { None };
+    Ok((found, missed, closest))
 }
 
 /// The way it strikes. A member under orders strikes whoever is in the
@@ -382,9 +363,8 @@ fn seek(
 /// by one, and the attack is made: it opens, is announced and swings.
 #[allow(clippy::type_complexity)]
 fn pick(
-    found: On<Found>,
+    In((actor, fights, stance, slot, ways)): In<(Entity, Fights, Stance, WeaponSlot, Vec<Way>)>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &Choosing)>,
     mut actors: Query<(&mut AttacksLeft, Has<Ordered>)>,
     modes: Query<&Modes>,
     candidates: Query<(&Conditions, &Furthest)>,
@@ -393,25 +373,30 @@ fn pick(
     mut rng: ResMut<GameRng>,
 ) -> Result {
     use crate::game::party::formation::Row;
-    let Found { attack, slot, ref ways } = *found;
-    let (&AttackBy(actor), &Choosing(fights)) = attacks.get(attack)?;
     let (mut left, ordered) = actors.get_mut(actor)?;
     let at = places.of(actor);
     let picked = if ordered {
-        let mut ranked = Vec::with_capacity(ways.len());
-        for &way in ways {
+        let mut best = None;
+        for &way in &ways {
             let there = places.of(way.target);
             let (ailing, reach) = candidates.get(way.target)?;
             let side = at.quadrant(there.feet);
             let reached = reach.0.is_some()
                 && (side == Row::Rear
                     || (!formation.occupied(side) && formation.occupied(Row::Center)));
-            ranked.push((way, (ailing.worst(), !reached, at.gap(&there))));
+            let score = (ailing.worst(), !reached, at.gap(&there));
+            if best.is_none_or(|(_, (condition, unreachable, gap))| {
+                score
+                    .0
+                    .cmp(&condition)
+                    .then(score.1.cmp(&unreachable))
+                    .then(score.2.total_cmp(&gap))
+                    .is_lt()
+            }) {
+                best = Some((way, score));
+            }
         }
-        let (best, _) = ranked
-            .into_iter()
-            .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)))
-            .expect("ways are found only when there is one");
+        let (best, _) = best.expect("ways are found only when there is one");
         let mode = if fights.berserk {
             AttackMode::Berserk
         } else {
@@ -427,21 +412,18 @@ fn pick(
         commands.entity(actor).insert(Waited);
         commands.trigger(Done { actor });
         commands.trigger(Exerted { actor, effort: Effort::Wait });
-        commands.entity(attack).despawn();
         return Ok(());
     };
     left.due = slot;
     left.left[slot] -= 1;
-    let mut made = commands.entity(attack);
-    made.insert((
-        AttackWith { arm, mode },
-        AttackAt(target),
-        Tally::default(),
-        SwingResults::default(),
-    ));
-    if fights.berserk {
-        made.insert(Fury);
-    }
+    let attack = commands
+        .spawn((
+            AttackBy(actor),
+            AttackWith { arm, mode, target, stance, fury: fights.berserk },
+            Tally::default(),
+            SwingResults::default(),
+        ))
+        .id();
     commands.trigger(Opens { attack });
     Ok(())
 }
@@ -452,10 +434,9 @@ fn pick(
 /// moment now, at most 100 (retail `SetUpMonsterTurn`). Anything else
 /// stands.
 #[allow(clippy::type_complexity)]
-pub fn close_in(
-    nobody: On<Nobody>,
+fn close_in(
+    In((actor, nearest)): In<(Entity, Option<Entity>)>,
     mut commands: Commands,
-    attacks: Query<&AttackBy>,
     actors: Query<(
         (Has<Moved>, Option<&Walker>, Option<&Move>, Has<Charges>),
         (&Furthest, Allegiances, &Vitals),
@@ -466,9 +447,6 @@ pub fn close_in(
     roster: Single<&PartyRoster>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let attack = nobody.attack;
-    commands.entity(attack).despawn();
-    let &AttackBy(actor) = attacks.get(attack)?;
     let ((moved, walker, moves, charges), (furthest, standing, vitals)) = actors.get(actor)?;
     let (Some(walker), Some(moves)) = (walker, moves.filter(|_| !moved)) else {
         commands.trigger(Done { actor });
@@ -478,7 +456,7 @@ pub fn close_in(
     let walks = !vitals.is_dead() && walker.speed > 0.0;
     let reach = furthest.0.unwrap_or(crate::content::species::Reach::Touch);
     let goal = match standing.stance() {
-        Stance::Friendly => nobody.nearest.filter(|_| walker.speed > 0.0).map(MoveGoal::Attack),
+        Stance::Friendly => nearest.filter(|_| walker.speed > 0.0).map(MoveGoal::Attack),
         Stance::Hostile => roster
             .iter()
             .find(|&member| living.contains(member))
@@ -507,7 +485,7 @@ pub fn close_in(
 fn open(
     opens: On<Opens>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &LooksFor)>,
+    attacks: Query<(&AttackBy, &AttackWith)>,
     arms: Query<(
         &Reaches,
         Has<Ambushes>,
@@ -526,11 +504,12 @@ fn open(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let attack = opens.attack;
-    let (&AttackBy(actor), &AttackAt(target), with, &LooksFor(stance)) = attacks.get(attack)?;
+    let (&AttackBy(actor), with) = attacks.get(attack)?;
+    let target = with.target;
     let (reach, ambushes, hand, swings, sword, word, sound) = arms.get(with.arm)?;
     let (conditions, ordered, lightning) = attackers.get(actor)?;
     // An attack at friends is a berserk one.
-    if ordered && stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
+    if ordered && with.stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
         commands.trigger(Provocation { monster: target });
     }
     round.attacked(true);
@@ -588,12 +567,13 @@ fn open(
 fn swing_again(
     again: On<SwingsAgain>,
     mut commands: Commands,
-    mut attacks: Query<(&AttackBy, &AttackAt, &mut SwingCount)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut SwingCount)>,
     able: Query<(), With<CanFight>>,
     vitals: Query<&Vitals>,
 ) -> Result {
     let attack = again.attack;
-    let (&AttackBy(actor), &AttackAt(target), mut count) = attacks.get_mut(attack)?;
+    let (&AttackBy(actor), with, mut count) = attacks.get_mut(attack)?;
+    let target = with.target;
     let alive = !vitals.get(target)?.is_dead();
     if count.made < count.most && !count.spent && able.contains(actor) && alive {
         count.made += 1;
@@ -641,7 +621,7 @@ fn swing(world: &mut World, attack: Entity) -> Result {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fate(
     In(attack): In<Entity>,
-    mut attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &mut Caught)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut Caught)>,
     arms: Query<(&Reaches, Has<SureThrow>, &Rating, Has<Modern>)>,
     attackers: Query<(
         &AimBonus,
@@ -668,7 +648,8 @@ fn fate(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result<(i32, Fate)> {
-    let (&AttackBy(actor), &AttackAt(target), with, mut caught) = attacks.get_mut(attack)?;
+    let (&AttackBy(actor), with, mut caught) = attacks.get_mut(attack)?;
+    let target = with.target;
     let (reach, sure_throw, rating, modern) = arms.get(with.arm)?;
     let surprise = caught.0;
     let (bonus, fatigue, agility, standing, own, conditions) = attackers.get(actor)?;
@@ -737,7 +718,7 @@ fn fate(
 fn step_in(
     In((attack, fate)): In<(Entity, Fate)>,
     mut commands: Commands,
-    mut attacks: Query<(&AttackBy, &AttackAt, &mut Caught)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut Caught)>,
     presses: Query<(&Attributes, &AimBonus, &Fatigue, Option<&Arms>)>,
     arms: Query<(&Rating, Has<Modern>)>,
     wards: Query<&Guards>,
@@ -746,7 +727,8 @@ fn step_in(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result<Option<Entity>> {
-    let (&AttackBy(actor), &AttackAt(target), mut caught) = attacks.get_mut(attack)?;
+    let (&AttackBy(actor), with, mut caught) = attacks.get_mut(attack)?;
+    let target = with.target;
     let ward = match fate {
         Fate::Missed => return Ok(None),
         Fate::Reached { .. } => target,
@@ -1016,7 +998,7 @@ fn tell(
 fn pay_for_swing(
     In(attack): In<Entity>,
     mut commands: Commands,
-    mut attacks: Query<(&AttackBy, &AttackWith, &mut SwingCount, Has<Fury>)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut SwingCount)>,
     arms: Query<(&Hand, Option<&Grip>, Has<Loaded>, Option<&Heft>, Has<TiresToSwing>)>,
     mut turns: Query<&mut AttacksLeft>,
     strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
@@ -1024,13 +1006,13 @@ fn pay_for_swing(
     attackers: Query<(&Conditions, &Modifiers, Option<&Burden>)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let (&AttackBy(actor), with, mut count, fury) = attacks.get_mut(attack)?;
+    let (&AttackBy(actor), with, mut count) = attacks.get_mut(attack)?;
     let (hand, grip, loaded, heft, tires) = arms.get(with.arm)?;
     if let Ok((conditions, own, burden)) = attackers.get(actor) {
         if let Some(burden) = burden.filter(|_| tires) {
             let (below, add) = attack::stamina_draw(with.mode, heft.map(|heft| heft.0));
             let cost = (rng.below(below) + add)
-                * if fury { 2 } else { 1 }
+                * if with.fury { 2 } else { 1 }
                 * if conditions.has(Condition::Diseased) { 2 } else { 1 };
             let slowed = conditions.has(Condition::Slowed);
             let stamina = burden.load.scale_fatigue(cost, slowed, own.laid.stride > 0.0);
@@ -1064,15 +1046,15 @@ fn pay_for_swing(
 fn finish_attack(
     ends: On<AttackEnds>,
     mut commands: Commands,
-    mut attacks: Query<(&AttackBy, &AttackAt, &AttackWith, Has<Fury>, &mut Tally)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut Tally)>,
     mut turns: Query<(&mut AttacksLeft, &Tempo)>,
     round: Single<&Round, With<Battle>>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (&AttackBy(actor), &AttackAt(target), with, fury, mut tally) =
-        attacks.get_mut(ends.attack)?;
+    let (&AttackBy(actor), with, mut tally) = attacks.get_mut(ends.attack)?;
+    let target = with.target;
     let effort =
-        if fury || with.mode == AttackMode::Berserk { Effort::Fury } else { Effort::Attack };
+        if with.fury || with.mode == AttackMode::Berserk { Effort::Fury } else { Effort::Attack };
     commands.trigger(Exerted { actor, effort });
     let (hits, damage) = (tally.hits, tally.damage);
     news.write(CombatNews::Result { attacker: actor, target, hits, damage });
@@ -1090,9 +1072,5 @@ fn finish_attack(
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(seek)
-        .add_observer(pick)
-        .add_observer(open)
-        .add_observer(swing_again)
-        .add_observer(finish_attack);
+    app.add_observer(open).add_observer(swing_again).add_observer(finish_attack);
 }

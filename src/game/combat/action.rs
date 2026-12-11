@@ -252,42 +252,35 @@ fn turn_on_friends(
         commands.trigger(super::turn::TakesUpAttacks { actor });
     }
     let fights = Fights { waits: false, berserk: false };
-    let attack = super::swings::begin(&mut commands, actor, fights, Stance::Friendly);
-    let mut made = commands.entity(attack);
-    if member {
-        made.insert(super::swings::AmongFellows);
-    }
-    made.observe(turned_berserk).observe(fit_instead);
-    commands.trigger(super::swings::Seeks { attack });
+    super::swings::begin(
+        &mut commands,
+        actor,
+        fights,
+        Stance::Friendly,
+        super::swings::SearchAs::Insane { member },
+    );
     Ok(())
 }
 
 /// It found a friend to strike: berserk for the rest of the round, and told.
-fn turned_berserk(
-    found: On<super::swings::Found>,
+pub(super) fn turned_berserk(
+    In(actor): In<Entity>,
     mut commands: Commands,
-    attacks: Query<&super::swings::AttackBy>,
     mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let &super::swings::AttackBy(actor) = attacks.get(found.attack)?;
+) {
     commands.entity(actor).insert(Berserk);
     news.write(CombatNews::Interrupted { actor, interrupt: Interrupt::Berserk });
-    Ok(())
 }
 
 /// It found no friend to strike: a fit takes the action, or berserk with
 /// nobody to strike when its eye missed one.
-fn fit_instead(
-    nobody: On<super::swings::Nobody>,
+pub(super) fn fit_instead(
+    In((actor, evaded)): In<(Entity, bool)>,
     mut commands: Commands,
-    attacks: Query<&super::swings::AttackBy>,
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
-) -> Result {
-    let attack = nobody.attack;
-    let &super::swings::AttackBy(actor) = attacks.get(attack)?;
-    commands.entity(attack).despawn();
-    let interrupt = if nobody.evaded {
+) {
+    let interrupt = if evaded {
         commands.entity(actor).insert(Berserk);
         Interrupt::Berserk
     } else {
@@ -295,7 +288,6 @@ fn fit_instead(
     };
     news.write(CombatNews::Interrupted { actor, interrupt });
     commands.trigger(Done { actor });
-    Ok(())
 }
 
 /// A lure draws it, at half its stride whatever hastes or slows it (retail's
