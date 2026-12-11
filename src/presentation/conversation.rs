@@ -149,17 +149,9 @@ enum Caption {
 }
 #[derive(Component)]
 struct TopicList;
-/// A topic offered; pressed, it is asked ([`activate_topic`], its own
-/// observer).
+/// A topic available for the textbox.
 #[derive(Component)]
-#[component(on_add = topic_pressed)]
 struct TopicRow(String);
-fn topic_pressed(
-    mut world: bevy::ecs::world::DeferredWorld,
-    context: bevy::ecs::lifecycle::HookContext,
-) {
-    world.commands().entity(context.entity).observe(activate_topic);
-}
 
 #[derive(Component)]
 struct QuoteBubble;
@@ -216,20 +208,13 @@ enum Answer {
     Reply(String),
     Price(bool),
 }
-/// A reply offered; pressed, it is given ([`activate_choice`]).
+/// An answer offered in the dialog.
 #[derive(Component, PartialEq)]
-#[component(on_add = choice_pressed)]
 struct Choice {
     index: usize,
     answer: Answer,
 }
 
-fn choice_pressed(
-    mut world: bevy::ecs::world::DeferredWorld,
-    context: bevy::ecs::lifecycle::HookContext,
-) {
-    world.commands().entity(context.entity).observe(activate_choice);
-}
 #[derive(Component)]
 pub(crate) struct TopicInput;
 #[derive(Component)]
@@ -241,26 +226,20 @@ enum SubmitTopic {
 }
 #[derive(Component)]
 struct TradeList;
-/// A thing to trade; pressed, it is chosen ([`activate_trade`]).
+/// The stock or party item offered in a trade row.
 #[derive(Component, Clone, Copy, PartialEq)]
-#[component(on_add = trade_pressed)]
 struct TradeRow {
     source: TradeSource,
     quantity: u32,
 }
 
-fn trade_pressed(
-    mut world: bevy::ecs::world::DeferredWorld,
-    context: bevy::ecs::lifecycle::HookContext,
-) {
-    world.commands().entity(context.entity).observe(activate_trade);
-}
 pub struct ConversationViewPlugin;
 impl Plugin for ConversationViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(speech::plugin)
             .add_observer(create_view)
             .add_observer(close_views)
+            .add_observer(activate_row)
             .add_systems(
                 Update,
                 (
@@ -587,46 +566,32 @@ fn row_button(
         .id();
     (entity, text)
 }
-fn activate_choice(
+fn activate_row(
     event: On<Activate>,
-    views: ViewScope,
     choices: Query<&Choice>,
-    mut commands: Commands,
-) -> Result {
-    let choice = choices.get(event.entity)?;
-    let reply = match &choice.answer {
-        Answer::Reply(text) => Reply::Word(text.clone()),
-        Answer::Price(accept) => Reply::Accept(*accept),
-    };
-    commands
-        .trigger(crate::game::npcs::conversation::Answer { conversation: views.session(), reply });
-    Ok(())
-}
-fn activate_trade(
-    event: On<Activate>,
-    views: ViewScope,
     rows: Query<&TradeRow>,
+    topics: Query<&TopicRow>,
+    views: Query<(Entity, &ConversationView)>,
+    mut inputs: Query<&mut EditableText, With<TopicInput>>,
     mut commands: Commands,
-) -> Result {
-    let row = rows.get(event.entity)?;
-    let root = views.root();
-    let (source, quantity) = (row.source, row.quantity);
-    commands.queue(move |world: &mut World| select(world, root, source, quantity));
-    Ok(())
-}
-fn activate_topic(
-    event: On<Activate>,
-    _views: ViewScope,
-    rows: Query<&TopicRow>,
-    mut inputs: Query<(Entity, &mut EditableText), With<TopicInput>>,
-) -> Result {
-    let row = rows.get(event.entity)?;
-    for (_, mut input) in &mut inputs {
-        input.clear();
-        input.queue_edit(bevy::text::TextEdit::Insert(row.0.clone().into()));
+) {
+    let Ok((root, view)) = views.single() else { return };
+    if let Ok(choice) = choices.get(event.entity) {
+        let reply = match &choice.answer {
+            Answer::Reply(text) => Reply::Word(text.clone()),
+            Answer::Price(accept) => Reply::Accept(*accept),
+        };
+        commands.trigger(crate::game::npcs::conversation::Answer { conversation: view.0, reply });
+    } else if let Ok(&TradeRow { source, quantity }) = rows.get(event.entity) {
+        commands.queue(move |world: &mut World| select(world, root, source, quantity));
+    } else if let Ok(TopicRow(topic)) = topics.get(event.entity) {
+        for mut input in &mut inputs {
+            input.clear();
+            input.queue_edit(bevy::text::TextEdit::Insert(topic.clone().into()));
+        }
     }
-    Ok(())
 }
+
 fn sync_choices(
     views: ViewScope,
     mut commands: Commands,

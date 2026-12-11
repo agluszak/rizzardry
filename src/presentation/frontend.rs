@@ -67,6 +67,7 @@ impl Plugin for FrontendPlugin {
                     .before(EnhancedInputSystems::Update),
             )
             .add_observer(confirmation::resolve)
+            .add_observer(activate)
             .add_systems(PostUpdate, commit_creation.after(bevy::text::EditableTextSystems))
             .add_systems(OnEnter(MenuPage::Main), main_menu)
             .add_systems(OnEnter(MenuPage::Credits), credits::enter)
@@ -237,10 +238,8 @@ enum CreatorChoice {
     Race,
     Gender,
 }
-/// A menu button; pressed, it does what it is ([`activate`], its own
-/// observer).
+/// What a menu button does when activated.
 #[derive(Component, Clone, Copy, PartialEq)]
-#[component(on_add = pressed)]
 enum Action {
     NewGame,
     Options,
@@ -271,9 +270,6 @@ enum Action {
     Skill(Skill, bool),
 }
 
-fn pressed(mut world: bevy::ecs::world::DeferredWorld, context: bevy::ecs::lifecycle::HookContext) {
-    world.commands().entity(context.entity).observe(activate);
-}
 #[derive(Component)]
 struct NameInput;
 /// A Finish pressed while the name editor still had unapplied input.
@@ -543,7 +539,7 @@ fn activate(
     if !dialogs.is_empty() {
         return Ok(());
     }
-    let (action, disabled) = buttons.get(click.entity)?;
+    let Ok((action, disabled)) = buttons.get(click.entity) else { return Ok(()) };
     if disabled {
         return Ok(());
     }
