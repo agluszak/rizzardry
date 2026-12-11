@@ -9,14 +9,12 @@
 use bevy::prelude::*;
 
 use super::action::{Fights, Interrupt};
-use super::swings::{SearchAs, begin};
-use super::turn::Berserk;
+use super::swings::strikes;
 use super::{Battle, CombatNews, CombatSettings};
 use crate::game::characters::{Condition, Conditions, Identity, Vitals};
 use crate::game::inventory::EquipSlot;
 use crate::game::inventory::weapon_sets::{SwapNews, SwapsWeaponSets, held};
 use crate::game::items::{Cursed, ItemNews, Items};
-use crate::game::world::hostility::Stance;
 
 /// A member waiting for their arms to follow the weapon set they swapped
 /// to, to strike again as they meant to.
@@ -31,28 +29,6 @@ pub struct WithOtherSet;
 /// fight ends (retail `weapon_swap_pending`).
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct SwappedForFight;
-
-/// A member strikes: at their friends when berserk, else at their foes; one
-/// turned or berserk only among their fellow members. Set on every member
-/// as they are made.
-pub fn member_strikes(
-    strike: On<super::swings::Strike>,
-    mut commands: Commands,
-    members: Query<(Has<Berserk>, &Conditions, Has<super::turn::AttacksLeft>)>,
-) -> Result {
-    let super::swings::Strike { actor, fights } = *strike;
-    let (berserk, conditions, has_attacks) = members.get(actor)?;
-    // One ordered to cast or breathe took up no attacks: a strike their
-    // ailments forced takes them up now (retail `PrepareCharacterAttacks`,
-    // `Combat.cpp:2224`).
-    if !has_attacks {
-        commands.run_system_cached_with(super::turn::take_up_attacks, actor);
-    }
-    let looks_for = if berserk { Stance::Friendly } else { Stance::Hostile };
-    let fellows = berserk || conditions.has(Condition::Turncoat);
-    begin(&mut commands, actor, fights, looks_for, SearchAs::Member { fellows });
-    Ok(())
-}
 
 /// A member found someone to strike. One Turncoat holds is told so
 /// (interrupt 9). With the set swapped to, they say so: a Turncoat that
@@ -144,7 +120,7 @@ pub fn strike_with_other_set(
         if conditions.has(Condition::Turncoat) {
             commands.run_system_cached_with(super::turn::take_up_attacks, member);
         }
-        commands.trigger(super::swings::Strike { actor: member, fights });
+        commands.run_system_cached_with(strikes, (member, fights));
     }
 }
 

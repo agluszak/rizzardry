@@ -6,7 +6,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::sight::MakesOutParty;
-use super::slot::{AtEnemies, Works};
+use super::slot::Breath;
 use crate::content::spells::Targeting;
 use crate::game::characters::{Conditions, Vitals};
 use crate::game::magic::castable::CastableSpell;
@@ -62,7 +62,7 @@ impl Perception<'_, '_> {
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct Aiming<'w, 's> {
-    slots: Query<'w, 's, (&'static CastableSpell, Option<&'static Works>, Has<AtEnemies>)>,
+    slots: Query<'w, 's, (&'static CastableSpell, Has<Breath>)>,
     bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,
     neutrals: Query<'w, 's, (&'static Side, &'static Vitals), With<Monster>>,
     laid: crate::game::actors::Laid<'w, 's>,
@@ -82,10 +82,11 @@ impl Aiming<'_, '_> {
         at: Aim,
         bodies: impl Iterator<Item = Entity>,
     ) {
-        let Ok((CastableSpell(spell), works, at_enemies)) = self.slots.get(slot) else { return };
+        let Ok((CastableSpell(spell), breath)) = self.slots.get(slot) else { return };
+        let works = (!breath).then(|| crate::game::hits::definitions::row(spell)).flatten();
         let (mut total, mut felt) = (0usize, 0usize);
         for body in bodies {
-            if at_enemies
+            if spell.aimed_at_enemies()
                 && body != caster
                 && self
                     .neutrals
@@ -96,9 +97,8 @@ impl Aiming<'_, '_> {
             }
             total += 1;
             if self.bodies.get(body).is_ok_and(|body_state| {
-                works.is_none_or(|works| {
-                    works.0.worthwhile(body_state, self.laid.has(body, spell.id))
-                })
+                works
+                    .is_none_or(|works| works.worthwhile(body_state, self.laid.has(body, spell.id)))
             }) {
                 felt += 1;
             }

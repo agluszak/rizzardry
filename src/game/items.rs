@@ -2372,7 +2372,7 @@ mod tests {
         use crate::game::world::interaction::{AttemptOn, DeviceInteraction, Work};
         let (mut world, member, _) = party();
         world.add_observer(take);
-        let chest = world.spawn(Container { table: None, gold: 0 }).id();
+        let chest = world.spawn(Container(None)).id();
         let attempt =
             world.spawn((DeviceInteraction { work: Work::Looting }, AttemptOn(chest))).id();
         let (arrows, bow) = (new(&mut world, ARROWS, 10), new(&mut world, BOW, 1));

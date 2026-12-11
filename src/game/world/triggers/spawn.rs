@@ -86,7 +86,7 @@ pub fn spawn_devices(
             if table.is_none() {
                 warn!("trigger {}: no loot table {name}; it holds nothing", definition.name);
             }
-            device.insert(Container { table, gold: 0 });
+            device.insert(Container(table));
         }
         if let Some(lock) = definition.lock {
             device.insert(Guarded::new(lock));

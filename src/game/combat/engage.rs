@@ -11,7 +11,7 @@
 //! their roles.
 
 use super::monster::aim;
-use super::monster::slot::{AtEnemies, Breath, Slots};
+use super::monster::slot::{Breath, Slots};
 use super::monster::special::SpecialReady;
 use super::*;
 use crate::game::world::navigation::walking_distance;
@@ -142,7 +142,7 @@ pub(super) fn look_to_open(
         &crate::game::characters::Conditions,
         Has<crate::game::actors::KeepsAlchemy>,
     )>,
-    slots: Query<(Has<AtEnemies>, &crate::game::magic::castable::CastableSpell, Has<Breath>)>,
+    slots: Query<(&crate::game::magic::castable::CastableSpell, Has<Breath>)>,
     roster: Single<&PartyRoster, With<Party>>,
     members_alive: Query<&Vitals>,
     level: PlayedLevel,
@@ -180,11 +180,11 @@ pub(super) fn look_to_open(
                     let bodies = std::iter::once(fighter).chain(living.iter().copied());
                     let views = perception.view(fighter, bodies);
                     owned.iter().any(|slot| {
-                        let Ok((at_enemies, spell, breath)) = slots.get(slot) else {
+                        let Ok((spell, breath)) = slots.get(slot) else {
                             return false;
                         };
                         let eligible = chance.0 != 0
-                            && at_enemies
+                            && spell.0.aimed_at_enemies()
                             && !crate::game::magic::castable::silenced(&spell.0, conditions, keeps);
                         let weighed = if breath { ready } else { eligible };
                         weighed && !aiming.aims(slot, fighter, &views).is_empty()

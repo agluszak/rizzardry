@@ -18,12 +18,11 @@ use crate::game::actors::arm::{Arms, AttacksARound, Grip, Hand, Reaches, Sword, 
 use crate::game::characters::{Calling, Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::inventory::WeaponSlot;
-use crate::game::magic::casting::{MagicChoice, reaches as spell_reaches};
+use crate::game::magic::casting::reaches as spell_reaches;
 use crate::game::party::Order;
 use crate::game::party::roster::PartyRoster;
 use crate::game::rng::GameRng;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::Temper;
 
 /// The moment an actor acts next this round, 1 to 100. Gone when it is done
 /// for the round.
@@ -77,26 +76,13 @@ pub struct Berserk;
 /// What a member was ordered to do this round, accepted as the round
 /// began: later edits to their order wait for the next round.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Ordered(pub Action);
-
-/// A member's accepted action.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action {
-    /// A Berserk order is an attack too.
-    Attack {
-        berserk: bool,
-    },
-    Defend,
-    /// A spell or item use, revalidated and paid when its initiative comes.
-    Magic(MagicChoice),
-    Breathe(Entity),
-}
+pub struct Ordered(pub Order);
 
 impl Ordered {
     /// The accepted action stands until the next round: spending or losing
     /// a turn does not end defending; a refused spell starts it.
     pub fn defends(&self) -> bool {
-        self.0 == Action::Defend
+        self.0 == Order::Defend
     }
 }
 
@@ -227,45 +213,40 @@ fn member_takes_up(
 ) -> Result {
     let ((order, traits, calling, conditions), (can_fight, own, tempo, held)) =
         members.get(actor)?;
-    let mut mains = Vec::new();
+    let mut close = true;
+    let mut sword_in_hand = false;
     for &arm in held.entities() {
         let (hand, reach, attacks, sword) = arms.get(arm)?;
         if hand.0 == WeaponSlot::Primary && attacks.0 > 0 {
-            mains.push((reach.0, sword));
+            close &= reach.0 <= crate::content::species::Reach::Short;
+            sword_in_hand |= sword;
         }
     }
     let striking = tempo.attacks.values().any(|&attacks| attacks > 0);
     let action = match *order {
-        _ if conditions.has(Condition::Turncoat) => Action::Attack { berserk: false },
-        Order::Attack => Action::Attack { berserk: false },
-        Order::Berserk => Action::Attack {
-            berserk: traits.has(Trait::Berserk)
-                && striking
-                && mains.iter().all(|(reach, _)| *reach <= crate::content::species::Reach::Short),
-        },
-        Order::Defend => Action::Defend,
-        Order::Magic(choice) => Action::Magic(choice),
-        Order::Breathe(target) => Action::Breathe(target),
+        _ if conditions.has(Condition::Turncoat) => Order::Attack,
+        Order::Berserk if !(traits.has(Trait::Berserk) && striking && close) => Order::Attack,
+        other => other,
     };
     let mut member = commands.entity(actor);
     member.insert((Ordered(action), Spotted(0)));
     if !surprised
         && *order == Order::Attack
         && traits.has(Trait::LightningStrike)
-        && mains.iter().any(|(_, sword)| *sword)
+        && sword_in_hand
         && rng.below(100) < u32::from(calling.scale(12.0) as u8)
     {
         member.insert(Lightning(calling.mastery()));
     }
     match action {
-        Action::Attack { .. } => {
+        Order::Attack | Order::Berserk => {
             commands.run_system_cached_with(take_up_attacks, actor);
         }
-        Action::Magic(_) | Action::Breathe(_) if can_fight => {
+        Order::Magic(_) | Order::Breathe(_) if can_fight => {
             member.insert(NextMoment(phase(&mut rng, own.0)));
         }
-        Action::Magic(_) | Action::Breathe(_) => {}
-        Action::Defend => {
+        Order::Magic(_) | Order::Breathe(_) => {}
+        Order::Defend => {
             member.insert(Waited);
         }
     }
@@ -363,23 +344,24 @@ fn revalidate(
 }
 
 fn follow_order(
-    In((actor, action)): In<(Entity, Action)>,
+    In((actor, action)): In<(Entity, Order)>,
     mut commands: Commands,
     spells: Query<&crate::game::magic::castable::CastableSpell>,
 ) {
     match action {
-        Action::Attack { berserk } => {
-            let action = Attempt::Strike(Fights { waits: false, berserk });
+        Order::Attack | Order::Berserk => {
+            let action =
+                Attempt::Strike(Fights { waits: false, berserk: action == Order::Berserk });
             commands.trigger(Acts { actor, action });
         }
-        Action::Magic(choice) => {
+        Order::Magic(choice) => {
             let at_foes = spells.get(choice.castable).is_ok_and(|spell| spell.0.aimed_at_enemies());
             commands.trigger(Acts { actor, action: Attempt::Cast { choice, at_foes } });
         }
-        Action::Breathe(target) => {
+        Order::Breathe(target) => {
             commands.run_system_cached_with(breathe_as_ordered, (actor, target));
         }
-        Action::Defend => unreachable!("one defending takes no moment"),
+        Order::Defend => unreachable!("one defending takes no moment"),
     }
 }
 
@@ -409,7 +391,7 @@ fn breathe_as_ordered(
         && !living.get(target)?.is_dead()
         && spell_reaches(&places.of(actor), &places.of(target), cone, &obstacles);
     if !(can_breathe && aimed) {
-        order.0 = Action::Defend;
+        order.0 = Order::Defend;
         finish(&mut commands, actor);
         return Ok(());
     }
@@ -454,21 +436,6 @@ pub(super) fn pause(mut pause: Single<&mut Pause, With<Battle>>) {
     pause.0 = Timer::from_seconds(ACTION_SECONDS, TimerMode::Once);
 }
 
-/// How each kind of actor takes up its turn and decides at its moment is
-/// set where the kind is made: a member by their order, a monster by its
-/// temper.
-fn by_order(added: On<Add<Order>>, mut commands: Commands) {
-    commands.entity(added.entity).observe(super::other_set::member_strikes);
-}
-
-fn by_temper(added: On<Add<Temper>>, mut commands: Commands) {
-    commands.entity(added.entity).observe(super::swings::monster_strikes);
-}
-
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(accept)
-        .add_observer(revalidate)
-        .add_observer(by_order)
-        .add_observer(by_temper)
-        .add_observer(clear_fight);
+    app.add_observer(accept).add_observer(revalidate).add_observer(clear_fight);
 }

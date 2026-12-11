@@ -99,12 +99,17 @@ pub struct Damaged {
 #[derive(Component, Clone, Debug)]
 pub struct Deed {
     pub strike: Strike,
+    report: Impact,
     /// The original targets, with the time still to fly or a completed arrival.
     targets: Vec<(Entity, Option<Timer>)>,
-    effects: Vec<Effect>,
-    harm: u32,
     /// Its party effects have landed, with the first member reached.
     party_reached: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Impact {
+    effects: Vec<Effect>,
+    harm: u32,
 }
 
 impl Deed {
@@ -129,8 +134,16 @@ impl Deed {
                 (victim, Some(Timer::from_seconds(seconds.unwrap_or(0.0), TimerMode::Once)))
             })
             .collect();
-        Self { strike, targets, effects: Vec::new(), harm: 0, party_reached: false }
+        Self { strike, targets, report: Impact::default(), party_reached: false }
     }
+}
+
+/// A strike that lands now rather than becoming a projectile. Its caller
+/// takes the effects directly and owns their presentation.
+pub(crate) fn strike_now(world: &mut World, strike: Strike, victim: Entity) -> Result<Vec<Effect>> {
+    let mut report = Impact::default();
+    effects::land(world, &strike, victim, &mut report)?;
+    Ok(report.effects)
 }
 
 /// All of a deed has landed: what it did, and the health its plain harm
@@ -194,7 +207,7 @@ fn arrive(
             continue;
         }
         let (deed, victim) = (id, *victim);
-        commands.queue(move |world: &mut World| effects::land(world, deed, victim));
+        commands.queue(move |world: &mut World| effects::land_for_deed(world, deed, victim));
         if members.contains(victim) && !*party_reached {
             *party_reached = true;
             commands.run_system_cached_with(effects::lands_on_party, deed);
@@ -211,8 +224,8 @@ fn reached(In(id): In<Entity>, mut deeds: Query<&mut Deed>, mut commands: Comman
     let mut deed = deeds.get_mut(id)?;
     commands.trigger(Landed {
         deed: id,
-        effects: std::mem::take(&mut deed.effects),
-        harm: deed.harm,
+        effects: std::mem::take(&mut deed.report.effects),
+        harm: deed.report.harm,
     });
     commands.entity(id).despawn();
     Ok(())

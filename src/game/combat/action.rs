@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::effort::{Effort, Exerted};
 use super::monster::close;
 use super::monster::conduct::Conduct;
-use super::swings::Strike;
+use super::swings::strikes;
 use super::turn::{
     Berserk, Fleeing, Guarding, Interceptions, MadeSpecial, Moved, Ordered, SpecialCooldown, Waited,
 };
@@ -109,26 +109,6 @@ impl Interrupt {
     }
 }
 
-/// A lure draws the actor instead of their attempted action.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Lured {
-    #[event_target]
-    actor: Entity,
-}
-
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct TurnsOnFriends {
-    #[event_target]
-    actor: Entity,
-}
-
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Breath {
-    #[event_target]
-    actor: Entity,
-    attack: Breathes,
-}
-
 /// Ailments can replace or cancel an action before its effects begin.
 /// Each roll is made only if the corresponding condition applies.
 #[allow(clippy::type_complexity)]
@@ -167,7 +147,7 @@ fn interrupt(
         Interrupt::Blinded
     } else if conditions.has(Condition::Insane) && rng.below(100) < 80 {
         if !berserk && rng.below(100) < 40 {
-            commands.trigger(TurnsOnFriends { actor });
+            commands.run_system_cached_with(turn_on_friends, actor);
             return Ok(());
         }
         Interrupt::Insane { fit: rng.below(3) as u8 }
@@ -182,9 +162,10 @@ fn interrupt(
             commands.trigger(Retreat { actor, conduct: Conduct::Flee, quiet: true });
         } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
             tell(Interrupt::Lured);
-            commands.trigger(Lured { actor });
+            commands.run_system_cached_with(follow_lure, actor);
         } else if conditions.has(Condition::Turncoat) && member {
-            commands.trigger(Strike { actor, fights: Fights { waits: false, berserk: false } });
+            commands
+                .run_system_cached_with(strikes, (actor, Fights { waits: false, berserk: false }));
         } else {
             let at_foes = matches!(
                 action,
@@ -194,7 +175,9 @@ fn interrupt(
                 tell(Interrupt::Turncoat);
             }
             match action {
-                Attempt::Strike(fights) => commands.trigger(Strike { actor, fights }),
+                Attempt::Strike(fights) => {
+                    commands.run_system_cached_with(strikes, (actor, fights))
+                }
                 Attempt::Retreat(conduct) => {
                     commands.trigger(Retreat { actor, conduct, quiet: false });
                 }
@@ -211,7 +194,9 @@ fn interrupt(
                         .entity(actor)
                         .insert((Guarding(ward), Interceptions { taken: 0, allowed }));
                 }
-                Attempt::Breathe(attack) => commands.trigger(Breath { actor, attack }),
+                Attempt::Breathe(attack) => {
+                    commands.run_system_cached_with(breathe, (actor, attack))
+                }
                 Attempt::Cast { choice, .. } => {
                     super::turn::finish(&mut commands, actor);
                     commands.run_system_cached(super::turn::pause);
@@ -223,7 +208,7 @@ fn interrupt(
     };
     tell(stopped);
     if berserk && monster {
-        commands.trigger(Strike { actor, fights: Fights { waits: false, berserk: false } });
+        commands.run_system_cached_with(strikes, (actor, Fights { waits: false, berserk: false }));
     } else {
         super::turn::finish(&mut commands, actor);
         commands.run_system_cached(super::turn::pause);
@@ -239,11 +224,10 @@ fn interrupt(
 /// same with nobody to strike.
 #[allow(clippy::type_complexity)]
 fn turn_on_friends(
-    turns: On<TurnsOnFriends>,
+    In(actor): In<Entity>,
     mut commands: Commands,
     actors: Query<(Has<PartyMember>, Has<super::turn::AttacksLeft>)>,
 ) -> Result {
-    let actor = turns.actor;
     let (member, has_attacks) = actors.get(actor)?;
     // One that took up no attacks takes them up now (retail
     // `PrepareCharacterAttacks`, `Combat.cpp:2224`).
@@ -293,12 +277,11 @@ pub(super) fn fit_instead(
 /// controlled move, `SetUpMonsterTurn`), unless it has moved this round;
 /// its moment ends.
 fn follow_lure(
-    lured: On<Lured>,
+    In(actor): In<Entity>,
     mut commands: Commands,
     actors: Query<(&LureInfluence, &Nature, Has<Moved>)>,
     lures: Query<&Transform, With<Lure>>,
 ) -> Result {
-    let actor = lured.actor;
     let (hold, nature, moved) = actors.get(actor)?;
     if let Ok(lure) = lures.get(hold.lure)
         && !moved
@@ -377,7 +360,7 @@ pub(super) fn retreat(
 /// stamina, and a monster's cooldown starts.
 #[allow(clippy::type_complexity)]
 fn breathe(
-    breath: On<Breath>,
+    In((actor, breathes)): In<(Entity, Breathes)>,
     mut commands: Commands,
     mut vitals: Query<&mut Vitals>,
     fight: Single<(&mut Round, Option<&Combatants>), With<Battle>>,
@@ -386,7 +369,6 @@ fn breathe(
     content: Res<Catalogs>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let Breath { actor, attack: breathes } = *breath;
     let (mut round, combatants) = fight.into_inner();
     let combatants = combatants.map_or(&[][..], Combatants::entities);
     super::turn::finish(&mut commands, actor);
@@ -440,18 +422,13 @@ pub(super) fn defend_instead(
     mut orders: Query<Option<&mut Ordered>>,
 ) -> Result {
     if let Some(mut ordered) = orders.get_mut(refused.caster)?
-        && matches!(ordered.0, super::turn::Action::Magic(_))
+        && matches!(ordered.0, crate::game::party::Order::Magic(_))
     {
-        ordered.0 = super::turn::Action::Defend;
+        ordered.0 = crate::game::party::Order::Defend;
     }
     Ok(())
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(interrupt)
-        .add_observer(turn_on_friends)
-        .add_observer(follow_lure)
-        .add_observer(breathe)
-        .add_observer(retreat)
-        .add_observer(defend_instead);
+    app.add_observer(interrupt).add_observer(retreat).add_observer(defend_instead);
 }

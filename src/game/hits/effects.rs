@@ -1,5 +1,7 @@
 //! Deed rows land in order, accounting for the result of the previous row.
 
+use super::Impact;
+use bevy::ecs::system::{InMut, InRef};
 use bevy::prelude::*;
 use std::sync::Arc;
 
@@ -58,19 +60,38 @@ impl Strike {
 }
 
 /// A deed lands its row `row` on a victim, and then the next.
+pub(super) fn land_for_deed(world: &mut World, id: Entity, victim: Entity) -> Result {
+    let strike = world.get::<Deed>(id).ok_or("a deed in flight")?.strike.clone();
+    let mut report = Impact::default();
+    let result = land(world, &strike, victim, &mut report);
+    if let Some(mut deed) = world.get_mut::<Deed>(id) {
+        deed.report.effects.extend(report.effects);
+        deed.report.harm += report.harm;
+    }
+    result
+}
+
 /// Apply each row before weighing the next against the victim's live state.
-pub(super) fn land(world: &mut World, deed: Entity, victim: Entity) -> Result {
-    let count = world.get::<Deed>(deed).ok_or("a deed in flight")?.strike.effects.len();
+pub(super) fn land(
+    world: &mut World,
+    strike: &Strike,
+    victim: Entity,
+    report: &mut Impact,
+) -> Result {
     let mut previous = None;
-    for index in 0..count {
-        let row = world.run_system_cached_with(weigh, (deed, victim, index, previous))?;
-        match row {
+    for spec in strike.effects.iter().filter(|spec| spec.on != Whom::Party) {
+        match world.run_system_cached_with(weigh, (spec, strike, (victim, previous)))? {
             Weighed::Skip => {}
             Weighed::Missed => previous = Some(Outcome::Missed),
-            Weighed::Resisted => previous = Some(Outcome::Resisted),
+            Weighed::Resisted => {
+                report.effects.push(Effect::Resisted { victim });
+                previous = Some(Outcome::Resisted);
+            }
             Weighed::Through(spec, magnitude, alive) => {
-                previous =
-                    Some(world.run_system_cached_with(apply, (deed, victim, spec, magnitude))?);
+                previous = Some(world.run_system_cached_with(
+                    apply,
+                    (strike, (victim, spec, magnitude), &mut *report),
+                )?);
                 if alive && world.get::<Vitals>(victim).is_some_and(Vitals::is_dead) {
                     world.trigger(crate::game::characters::Fell { body: victim });
                     world.flush();
@@ -89,8 +110,11 @@ enum Weighed {
 }
 
 fn weigh(
-    In((id, victim, index, previous)): In<(Entity, Entity, usize, Option<Outcome>)>,
-    mut deeds: Query<&mut Deed>,
+    (InRef(spec), InRef(strike), In((victim, previous))): (
+        InRef<EffectSpec>,
+        InRef<Strike>,
+        In<(Entity, Option<Outcome>)>,
+    ),
     victims: Query<(
         &Vitals,
         &Level,
@@ -104,11 +128,6 @@ fn weigh(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) -> Result<Weighed> {
-    let mut deed = deeds.get_mut(id)?;
-    let spec = &deed.strike.effects[index];
-    if spec.on == Whom::Party {
-        return Ok(Weighed::Skip);
-    }
     let (vitals, level, standing, (resistances, immune, nature), member) = victims.get(victim)?;
     let kind = kinds.get(victim).ok().map(|kind| kind.0);
     if !applied::is_for(spec, member, kind) {
@@ -118,7 +137,6 @@ fn weigh(
         return Ok(Weighed::Missed);
     }
     let spec = spec.clone().pick(&mut rng);
-    let strike = &deed.strike;
     let spell = strike.spell.as_ref();
     let rolled = spec.roll.map_or(0, |roll| {
         definitions::roll(roll, strike.strength, strike.blow.as_ref(), spell, &mut rng)
@@ -140,15 +158,17 @@ fn weigh(
             if saved && trained.contains(victim) {
                 commands.trigger(Practise { member: victim, skill: Skill::IronWill, usage: 2 });
             }
-            deed.effects.push(Effect::Resisted { victim });
             Weighed::Resisted
         }
     })
 }
 
 fn apply(
-    In((id, victim, row, magnitude)): In<(Entity, Entity, EffectSpec, u32)>,
-    mut deeds: Query<&mut Deed>,
+    (InRef(strike), In((victim, row, magnitude)), InMut(report)): (
+        InRef<Strike>,
+        In<(Entity, EffectSpec, u32)>,
+        InMut<Impact>,
+    ),
     mut bodies: Query<(
         &mut Vitals,
         &mut Conditions,
@@ -166,20 +186,19 @@ fn apply(
     mut commands: Commands,
 ) -> Result<Outcome> {
     use EffectKind as K;
-    let mut deed = deeds.get_mut(id)?;
     let kind = &row.kind;
     let nothing_or = |amount, effect| if amount == 0 { Effect::Nothing { victim } } else { effect };
     match *kind {
         K::Harm | K::Sap | K::Slay | K::Tire | K::Heal | K::Refresh | K::Raise => {
             let (mut vitals, mut conditions, mut drained, a, _, trained) =
                 bodies.get_mut(victim)?;
-            let by = deed.strike.by;
+            let by = strike.by;
             let (lost, harm) = match *kind {
                 K::Harm => {
                     // A leech gives back the magnitude the victim's health could
                     // bear, before a Guardian Angel takes any (retail
                     // `DrainTargetsLife`, `Magic Effects.cpp:1626-1650`).
-                    deed.harm += magnitude.min(vitals.health.current);
+                    report.harm += magnitude.min(vitals.health.current);
                     (vitals.hurt(laying.absorb(victim, magnitude), by), true)
                 }
                 K::Sap => {
@@ -188,22 +207,22 @@ fn apply(
                 K::Slay => (vitals.slay(by), false),
                 K::Tire => {
                     let amount = vitals.tire(magnitude);
-                    deed.effects.push(Effect::Tired { victim, amount });
+                    report.effects.push(Effect::Tired { victim, amount });
                     return Ok(Outcome::Landed);
                 }
                 K::Heal => {
                     let amount = vitals.heal(magnitude);
-                    deed.effects.push(nothing_or(amount, Effect::Healed { victim, amount }));
+                    report.effects.push(nothing_or(amount, Effect::Healed { victim, amount }));
                     return Ok(Outcome::Landed);
                 }
                 K::Refresh => {
                     let amount = vitals.rest(magnitude);
-                    deed.effects.push(nothing_or(amount, Effect::Refreshed { victim, amount }));
+                    report.effects.push(nothing_or(amount, Effect::Refreshed { victim, amount }));
                     return Ok(Outcome::Landed);
                 }
                 // Only one who trained is raised.
                 K::Raise if trained && !vitals.is_dead() => {
-                    deed.effects.push(Effect::Nothing { victim });
+                    report.effects.push(Effect::Nothing { victim });
                     return Ok(Outcome::Missed);
                 }
                 K::Raise if trained => {
@@ -214,12 +233,12 @@ fn apply(
                         a[Attribute::Vitality],
                     );
                     vitals.raise(health, stamina);
-                    deed.effects.push(Effect::Raised { victim });
+                    report.effects.push(Effect::Raised { victim });
                     return Ok(Outcome::Landed);
                 }
                 _ => return Ok(Outcome::Missed),
             };
-            deed.effects.push(Effect::Damaged { victim, amount: lost });
+            report.effects.push(Effect::Damaged { victim, amount: lost });
             if lost > 0 {
                 damaged.write(Damaged { body: victim, amount: lost, died: vitals.is_dead() });
             }
@@ -246,13 +265,13 @@ fn apply(
                     Effect::Inflicted { victim, condition }
                 }
                 K::Swallow => {
-                    let Some(by) = deed.strike.by else { return Ok(Outcome::Missed) };
+                    let Some(by) = strike.by else { return Ok(Outcome::Missed) };
                     conditions.afflict(Condition::Missing, Lasting::Indefinite);
                     commands.entity(victim).insert(Swallowed(by));
                     Effect::Inflicted { victim, condition: Condition::Missing }
                 }
                 K::Cure { conditions: ref cures, outright } => {
-                    let strength = deed.strike.strength;
+                    let strength = strike.strength;
                     if cures.contains(&Condition::Poisoned) {
                         conditions.weaken_poison(defences::cure_rounds(strength), &mut rng);
                     }
@@ -285,7 +304,7 @@ fn apply(
                 K::Renew => Effect::Nothing { victim },
                 _ => return Ok(Outcome::Missed),
             };
-            deed.effects.push(effect);
+            report.effects.push(effect);
         }
         K::DrainBudget | K::DrainPool | K::DrainRealm(_) | K::Replenish => {
             if *kind == K::DrainBudget {
@@ -295,7 +314,7 @@ fn apply(
                 };
                 let amount = budget.0.min(magnitude);
                 budget.0 -= amount;
-                deed.effects.push(Effect::Drained { victim, amount });
+                report.effects.push(Effect::Drained { victim, amount });
                 return Ok(Outcome::Landed);
             }
             // Only a member has spell points of their own.
@@ -313,15 +332,15 @@ fn apply(
                 }
                 _ => Effect::Drained { victim, amount: pool.drain(magnitude, &mut rng) },
             };
-            deed.effects.push(effect);
+            report.effects.push(effect);
         }
         K::SpellPurify | K::Enchant(_) | K::SpellEnchant => {
-            let strength = deed.strike.strength;
-            let own = || deed.strike.spell.as_ref().expect("only a spell's row is the spell's own");
+            let strength = strike.strength;
+            let own = || strike.spell.as_ref().expect("only a spell's row is the spell's own");
             let (spell, answers_slowing) = match kind {
                 K::SpellPurify => {
                     laying.purify(victim, magnitude + own().level);
-                    deed.effects.push(Effect::Purified { victim });
+                    report.effects.push(Effect::Purified { victim });
                     return Ok(Outcome::Landed);
                 }
                 K::Enchant(spell) => (*spell, answers_slowing(&content.spells[*spell])),
@@ -334,7 +353,7 @@ fn apply(
             let laid =
                 !dead && lay(&mut laying, victim, spell, turns, strength, &content, &mut rng);
             let spent = answers_slowing && turns == 0 && magnitude > 0;
-            deed.effects.push(if !dead && (laid || spent) {
+            report.effects.push(if !dead && (laid || spent) {
                 Effect::Enchanted { victim, spell }
             } else {
                 Effect::Nothing { victim }
@@ -342,7 +361,7 @@ fn apply(
         }
         K::Burn if bodies.get(victim).is_ok_and(|(_, _, _, _, _, trained)| trained) => {
             let burnt = scorch(held.carried(victim), &held, magnitude, &mut rng, &mut commands);
-            deed.effects.extend(burnt);
+            report.effects.extend(burnt);
         }
         _ => return Ok(Outcome::Missed),
     }
@@ -398,18 +417,18 @@ pub(super) fn lands_on_party(
                         continue;
                     }
                     let amount = pool.drain(magnitude, &mut rng);
-                    deed.effects.push(Effect::Drained { victim: member, amount });
+                    deed.report.effects.push(Effect::Drained { victim: member, amount });
                 }
             }
             K::SpellPurify => {
                 laying.purify(party, magnitude + own().level);
-                deed.effects.push(Effect::Purified { victim });
+                deed.report.effects.push(Effect::Purified { victim });
             }
             K::SpellEnchant => {
                 let spell = own().id;
                 let laid =
                     lay(&mut laying, party, spell, magnitude, strike.strength, &content, &mut rng);
-                deed.effects.push(if laid {
+                deed.report.effects.push(if laid {
                     Effect::Enchanted { victim, spell }
                 } else {
                     Effect::Nothing { victim }
@@ -418,13 +437,13 @@ pub(super) fn lands_on_party(
             K::Burn => {
                 let pool = held.pool(party).iter().copied();
                 let burnt = scorch(pool, &held, magnitude, &mut rng, &mut commands);
-                deed.effects.extend(burnt);
+                deed.report.effects.extend(burnt);
             }
             K::LoseGold => {
                 // A percent of the purse, at most all of it.
                 let amount = inventory.gold * magnitude.min(100) / 100;
                 inventory.gold -= amount;
-                deed.effects.push(Effect::GoldLost { amount });
+                deed.report.effects.push(Effect::GoldLost { amount });
             }
             K::Dispel => laying.dispel(party),
             _ => unreachable!("not an effect on the party itself"),

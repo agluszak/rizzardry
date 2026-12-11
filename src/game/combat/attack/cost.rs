@@ -24,11 +24,6 @@ pub fn stamina_draw(mode: AttackMode, weight: Option<u16>) -> (u32, u32) {
     }
 }
 
-/// Whether `swings` swings have used up all a weapon counts.
-pub fn runs_out(left: Option<u16>, swings: usize) -> bool {
-    left.is_some_and(|left| usize::from(left) <= swings)
-}
-
 /// The next attack: with which slot and at which moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Next {

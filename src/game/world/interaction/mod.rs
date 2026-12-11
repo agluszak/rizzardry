@@ -421,20 +421,6 @@ pub struct Leave {
 
 /// The lock or trap an attempt works on is overcome: the attempt ends and
 /// the device runs (retail `CompleteItemInteraction` then `Run`).
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Overcome {
-    #[event_target]
-    attempt: Entity,
-}
-
-/// The trap an attempt works on goes off, on `by` if anyone set it off.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Sprung {
-    #[event_target]
-    attempt: Entity,
-    by: Option<Entity>,
-}
-
 /// Whether a trap may be worked on: it still stands, and its discharge can
 /// be resolved. One that cannot stays guarded: nothing that could set it off
 /// is attempted.
@@ -511,7 +497,7 @@ fn pick(
     news.write(LockNews::Tumbler { dropped });
     if picking.tumblers.iter().all(|pin| pin.raised()) {
         news.write(LockNews::Picked);
-        commands.trigger(Overcome { attempt });
+        commands.run_system_cached_with(overcome, attempt);
     }
     Ok(())
 }
@@ -543,7 +529,7 @@ fn force(
     interaction.set_changed();
     if rng.below(100) < chance {
         news.write(LockNews::Forced { member });
-        commands.trigger(Overcome { attempt });
+        commands.run_system_cached_with(overcome, attempt);
     } else {
         news.write(LockNews::NotForced { member });
     }
@@ -576,7 +562,7 @@ fn work_trap(
         }
         let kind = trap_kind(trap.trap);
         if !kind.has(component) || rng.below(100) >= trap.disarm_chance(Some(skill), *setting) {
-            commands.trigger(Sprung { attempt, by: Some(actor) });
+            commands.run_system_cached_with(sprung, (attempt, Some(actor)));
             return Ok(());
         }
         trap.disarmed[component] = true;
@@ -584,12 +570,12 @@ fn work_trap(
         news.write(LockNews::ComponentDisarmed { member: actor, component });
         if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
             news.write(LockNews::Disarmed { trap: trap.trap });
-            commands.trigger(Overcome { attempt });
+            commands.run_system_cached_with(overcome, attempt);
         }
     } else {
         let chance = trap.inspection_chance(Some(skill), *setting);
         if rng.below(100) >= chance {
-            commands.trigger(Sprung { attempt, by: Some(actor) });
+            commands.run_system_cached_with(sprung, (attempt, Some(actor)));
             return Ok(());
         }
         commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
@@ -625,7 +611,7 @@ fn spring(
     let (interaction, &AttemptOn(device)) = attempts.get(attempt)?;
     let Work::Disarming(trap) = &interaction.work else { return Ok(()) };
     if !busy.busy() && ready(trap, guards.contains(device), &content, &mut news) {
-        commands.trigger(Sprung { attempt, by: actor });
+        commands.run_system_cached_with(sprung, (attempt, actor));
     }
     Ok(())
 }
@@ -714,15 +700,15 @@ pub(crate) fn cast_at(
             news.write(LockNews::Tumbler { dropped });
             if picking.tumblers.iter().all(|pin| pin.raised()) {
                 news.write(LockNews::Picked);
-                commands.trigger(Overcome { attempt });
+                commands.run_system_cached_with(overcome, attempt);
             }
         }
         Work::Disarming(trap) => {
             if workings::disarms(&mut rng, level, trap.difficulty, outcome) {
                 news.write(LockNews::Disarmed { trap: trap.trap });
-                commands.trigger(Overcome { attempt });
+                commands.run_system_cached_with(overcome, attempt);
             } else {
-                commands.trigger(Sprung { attempt, by: Some(caster) });
+                commands.run_system_cached_with(sprung, (attempt, Some(caster)));
             }
         }
         Work::Looting => {}
@@ -733,7 +719,7 @@ pub(crate) fn cast_at(
 /// A trap goes off: it discharges at the living of the party, and the
 /// attempt ends. A discharge that destroys the trap leaves the device open.
 fn sprung(
-    sprung: On<Sprung>,
+    In((attempt, by)): In<(Entity, Option<Entity>)>,
     attempts: Query<&DeviceInteraction>,
     roster: Single<&crate::game::party::roster::PartyRoster>,
     vitals: Query<&Vitals>,
@@ -742,7 +728,6 @@ fn sprung(
     mut news: MessageWriter<LockNews>,
     mut commands: Commands,
 ) -> Result {
-    let Sprung { attempt, by } = *sprung;
     // Only a trap being disarmed is sprung by the attempt.
     let DeviceInteraction { work: Work::Disarming(trap) } = attempts.get(attempt)? else {
         return Ok(());
@@ -758,22 +743,22 @@ fn sprung(
     commands.spawn((discharge, crate::game::magic::landed::Magical));
     news.write(LockNews::Sprung { trap: trap.trap, destroyed });
     if destroyed {
-        commands.trigger(Overcome { attempt });
+        commands.run_system_cached_with(overcome, attempt);
     } else {
         commands.entity(attempt).despawn();
     }
     Ok(())
 }
 
-/// A lock or trap overcome no longer guards its device, which runs.
+/// Clear the barrier before running the device again.
 fn overcome(
-    overcome: On<Overcome>,
+    In(attempt): In<Entity>,
     attempts: Query<&AttemptOn>,
     mut doors: Query<&mut DoorState>,
     mut commands: Commands,
 ) -> Result {
-    let &AttemptOn(device) = attempts.get(overcome.attempt)?;
-    commands.entity(overcome.attempt).despawn();
+    let &AttemptOn(device) = attempts.get(attempt)?;
+    commands.entity(attempt).despawn();
     commands.entity(device).remove::<Guarded>();
     if let Ok(mut door) = doors.get_mut(device) {
         door.locked = false;
@@ -822,8 +807,6 @@ pub fn plugin(app: &mut App) {
         .add_observer(spring)
         .add_observer(release_pins)
         .add_observer(leave)
-        .add_observer(sprung)
-        .add_observer(overcome)
         .add_observer(super::containers::take);
 }
 

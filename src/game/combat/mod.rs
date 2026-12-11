@@ -23,7 +23,7 @@ use crate::game::GameplaySet;
 pub use action::Interrupt;
 pub use orders::*;
 pub use round_end::RoundEnds;
-pub use turn::{Action, Ordered};
+pub use turn::Ordered;
 
 use crate::game::world::level::LevelOwned;
 use crate::game::world::level::PlayedLevel;
@@ -47,7 +47,6 @@ impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             hostility::plugin,
-            swings::plugin,
             turn::plugin,
             action::plugin,
             other_set::plugin,

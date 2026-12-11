@@ -720,7 +720,7 @@ fn what_is_in_a_level_is_itself_when_the_party_returns() {
             Transform::from_xyz(1.0, 0.0, 2.0),
         ))
         .id();
-    let chest = app.world_mut().spawn((Container { table: None, gold: 0 }, LevelOwned(level))).id();
+    let chest = app.world_mut().spawn((Container(None), LevelOwned(level))).id();
     let coin = app.world_mut().spawn((Item(ItemId(2)), Stowed(chest))).id();
 
     leave(&mut app);

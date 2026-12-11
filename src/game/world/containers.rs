@@ -21,13 +21,7 @@ use crate::game::rng::GameRng;
 /// table the first time it is opened and kept from then on (retail
 /// `GenerateItemGroup`); whatever the party leaves or puts in it stays.
 #[derive(Component, Clone, Debug)]
-pub struct Container {
-    /// The loot table still to be drawn; the first opening uses it up.
-    pub(crate) table: Option<usize>,
-    /// The gold drawn with it, which goes to the party's purse when it is
-    /// opened.
-    pub gold: u32,
-}
+pub struct Container(pub Option<usize>);
 
 /// A container's lid is used (retail `Trigger::RunAction` case 3): a held
 /// item goes in, and that is all. Otherwise its contents are drawn, once,
@@ -57,8 +51,11 @@ pub(crate) fn open(
         return Ok(());
     }
     let catalog = &content.items;
-    let mut inside = held.stowed(entity).to_vec();
-    if let Some(table) = container.table {
+    let mut inside = held.stowed(entity).iter().copied();
+    let mut first = inside.next();
+    let mut several = inside.next().is_some();
+    if let Some(table) = container.0 {
+        container.0 = None;
         // Level-scaled tables draw for the party's average level (retail
         // `GetAveragePartyLevel`). Retail reseeds its generator from the
         // trigger's own seed first; here the draw comes from the shared
@@ -73,19 +70,16 @@ pub(crate) fn open(
             let item =
                 make(&mut commands, definition, roll_amount(definition, &mut rng, false), false);
             commands.trigger(Put { item, at: Place::Container(entity) });
-            inside.push(item);
+            several |= first.replace(item).is_some();
         }
-        container.gold += gold;
-        container.table = None;
+        if gold > 0 {
+            purse.gold += gold;
+            outcomes.write(TriggerEffect::Gold(gold));
+        }
     }
-    if container.gold > 0 {
-        purse.gold += container.gold;
-        outcomes.write(TriggerEffect::Gold(container.gold));
-        container.gold = 0;
-    }
-    match inside[..] {
-        [] => commands.run_system_cached_with(acts::animate, (entity, doing, animation)),
-        [item] => {
+    match (first, several) {
+        (None, _) => commands.run_system_cached_with(acts::animate, (entity, doing, animation)),
+        (Some(item), false) => {
             commands.trigger(Put { item, at: Place::Hand });
             commands.run_system_cached_with(acts::animate, (entity, doing, animation));
         }
