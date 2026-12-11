@@ -377,5 +377,4 @@ mod tests {
         // 60, 60, 36, 36, 30, 36, 21: power 7.
         assert_eq!(auto(&curing(v, &[Condition::Poisoned], 7, [50; 7])), 7);
     }
-
 }

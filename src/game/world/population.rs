@@ -502,8 +502,8 @@ fn spawn_member(
     content: &Catalogs,
     navigation: (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
 ) -> Entity {
-    new_actor(commands, kept, &content.species)
-        .embody(commands, root, Some(group), content, navigation)
+    let actor = new_actor(commands, kept, &content.species);
+    actor.embody(commands, root, Some(group), content, navigation)
 }
 
 /// On a level root: its monsters still unborn, as rolled with the rest
