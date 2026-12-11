@@ -4,16 +4,13 @@
 
 use bevy::prelude::*;
 
-use super::PartyGap;
-use super::aim::Considers;
 use super::aim::Views;
 use super::conduct::Conduct;
-use super::spell::CastsNothing;
 use crate::content::characters::Attribute;
 use crate::game::actors::arm::{Furthest, GuardReach};
 use crate::game::actors::{ActsThoughBlind, Attributes, CanGuard, Level};
 use crate::game::characters::{Condition, Conditions, Vitals};
-use crate::game::combat::action::{Acts, Attempt, Fights};
+use crate::game::combat::action::{Attempt, Fights};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
 use crate::game::world::population::Temper;
@@ -25,58 +22,63 @@ use crate::game::world::population::Temper;
 /// its side, within reach of its first arm, of a higher level than it and
 /// under 40 percent of their health); failing that, a wary kind holds back.
 /// Otherwise it strikes.
+#[derive(bevy::ecs::system::SystemParam)]
 #[allow(clippy::type_complexity)]
-pub(super) fn strike_or_guard(
-    spent: On<CastsNothing>,
-    mut commands: Commands,
-    deliberations: Query<(&Considers, &PartyGap, &Views)>,
-    monsters: Query<(
-        (&Temper, &Attributes, &Conditions, &Level),
-        (&Furthest, &GuardReach, Has<ActsThoughBlind>, Has<CanGuard>),
-    )>,
-    fellows: Query<(&Vitals, &Level)>,
-    places: crate::game::actors::Places,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let deliberation = spent.deliberation;
-    let (&Considers(monster), &PartyGap(gap), viewed) = deliberations.get(deliberation)?;
-    commands.entity(deliberation).despawn();
-    let ((temper, a, conditions, level), (reach, guard_reach, fights_blind, can_guard)) =
-        monsters.get(monster)?;
-    let blind = conditions.has(Condition::Blind) && !fights_blind;
-    if reach.0.is_none() || (blind && !reach.reaches(gap)) {
-        commands.trigger(Acts { actor: monster, action: Attempt::Retreat(Conduct::Withdraw) });
-        return Ok(());
-    }
-    let strikes = |waits| Attempt::Strike(Fights { waits, berserk: false });
-    if !reach.reaches(gap) {
-        commands.trigger(Acts { actor: monster, action: strikes(false) });
-        return Ok(());
-    }
-    let temper = &temper.0;
-    let intelligence = a[Attribute::Intelligence];
-    let wards: Vec<Entity> = match guard_reach.0 {
-        Some(guards) if temper.bodyguard && can_guard && rng.below(100) < intelligence => viewed
-            .iter()
-            .filter(|view| view.body != monster && view.stance == Stance::Friendly)
-            .map(|view| view.body)
-            .filter(|&other| {
-                fellows.get(other).is_ok_and(|(vitals, theirs_level)| {
-                    let health = vitals.health;
-                    places.gap(monster, other) <= guards.metres()
-                        && theirs_level > level
-                        && health.current * 100 / health.max.max(1) < 40
+pub(super) struct Guards<'w, 's> {
+    monsters: Query<
+        'w,
+        's,
+        (
+            (&'static Temper, &'static Attributes, &'static Conditions, &'static Level),
+            (&'static Furthest, &'static GuardReach, Has<ActsThoughBlind>, Has<CanGuard>),
+        ),
+    >,
+    fellows: Query<'w, 's, (&'static Vitals, &'static Level)>,
+    places: crate::game::actors::Places<'w, 's>,
+}
+
+impl Guards<'_, '_> {
+    pub(super) fn choose(
+        &self,
+        monster: Entity,
+        gap: f32,
+        viewed: &Views,
+        rng: &mut GameRng,
+    ) -> Result<Attempt> {
+        let ((temper, a, conditions, level), (reach, guard_reach, fights_blind, can_guard)) =
+            self.monsters.get(monster)?;
+        let blind = conditions.has(Condition::Blind) && !fights_blind;
+        if reach.0.is_none() || (blind && !reach.reaches(gap)) {
+            return Ok(Attempt::Retreat(Conduct::Withdraw));
+        }
+        let strikes = |waits| Attempt::Strike(Fights { waits, berserk: false });
+        if !reach.reaches(gap) {
+            return Ok(strikes(false));
+        }
+        let temper = &temper.0;
+        let intelligence = a[Attribute::Intelligence];
+        let wards: Vec<Entity> = match guard_reach.0 {
+            Some(guards) if temper.bodyguard && can_guard && rng.below(100) < intelligence => viewed
+                .iter()
+                .filter(|view| view.body != monster && view.stance == Stance::Friendly)
+                .map(|view| view.body)
+                .filter(|&other| {
+                    self.fellows.get(other).is_ok_and(|(vitals, theirs_level)| {
+                        let health = vitals.health;
+                        self.places.gap(monster, other) <= guards.metres()
+                            && theirs_level > level
+                            && health.current * 100 / health.max.max(1) < 40
+                    })
                 })
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let action = if wards.is_empty() {
-        strikes(temper.wary && rng.below(100) < intelligence)
-    } else {
-        let ward = wards[rng.below(wards.len() as u32) as usize];
-        Attempt::Guard(ward)
-    };
-    commands.trigger(Acts { actor: monster, action });
-    Ok(())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let action = if wards.is_empty() {
+            strikes(temper.wary && rng.below(100) < intelligence)
+        } else {
+            let ward = wards[rng.below(wards.len() as u32) as usize];
+            Attempt::Guard(ward)
+        };
+        Ok(action)
+    }
 }

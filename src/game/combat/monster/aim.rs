@@ -16,19 +16,7 @@ use crate::game::world::hostility::{self, Side, Stance, Standing};
 use crate::game::world::identify::GroupMember;
 use crate::game::world::population::{Monster, SpellBudget};
 
-/// A monster considering whom it could act on: whose. The deliberation at
-/// its moment, or a look at the party from outside a fight.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = Considering)]
-pub struct Considers(pub Entity);
-
-/// What a monster is considering; it goes with the monster.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = Considers, linked_spawn)]
-pub struct Considering(Vec<Entity>);
-
 /// The living bodies this decision considers, in candidate order.
-#[derive(Component)]
 pub struct Views(Vec<View>);
 
 #[derive(Clone, Copy)]

@@ -3,17 +3,14 @@
 
 use bevy::prelude::*;
 
-use super::aim::{Aiming, Considers, Views};
+use super::aim::{Aiming, Views};
 use super::slot::{Breath, Slots};
-use super::spell::WeighsSpells;
-use super::{ClosesIn, PartyGap};
 use crate::content::species::{Reach, SpecialAttack};
 use crate::game::actors::arm::Furthest;
 use crate::game::characters::{Condition, Conditions, Vitals};
-use crate::game::combat::action::{Acts, Attempt, Breathes};
+use crate::game::combat::action::{Attempt, Breathes};
 use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
-use crate::game::magic::reach::Aim;
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Stance, Standing};
 use crate::game::world::population::Special;
@@ -66,112 +63,59 @@ pub(crate) fn ready(
     }
 }
 
-/// A deliberation of a monster that fights weighs its special attack.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsSpecial {
-    #[event_target]
-    pub deliberation: Entity,
+#[derive(bevy::ecs::system::SystemParam)]
+#[allow(clippy::type_complexity)]
+pub(super) struct Specials<'w, 's> {
+    monsters: Query<
+        'w,
+        's,
+        (
+            &'static Special,
+            &'static Standing,
+            Option<&'static Slots>,
+            &'static Furthest,
+            &'static Vitals,
+            &'static crate::game::actors::Level,
+        ),
+        With<SpecialReady>,
+    >,
+    breaths: Query<'w, 's, (), With<Breath>>,
+    places: crate::game::actors::Places<'w, 's>,
 }
 
-/// A monster that fights and does not close in makes its special attack if
-/// it is ready and placed: a summoning needs the party within long reach
-/// and the summoner not friendly to it; a breath needs an aim, as a cone
-/// spell's, so its breath's slot is weighed as a spell's is. Otherwise it
-/// weighs its spells.
-#[allow(clippy::type_complexity)]
-pub(super) fn special_attack(
-    weighs: On<WeighsSpecial>,
-    mut commands: Commands,
-    deliberations: Query<(&Considers, &PartyGap, &ClosesIn, &Views)>,
-    monsters: Query<(&Special, &Standing, Option<&Slots>), With<SpecialReady>>,
-    breaths: Query<(), With<Breath>>,
-    aiming: Aiming,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let deliberation = weighs.deliberation;
-    let (&Considers(monster), &PartyGap(gap), &ClosesIn(closes), views) =
-        deliberations.get(deliberation)?;
-    let ready = if closes { None } else { monsters.get(monster).ok() };
-    let Some((Special(attack), standing, slots)) = ready else {
-        commands.trigger(WeighsSpells { deliberation });
-        return Ok(());
-    };
-    if summons(attack) {
-        let placed = gap <= Reach::Long.metres() && standing.stance != Stance::Friendly;
-        let placed = if placed { Placed::Summoning } else { Placed::Not };
-        commands.trigger(Makes { deliberation, placed });
-        return Ok(());
+impl Specials<'_, '_> {
+    pub(super) fn choose(
+        &self,
+        monster: Entity,
+        gap: f32,
+        views: &Views,
+        aiming: &Aiming,
+        rng: &mut GameRng,
+    ) -> Option<Attempt> {
+        let (Special(attack), standing, slots, reach, vitals, level) =
+            self.monsters.get(monster).ok()?;
+        let toward = if summons(attack) {
+            (gap <= Reach::Long.metres() && standing.stance != Stance::Friendly).then_some(monster)?
+        } else {
+            let slot = slots?.iter().find(|&slot| self.breaths.contains(slot))?;
+            let aims = aiming.aims(slot, monster, views);
+            if aims.is_empty() {
+                return None;
+            }
+            aims[rng.below(aims.len() as u32) as usize].body().unwrap_or(monster)
+        };
+        let chance = if reach.reaches(gap) { u32::from(attack.chance) } else { 100 };
+        if rng.below(100) >= chance {
+            return None;
+        }
+        let kind = attack.kind.expect("one that is ready has an attack");
+        Some(Attempt::Breathe(Breathes {
+            special: Some(kind),
+            summons: special(kind).summons,
+            strength: crate::game::hits::specials::strength(level.0 as u8, vitals.stamina),
+            toward: self.places.of(toward).feet,
+            cost: vitals.stamina.max / 10,
+            cooldown: attack.cooldown,
+        }))
     }
-    let breath = slots.and_then(|slots| slots.iter().find(|&slot| breaths.contains(slot)));
-    let aims = breath.map_or_else(Vec::new, |slot| aiming.aims(slot, monster, views));
-    let placed = match aims.len() {
-        0 => Placed::Not,
-        count => Placed::Breath(aims[rng.below(count as u32) as usize]),
-    };
-    commands.trigger(Makes { deliberation, placed });
-    Ok(())
-}
-
-/// Where a special attack would go.
-#[derive(Clone, Copy, Debug)]
-enum Placed {
-    /// A summoning, which needs no aim.
-    Summoning,
-    /// A breath, at this aim.
-    Breath(Aim),
-    /// Nowhere: it is not made.
-    Not,
-}
-
-/// A special attack, placed or not.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Makes {
-    #[event_target]
-    deliberation: Entity,
-    placed: Placed,
-}
-
-/// A special attack placed is made if its chance comes up: the species'
-/// while one of its attacks reaches the party, 100 when none does. It costs a
-/// tenth of the monster's most stamina, and catches whoever stands in its
-/// cone; a summoning calls up its group (section 7). One not made leaves
-/// the monster to weigh its spells.
-#[allow(clippy::type_complexity)]
-fn make(
-    makes: On<Makes>,
-    mut commands: Commands,
-    deliberations: Query<(&Considers, &PartyGap)>,
-    monsters: Query<(&Special, &Furthest, &Vitals, &crate::game::actors::Level)>,
-    places: crate::game::actors::Places,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let Makes { deliberation, placed } = *makes;
-    let (&Considers(monster), &PartyGap(gap)) = deliberations.get(deliberation)?;
-    let (Special(attack), &reach, vitals, level) = monsters.get(monster)?;
-    let chance = if reach.reaches(gap) { u32::from(attack.chance) } else { 100 };
-    let toward = match placed {
-        Placed::Not => None,
-        Placed::Summoning => Some(monster),
-        Placed::Breath(aim) => Some(aim.body().unwrap_or(monster)),
-    };
-    let Some(toward) = toward.filter(|_| rng.below(100) < chance) else {
-        commands.trigger(WeighsSpells { deliberation });
-        return Ok(());
-    };
-    let kind = attack.kind.expect("one that is ready has an attack");
-    let action = Attempt::Breathe(Breathes {
-        special: Some(kind),
-        summons: special(kind).summons,
-        strength: crate::game::hits::specials::strength(level.0 as u8, vitals.stamina),
-        toward: places.of(toward).feet,
-        cost: vitals.stamina.max / 10,
-        cooldown: attack.cooldown,
-    });
-    commands.trigger(Acts { actor: monster, action });
-    commands.entity(deliberation).despawn();
-    Ok(())
-}
-
-pub(super) fn plugin(app: &mut App) {
-    app.add_observer(special_attack).add_observer(make);
 }
