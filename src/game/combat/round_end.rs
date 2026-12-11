@@ -1,6 +1,6 @@
 //! A round's end (retail `EndCombatRound`, `AdvanceCombatRound`,
 //! `AdvanceTimedEffects`). Once everyone has acted, nothing is in flight
-//! and the last pause is over, the round ends ([`RoundEnds`]), and what
+//! and the last pause is over, the round ends, and what
 //! follows is one chain, each step its own event with its own observers, in
 //! the order of `docs/rules/round.md`: a round of game time passes
 //! ([`Elapsed`]); groups with nothing left to fight leave; those who held
@@ -37,31 +37,19 @@ use crate::game::world::hostility::Stance;
 use crate::game::world::identify::{GroupMembers, GroupRecognition};
 use bevy::ecs::relationship::RelationshipTarget;
 
-/// The timeline is empty and nothing is in the air or walking: the round
-/// ends.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct RoundEnds {
-    #[event_target]
-    pub fight: Entity,
-}
-
 /// A round of game time passes for everyone, and what the round's end does
 /// to bodies follows, in this order. The round then waits, [`Closing`],
 /// until what that did is settled.
 pub(super) fn end_the_round(
-    ends: On<RoundEnds>,
+    In(fight): In<Entity>,
     mut commands: Commands,
     mut clock: ResMut<GameClock>,
 ) {
-    let fight = ends.fight;
     let ticks = clock.advance(AGING_TICK_MS);
     commands.trigger(Elapsed { ticks, pace: Pace::Fighting });
-    commands.queue(move |world: &mut World| -> Result {
-        let () = world.run_system_cached_with(leave_fight, fight)?;
-        let () = world.run_system_cached_with(rest_and_cool, fight)?;
-        let () = world.run_system_cached_with(pulse_clouds, fight)?;
-        Ok(())
-    });
+    commands.run_system_cached_with(leave_fight, fight);
+    commands.run_system_cached_with(rest_and_cool, fight);
+    commands.run_system_cached_with(pulse_clouds, fight);
     commands.trigger(Aged { ticks: ticks.aging });
     commands.entity(fight).insert(Closing);
 }
@@ -78,9 +66,9 @@ pub(super) fn close_round(fights: Query<Entity, With<Closing>>, mut commands: Co
     for fight in &fights {
         commands.entity(fight).remove::<Closing>();
         commands.queue(move |world: &mut World| -> Result {
-            let () = world.run_system_cached_with(judge_victory, fight)?;
+            let over = world.run_system_cached_with(judge_victory, fight)?;
             let () = world.run_system_cached_with(look_again, fight)?;
-            let () = world.run_system_cached_with(end_round, fight)?;
+            let () = world.run_system_cached_with(end_round, (fight, over))?;
             Ok(())
         });
     }
@@ -127,30 +115,24 @@ fn leave_fight(
         combatants.iter().any(|&other| foe_of(m, other) && eyesight.makes_out(m, other))
     };
     // The groups fighting, as their members joined; a member is of none.
-    let mut fought: Vec<Entity> = Vec::new();
-    for &crate::game::world::identify::GroupMember(group) in grouped.iter_many(combatants).matched()
-    {
-        if !fought.contains(&group) {
-            fought.push(group);
-        }
-    }
+    let fought: bevy::ecs::entity::EntityIndexSet =
+        grouped.iter_many(combatants).flatten().map(|member| member.0).collect();
     let mut engaged = false;
     let mut going: Vec<Entity> = Vec::new();
     for group in fought {
         let Ok(group_members) = groups.get(group) else { continue };
-        let fellows: Vec<Entity> =
-            group_members.iter().filter(|&m| combatants.contains(&m) && alive(m)).collect();
-        let Some(side) = fellows.first().map(|&m| body(m).1.own()) else {
+        let fellows = || group_members.iter().filter(|&m| combatants.contains(&m) && alive(m));
+        let Some(side) = fellows().next().map(|m| body(m).1.own()) else {
             going.push(group);
             continue;
         };
         let (stays, engages) = match side {
-            Stance::Neutral => (fellows.iter().any(|&m| reinforcing.contains(m)), false),
+            Stance::Neutral => (fellows().any(|m| reinforcing.contains(m)), false),
             Stance::Hostile => {
-                let engages = fellows.iter().any(|&m| making_out.contains(m));
-                (engages || fellows.iter().any(|&m| sees_foe(m)), engages)
+                let engages = fellows().any(|m| making_out.contains(m));
+                (engages || fellows().any(|m| sees_foe(m)), engages)
             }
-            Stance::Friendly => (fellows.iter().any(|&m| sees_foe(m)), false),
+            Stance::Friendly => (fellows().any(|m| sees_foe(m)), false),
         };
         engaged |= engages;
         if !stays {
@@ -234,19 +216,13 @@ fn pulse_clouds(
         if strike.effects.is_empty() {
             continue;
         }
-        if pulse.on == Pulsing::AroundParty {
+        let victims = if pulse.on == Pulsing::AroundParty {
             let centre = PartyBody::centre(PartyBody::eye(position));
-            let reach =
+            let radius =
                 crate::game::party::body::RADIUS + crate::content::species::Reach::Short.metres();
-            let area = Area::Blast { spot: centre, origin: centre, radius: reach };
-            let taken = reaching.takes(area, None, Against::Opponents(Stance::Friendly));
-            commands
-                .spawn(crate::game::magic::landed::Magical)
-                .observe(count_pulse)
-                .insert(Deed::at(strike.clone(), taken));
-            continue;
-        }
-        let victims: Vec<Entity> = if bearer == party {
+            let area = Area::Blast { spot: centre, origin: centre, radius };
+            reaching.takes(area, None, Against::Opponents(Stance::Friendly))
+        } else if bearer == party {
             roster.iter().filter(|&member| alive(member)).collect()
         } else {
             combatants.iter().copied().filter(|&m| m == bearer && alive(m)).collect()
@@ -275,7 +251,7 @@ fn count_pulse(landed: On<Landed>, round: Option<Single<&mut Round, With<Battle>
 #[allow(clippy::type_complexity)]
 fn judge_victory(
     In(fight): In<Entity>,
-    mut fights: Query<(&mut Battle, &mut Round, &Spoils, &mut Pause, Option<&Combatants>)>,
+    mut fights: Query<(&mut Battle, &Round, &Spoils, &mut Pause, Option<&Combatants>)>,
     mut members: Query<(&mut crate::game::characters::Experience, &Vitals)>,
     monsters: Query<(
         &crate::game::actors::arm::Furthest,
@@ -286,14 +262,14 @@ fn judge_victory(
     places: Places,
     roster: Single<&PartyRoster>,
     mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let (mut battle, mut round, spoils, mut pause, combatants) = fights.get_mut(fight)?;
+) -> Result<bool> {
+    let (mut battle, round, spoils, mut pause, combatants) = fights.get_mut(fight)?;
     // A fight nobody is in is not judged.
-    let Some(combatants) = combatants else { return Ok(()) };
+    let Some(combatants) = combatants else { return Ok(false) };
     let living: Vec<Entity> =
         roster.iter().filter(|&m| members.get(m).is_ok_and(|(_, v)| !v.is_dead())).collect();
     if living.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     pause.0 = Timer::from_seconds(ROUND_SECONDS, TimerMode::Once);
     let approaching = combatants.entities().iter().any(|&entity| {
@@ -315,7 +291,7 @@ fn judge_victory(
             })
     });
     if hostiles_left && battle.passive_rounds < PASSIVE_ROUNDS {
-        return Ok(());
+        return Ok(false);
     }
     let each = spoils.experience / living.len() as u32;
     if each > 0 {
@@ -328,8 +304,7 @@ fn judge_victory(
     } else {
         CombatNews::Over
     });
-    round.over = true;
-    Ok(())
+    Ok(true)
 }
 
 /// Recognition is part of each round's end, before the next accepted action
@@ -360,7 +335,7 @@ fn look_again(
 /// accepted, and a fight that is over goes; what lasted only the fight is
 /// lifted as it does.
 fn end_round(
-    In(fight): In<Entity>,
+    In((fight, over)): In<(Entity, bool)>,
     mut commands: Commands,
     mut fights: Query<&mut Round>,
 ) -> Result {
@@ -370,7 +345,7 @@ fn end_round(
     }
     round.playing = false;
     round.moment = 0;
-    if std::mem::take(&mut round.over) {
+    if over {
         commands.remove_resource::<Battle>();
     }
     Ok(())

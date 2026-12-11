@@ -22,7 +22,6 @@ mod tests;
 use crate::game::GameplaySet;
 pub use action::Interrupt;
 pub use orders::*;
-pub use round_end::RoundEnds;
 pub use turn::Ordered;
 
 use crate::game::world::level::LevelOwned;
@@ -56,7 +55,6 @@ impl Plugin for CombatPlugin {
         .add_observer(credit_death)
         .add_observer(count_kill)
         .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
-        .add_observer(round_end::end_the_round)
         .add_observer(orders::end_party_move)
         .add_observer(count_cast)
         .add_observer(join_party)
@@ -223,8 +221,6 @@ pub struct Round {
     attacked: bool,
     /// Those who leave the fight as the round ends.
     leaving: Vec<Entity>,
-    /// The fight is over as the round ends.
-    over: bool,
 }
 
 impl Round {
@@ -648,7 +644,7 @@ fn next_moment(
         }
         None => {
             round.moment = LAST_MOMENT + 1;
-            commands.trigger(RoundEnds { fight });
+            commands.run_system_cached_with(round_end::end_the_round, fight);
         }
     }
 }
