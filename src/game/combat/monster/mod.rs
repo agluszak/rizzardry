@@ -34,28 +34,13 @@ use self::conduct::Conduct;
 use super::action::{Acts, Attempt};
 use super::{Battle, Combatants};
 use crate::game::world::population::Temper;
+use crate::game::{characters::Vitals, rng::GameRng};
 
 /// A monster with no orders decides what to do with its moment.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Deliberates {
     #[event_target]
     pub monster: Entity,
-}
-
-/// A deliberation, an entity that [`aim::Considers`] its monster, is begun:
-/// its conduct and whether it closes in are worked out.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Begun {
-    #[event_target]
-    pub deliberation: Entity,
-}
-
-/// A deliberation's conduct is known: it retreats, or goes on to weigh its
-/// special attack.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Conducted {
-    #[event_target]
-    pub deliberation: Entity,
 }
 
 /// How far the party is from the monster deliberating, at its moment.
@@ -72,10 +57,19 @@ pub struct ClosesIn(pub bool);
 /// It views each living combatant, and the deliberation is begun; once its
 /// conduct is known, it goes on. Each step decides the next; what it comes
 /// to is an action ([`super::action`]), and it is gone.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn deliberate(
     deliberates: On<Deliberates>,
     fight: Single<Option<&Combatants>, With<Battle>>,
-    bodies: Query<&crate::game::characters::Vitals>,
+    bodies: Query<&Vitals>,
+    monsters: Query<(
+        &crate::game::world::hostility::Standing,
+        &Temper,
+        &crate::game::actors::arm::Furthest,
+        Has<super::turn::Fleeing>,
+        Has<crate::game::npcs::Embodies>,
+    )>,
+    mut rng: ResMut<GameRng>,
     party: Single<Entity, With<crate::game::party::roster::Party>>,
     places: crate::game::actors::Places,
     perception: aim::Perception,
@@ -83,52 +77,31 @@ pub(super) fn deliberate(
 ) -> Result {
     let monster = deliberates.monster;
     let gap = places.gap(monster, *party);
-    let mut living = Vec::new();
-    for &body in fight.map_or(&[][..], |fight| fight.entities()) {
-        if !bodies.get(body)?.is_dead() {
-            living.push(body);
+    let (standing, temper, reach, fleeing, npc) = monsters.get(monster)?;
+    let (conduct, runs_on) =
+        conduct::conduct((standing, bodies.get(monster)?, temper), (gap, fleeing, npc), &mut rng);
+    if runs_on != fleeing {
+        if runs_on {
+            commands.entity(monster).insert(super::turn::Fleeing);
+        } else {
+            commands.entity(monster).remove::<super::turn::Fleeing>();
         }
     }
-    let views = perception.view(monster, living.into_iter());
-    let deliberation = commands.spawn((PartyGap(gap), aim::Considers(monster), views)).id();
-    commands.trigger(Begun { deliberation });
-    commands.trigger(Conducted { deliberation });
-    Ok(())
-}
-
-/// Whether a monster that fights closes in (section 4).
-fn closing(
-    begun: On<Begun>,
-    mut commands: Commands,
-    deliberations: Query<(&aim::Considers, &PartyGap)>,
-    monsters: Query<(&Temper, &crate::game::actors::arm::Furthest)>,
-) -> Result {
-    let deliberation = begun.deliberation;
-    let (&aim::Considers(monster), &PartyGap(gap)) = deliberations.get(deliberation)?;
-    let (temper, &reach) = monsters.get(monster)?;
-    // It prefers blows, has some, and none reaches the party.
-    let closes_in = !temper.0.prefers_range && reach.0.is_some() && !reach.reaches(gap);
-    commands.entity(deliberation).insert(ClosesIn(closes_in));
-    Ok(())
-}
-
-/// One that does not fight retreats as its conduct says, and its
-/// deliberation is over; one that fights weighs its special attack.
-fn conducted(
-    conducted: On<Conducted>,
-    mut commands: Commands,
-    deliberations: Query<(&aim::Considers, &conduct::Conducts)>,
-) -> Result {
-    let deliberation = conducted.deliberation;
-    let (&aim::Considers(monster), &conduct::Conducts(conduct)) =
-        deliberations.get(deliberation)?;
     if conduct == Conduct::Fight {
+        let living = fight
+            .map_or(&[][..], Combatants::entities)
+            .iter()
+            .copied()
+            .filter(|&body| bodies.get(body).is_ok_and(|vitals| !vitals.is_dead()));
+        let views = perception.view(monster, living);
+        let closes = !temper.0.prefers_range && reach.0.is_some() && !reach.reaches(gap);
+        let deliberation =
+            commands.spawn((PartyGap(gap), aim::Considers(monster), views, ClosesIn(closes))).id();
         commands.trigger(special::WeighsSpecial { deliberation });
-        return Ok(());
+    } else {
+        let action = if conduct == Conduct::Hold { Attempt::Hold } else { Attempt::Retreat(conduct) };
+        commands.trigger(Acts { actor: monster, action });
     }
-    let action = if conduct == Conduct::Hold { Attempt::Hold } else { Attempt::Retreat(conduct) };
-    commands.trigger(Acts { actor: monster, action });
-    commands.entity(deliberation).despawn();
     Ok(())
 }
 
@@ -136,9 +109,6 @@ pub fn plugin(app: &mut App) {
     // A monster's spell slots are set aside with it.
     crate::game::world::aside::follows::<slot::SlotOf>(app);
     app.add_observer(deliberate)
-        .add_observer(conduct::conduct)
-        .add_observer(closing)
-        .add_observer(conducted)
         .add_observer(guard::strike_or_guard)
         .add_plugins((special::plugin, spell::plugin))
         .add_systems(
