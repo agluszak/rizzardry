@@ -133,7 +133,7 @@ pub struct Swinging(Entity);
 /// is worked from (the base with the blind rule and difficulty applied, but
 /// not the target's armour or agility).
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Aim {
+struct Aim {
     pub aim: i32,
     pub fumble_odds: i32,
 }
@@ -288,14 +288,6 @@ struct AttackEnds {
     attack: Entity,
 }
 
-/// A swing is aimed.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Aiming {
-    #[event_target]
-    swing: Entity,
-}
-
-/// What becomes of an aimed swing.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 struct Faring {
     #[event_target]
@@ -733,7 +725,6 @@ fn swing_again(
     if count.made < count.most && !run_out && able.contains(actor) && alive {
         count.made += 1;
         let swing = commands.spawn(SwingOf(attack)).id();
-        commands.trigger(Aiming { swing });
         commands.trigger(Faring { swing });
         commands.trigger(Guarding { swing });
         commands.trigger(Landing { swing });
@@ -760,13 +751,13 @@ fn swing_again(
 /// caught, and 4 of one on the move that keeps its place unless the blow
 /// keeps its distance. A blind attacker's aim past 10 is lost, or kept by a
 /// share by level for one who fights blind; then the attacker's difficulty.
-#[allow(clippy::type_complexity)]
-fn aim(
-    aiming: On<Aiming>,
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn fate(
+    faring: On<Faring>,
     mut commands: Commands,
     swings: Query<&SwingOf>,
-    attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &Caught)>,
-    arms: Query<(&Rating, Has<Modern>)>,
+    mut attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &mut Caught)>,
+    arms: Query<(&Reaches, Has<SureThrow>, &Rating, Has<Modern>)>,
     attackers: Query<(
         &AimBonus,
         &Fatigue,
@@ -778,11 +769,18 @@ fn aim(
     targets: Query<(&Armour, &Unaware, Has<Unseated>, &Agility, Has<PartyMember>, Has<CombatMove>)>,
     round: Single<&Round, With<Battle>>,
     difficulty: Res<Difficulty>,
+    vitals: Query<&Vitals>,
+    places: Places,
+    fight: Single<Option<&Combatants>, With<Battle>>,
+    formation: Single<&Formation>,
+    mut rng: ResMut<GameRng>,
+    mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let swing = aiming.swing;
+    let swing = faring.swing;
     let &SwingOf(attack) = swings.get(swing)?;
-    let (&AttackBy(actor), &AttackAt(target), with, &Caught(surprise)) = attacks.get(attack)?;
-    let (rating, modern) = arms.get(with.arm)?;
+    let (&AttackBy(actor), &AttackAt(target), with, mut caught) = attacks.get_mut(attack)?;
+    let (reach, sure_throw, rating, modern) = arms.get(with.arm)?;
+    let surprise = caught.0;
     let (bonus, fatigue, agility, standing, own, blind) = attackers.get(actor)?;
     let (armour, unaware, unseated, their_agility, member, walking) = targets.get(target)?;
     let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
@@ -797,39 +795,11 @@ fn aim(
         let blinded = attack::blind_cap(figure, blind, own.map(|fights| fights.0));
         difficulty.scale(blinded, standing.stance)
     };
-    commands.entity(swing).insert(Aim { aim: capped(aim), fumble_odds: capped(base) });
-    Ok(())
-}
-
-/// What becomes of a swing (section 4): a close one rolls against its aim
-/// and may go astray onto one of the living in reach of its arm other than
-/// its target (friends, foes and the attacker alike), by odds cubic in what
-/// the aim falls short of 100; a shot is scattered about its target and
-/// strikes or misses.
-#[allow(clippy::type_complexity)]
-fn fate(
-    faring: On<Faring>,
-    mut commands: Commands,
-    swings: Query<(&SwingOf, &Aim)>,
-    mut attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &mut Caught)>,
-    arms: Query<(&Reaches, Has<SureThrow>)>,
-    blinded: Query<(), With<Blinded>>,
-    vitals: Query<&Vitals>,
-    places: Places,
-    fight: Single<Option<&Combatants>, With<Battle>>,
-    formation: Single<&Formation>,
-    mut rng: ResMut<GameRng>,
-    mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let swing = faring.swing;
-    let (&SwingOf(attack), aim) = swings.get(swing)?;
-    let (&AttackBy(actor), &AttackAt(target), with, mut caught) = attacks.get_mut(attack)?;
-    let (reach, sure_throw) = arms.get(with.arm)?;
+    let aim = Aim { aim: capped(aim), fumble_odds: capped(base) };
     let combatants = fight.map_or(&[][..], Combatants::entities);
     let (from, at) = (places.of(actor), places.of(target));
     let fate = if attack::is_missile(reach.0) {
-        let point =
-            attack::scatter(&mut rng, from.eye, at.centre, aim.aim, blinded.contains(actor));
+        let point = attack::scatter(&mut rng, from.eye, at.centre, aim.aim, blind);
         if attack::strikes(at.centre, point, at.radius, at.half_height) {
             Fate::Reached { roll: rng.below(100) + 1, lands: true, sure: sure_throw }
         } else {
@@ -860,7 +830,7 @@ fn fate(
             }
         }
     };
-    commands.entity(swing).insert(fate);
+    commands.entity(swing).insert((aim, fate));
     Ok(())
 }
 
@@ -1306,50 +1276,30 @@ fn spend(
 
 /// An attack that ends took out of one that tires by what it does: twice
 /// as much in a fury.
-fn exert(
+fn finish_attack(
     ends: On<AttackEnds>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &AttackWith, Has<Fury>)>,
+    mut attacks: Query<(&AttackBy, &AttackAt, &AttackWith, Has<Fury>, &mut Tally)>,
+    mut turns: Query<(&mut AttacksLeft, &Tempo)>,
+    round: Single<&Round, With<Battle>>,
+    mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (&AttackBy(actor), with, fury) = attacks.get(ends.attack)?;
+    let (&AttackBy(actor), &AttackAt(target), with, fury, mut tally) =
+        attacks.get_mut(ends.attack)?;
     let effort =
         if fury || with.mode == AttackMode::Berserk { Effort::Fury } else { Effort::Attack };
     commands.trigger(Exerted { actor, effort });
-    Ok(())
-}
-
-/// What the attack came to is told (section 7): its hits and damage, then
-/// what else its blows did.
-fn report(
-    ends: On<AttackEnds>,
-    attacks: Query<(&AttackBy, &AttackAt, &Tally)>,
-    mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let (&AttackBy(attacker), &AttackAt(target), tally) = attacks.get(ends.attack)?;
-    news.write(CombatNews::Result { attacker, target, hits: tally.hits, damage: tally.damage });
+    let (hits, damage) = (tally.hits, tally.damage);
+    news.write(CombatNews::Result { attacker: actor, target, hits, damage });
     if !tally.effects.is_empty() {
-        news.write(CombatNews::Effects(tally.effects.clone()));
+        news.write(CombatNews::Effects(std::mem::take(&mut tally.effects)));
     }
-    Ok(())
-}
-
-/// The attacker's next attack is set (section 7): the slot and moment it
-/// comes at, or its turn is over.
-fn next(
-    ends: On<AttackEnds>,
-    attacks: Query<&AttackBy>,
-    mut commands: Commands,
-    mut turns: Query<(&mut AttacksLeft, &Tempo)>,
-    round: Single<&Round, With<Battle>>,
-) -> Result {
-    let &AttackBy(actor) = attacks.get(ends.attack)?;
     let (mut left, tempo) = turns.get_mut(actor)?;
-    match attack::next_attack(left.left, tempo.initiative, left.due, round.moment) {
-        Some(next) => {
-            left.due = next.slot;
-            commands.entity(actor).insert(NextMoment(next.moment));
-        }
-        None => commands.trigger(Done { actor }),
+    if let Some(next) = attack::next_attack(left.left, tempo.initiative, left.due, round.moment) {
+        left.due = next.slot;
+        commands.entity(actor).insert(NextMoment(next.moment));
+    } else {
+        commands.trigger(Done { actor });
     }
     Ok(())
 }
@@ -1363,7 +1313,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(count)
         .add_observer(announce)
         .add_observer(swing_again)
-        .add_observer(aim)
         .add_observer(fate)
         .add_observer(step_in)
         .add_observer(block)
@@ -1375,7 +1324,5 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(trains)
         .add_observer(tire)
         .add_observer(spend)
-        .add_observer(exert)
-        .add_observer(report)
-        .add_observer(next);
+        .add_observer(finish_attack);
 }
