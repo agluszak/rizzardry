@@ -99,8 +99,8 @@ pub struct Damaged {
 #[derive(Component, Clone, Debug)]
 pub struct Deed {
     pub strike: Strike,
-    /// Those still to reach; a timer for one a missile flies at.
-    arrivals: Vec<(Entity, Option<Timer>)>,
+    /// The original targets, with the time still to fly or a completed arrival.
+    targets: Vec<(Entity, Option<Timer>)>,
     effects: Vec<Effect>,
     harm: u32,
     /// How the row last weighed on the victim it is landing on came out.
@@ -110,9 +110,8 @@ pub struct Deed {
 }
 
 impl Deed {
-    /// Those it has yet to reach.
-    pub fn aimed_at(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.arrivals.iter().map(|(victim, _)| *victim)
+    pub fn aimed_at(&self) -> impl Iterator<Item = Entity> + Clone + '_ {
+        self.targets.iter().map(|&(victim, _)| victim)
     }
 
     /// A deed that reaches its victims at once.
@@ -126,13 +125,13 @@ impl Deed {
         strike: Strike,
         victims: impl IntoIterator<Item = (Entity, Option<f32>)>,
     ) -> Self {
-        let arrivals = victims
+        let targets = victims
             .into_iter()
-            .map(|(victim, flight)| {
-                (victim, flight.map(|seconds| Timer::from_seconds(seconds, TimerMode::Once)))
+            .map(|(victim, seconds)| {
+                (victim, Some(Timer::from_seconds(seconds.unwrap_or(0.0), TimerMode::Once)))
             })
             .collect();
-        Self { strike, arrivals, effects: Vec::new(), harm: 0, outcome: None, party_reached: false }
+        Self { strike, targets, effects: Vec::new(), harm: 0, outcome: None, party_reached: false }
     }
 
     /// A row landed, and did this.
@@ -174,10 +173,13 @@ fn release(made: On<Add<Deed>>, mut commands: Commands) {
 /// Missiles fly on: each step brings them nearer those they are aimed at.
 pub fn fly(mut commands: Commands, mut deeds: Query<(Entity, &mut Deed)>, time: Res<Time>) {
     for (deed, mut flying) in &mut deeds {
-        for timer in flying.arrivals.iter_mut().filter_map(|(_, timer)| timer.as_mut()) {
-            timer.tick(time.delta());
+        let mut due = false;
+        for (_, arrival) in &mut flying.targets {
+            if let Some(timer) = arrival {
+                due |= timer.tick(time.delta()).is_finished();
+            }
         }
-        if flying.arrivals.iter().any(|(_, timer)| timer.as_ref().is_some_and(Timer::is_finished)) {
+        if due {
             commands.trigger(Arrival { deed });
         }
     }
@@ -194,18 +196,25 @@ fn arrive(
     bodies: Query<(), With<crate::game::characters::Vitals>>,
 ) -> Result {
     let mut deed = deeds.get_mut(arrival.deed)?;
-    let Deed { arrivals, party_reached, .. } = &mut *deed;
-    let due = arrivals.extract_if(.., |(_, timer)| timer.as_ref().is_none_or(Timer::is_finished));
-    // One gone from the world while a missile flew at them is reached by
-    // nothing.
-    for (victim, _) in due.filter(|&(victim, _)| bodies.contains(victim)) {
-        commands.trigger(effects::Lands { deed: arrival.deed, victim, row: 0 });
-        if members.contains(victim) && !*party_reached {
+    let Deed { targets, party_reached, .. } = &mut *deed;
+    let mut flying = false;
+    for (victim, flight) in targets {
+        let Some(timer) = flight else { continue };
+        if !timer.duration().is_zero() && !timer.is_finished() {
+            flying = true;
+            continue;
+        }
+        *flight = None;
+        if !bodies.contains(*victim) {
+            continue;
+        }
+        commands.trigger(effects::Lands { deed: arrival.deed, victim: *victim, row: 0 });
+        if members.contains(*victim) && !*party_reached {
             *party_reached = true;
             commands.trigger(effects::LandsOnParty { deed: arrival.deed });
         }
     }
-    if deed.arrivals.is_empty() {
+    if !flying {
         commands.trigger(Reached { deed: arrival.deed });
     }
     Ok(())

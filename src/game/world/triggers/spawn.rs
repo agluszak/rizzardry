@@ -5,8 +5,8 @@ use bevy::prelude::*;
 
 use super::walk::WalkVolume;
 use super::{
-    ChangesState, Device, DeviceNames, DeviceSound, DialState, DoorState, FiresLinked, Key,
-    LevelState, LightActivation, Once, Reach, Recipients, Requires, Usable, Uses,
+    Device, DeviceNames, DeviceSound, DialState, DoorState, Key, LevelState, LightActivation,
+    Reach, Recipients,
 };
 use crate::content::items::LootTables;
 use crate::content::level::{LevelDefinition, TriggerAction};
@@ -41,35 +41,13 @@ pub fn spawn_devices(
     let mut state = LevelState { camera_sway: geometry.camera_sway, ..default() };
     for (index, definition) in geometry.triggers.iter().enumerate() {
         let mut device = commands.entity(devices[index]);
-        device.insert((
-            Device { name: definition.name.clone() },
-            Uses {
-                initial: definition.initial.clone(),
-                alternate: definition.alternate.clone(),
-                fallback: definition.fallback.clone(),
-                alternate_toggles: definition.alternate_toggles,
-            },
-        ));
-        if definition.usable {
-            device.insert(Usable);
-        }
-        if definition.once {
-            device.insert(Once);
-        }
-        if definition.fire_linked {
-            device.insert(FiresLinked);
-        }
+        device.insert(Device { name: definition.name.clone(), definition: index });
         if !definition.recipients.is_empty() {
             device.insert(Recipients(definition.recipients.iter().map(|&i| devices[i]).collect()));
         }
-        if !definition.required_states.is_empty() {
-            device.insert(Requires(definition.required_states.clone()));
-        }
-        if let Some((name, change)) = &definition.state_change {
-            device.insert(ChangesState(name.clone(), *change));
-            if let Some(value) = definition.initial_state {
-                state.variables.entry(name.clone()).or_insert(i32::from(value));
-            }
+        if let (Some((name, _)), Some(value)) = (&definition.state_change, definition.initial_state)
+        {
+            state.variables.entry(name.clone()).or_insert(i32::from(value));
         }
         let prop = attached[index].map(|(_, prop)| prop);
         if let Some(prop) = prop {

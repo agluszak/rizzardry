@@ -25,9 +25,7 @@ use super::interaction::{Confront, Guarded};
 use super::level::{Level, LevelOwned};
 use super::props::{PropMotion, PropPart};
 use crate::content::items::{Dice, ItemId};
-use crate::content::level::{
-    Arrival, StateChange, TriggerAction, TriggerSound, TriggerUse, VariableName,
-};
+use crate::content::level::{Arrival, TriggerAction, TriggerSound, TriggerUse, VariableName};
 use crate::game::characters::Vitals;
 use crate::game::hits::Damaged;
 use crate::game::items::Items;
@@ -48,25 +46,28 @@ const MAX_DEPTH: u8 = 16;
 #[require(TriggerState)]
 pub struct Device {
     pub name: String,
+    definition: usize,
 }
 
-/// What a device does: its first use, the one it alternates with, and the
-/// one it falls back on when what it requires is missing.
-#[derive(Component, Debug)]
-pub struct Uses {
-    initial: TriggerUse,
-    alternate: Option<TriggerUse>,
-    fallback: Option<TriggerUse>,
-    /// Once used, it keeps to the alternate rather than going back.
-    alternate_toggles: bool,
+impl Device {
+    fn authored<'a>(
+        &self,
+        owner: &LevelOwned,
+        definitions: &'a super::level::OwnedDefinitions,
+    ) -> Result<&'a crate::content::level::TriggerDefinition> {
+        definitions
+            .of(owner)
+            .and_then(|level| level.triggers.get(self.definition))
+            .ok_or_else(|| "a device has a definition".into())
+    }
 }
 
-impl Uses {
-    fn get(&self, slot: Slot) -> &TriggerUse {
-        match slot {
-            Slot::Initial => &self.initial,
-            Slot::Alternate => self.alternate.as_ref().unwrap(),
-            Slot::Fallback => self.fallback.as_ref().unwrap(),
+impl Slot {
+    fn get(self, definition: &crate::content::level::TriggerDefinition) -> &TriggerUse {
+        match self {
+            Self::Initial => &definition.initial,
+            Self::Alternate => definition.alternate.as_ref().unwrap(),
+            Self::Fallback => definition.fallback.as_ref().unwrap(),
         }
     }
 }
@@ -79,31 +80,10 @@ pub enum Slot {
     Fallback,
 }
 
-/// The player may use it.
-#[derive(Component, Debug)]
-pub struct Usable;
-
-/// It runs once only.
-#[derive(Component, Debug)]
-pub struct Once;
-
-/// Once it has done its act it runs what it is linked to.
-#[derive(Component, Debug)]
-pub struct FiresLinked;
-
 /// The devices it is linked to, in order. A device may be linked from
 /// several, so this is a list, not a relationship.
 #[derive(Component, Debug)]
 pub struct Recipients(pub Vec<Entity>);
-
-/// The level variables that must be set for it to do its act; without them
-/// it falls back.
-#[derive(Component, Debug)]
-pub struct Requires(Vec<VariableName>);
-
-/// The level variable its act sets, clears or toggles.
-#[derive(Component, Debug)]
-pub struct ChangesState(VariableName, StateChange);
 
 /// How near the party must stand to use it, from its prop's centre.
 #[derive(Component, Debug)]
@@ -428,14 +408,14 @@ fn activate(
     activate: On<Activate>,
     mut devices: Query<(
         &Device,
-        &Uses,
         &mut TriggerState,
         &LevelOwned,
-        (Has<Usable>, Has<Once>, Has<Guarded>),
-        (Option<&Requires>, Option<&Reach>, Option<&Children>),
+        Has<Guarded>,
+        (Option<&Reach>, Option<&Children>),
         Has<NpcSpeaker>,
     )>,
     mut doors: Query<(&mut DoorState, Option<&Key>)>,
+    definitions: super::level::OwnedDefinitions,
     (recipients, motions): (Query<&Recipients>, Query<&PropMotion>),
     (levels, moving): (Query<&LevelState>, Query<(), With<PendingPartyMove>>),
     party: Single<(Entity, &Position), With<PartyBody>>,
@@ -445,20 +425,14 @@ fn activate(
     mut commands: Commands,
 ) -> Result {
     let (device, by) = (activate.device, activate.by);
-    let (
-        named,
-        uses,
-        mut state,
-        owner,
-        (usable, once, guarded),
-        (requires, reach, children),
-        speaks,
-    ) = devices.get_mut(device)?;
+    let (named, mut state, owner, guarded, (reach, children), speaks) = devices.get_mut(device)?;
     // A device that speaks for someone is used by being spoken through.
     if speaks {
         return Ok(());
     }
-    let ready = usable && state.on && !(once && state.fired);
+    let named_definition = named.authored(owner, &definitions)?;
+    let once = named_definition.once;
+    let ready = named_definition.usable && state.on && !(once && state.fired);
     let (party, at) = *party;
     match by {
         By::Party => {
@@ -496,20 +470,20 @@ fn activate(
     }
     let running = state.awaits_animation
         && motions.get(device).is_ok_and(|m| m.frame != m.target)
-        && !matches!(uses.initial.action, TriggerAction::Shake { .. });
+        && !matches!(named_definition.initial.action, TriggerAction::Shake { .. });
     if !state.on || (once && state.fired) || running {
         decline(&mut effects);
         return Ok(());
     }
     let level = levels.get(owner.0).unwrap();
     let fallback = || {
-        uses.fallback.as_ref().map(|_| Selected::Use {
+        named_definition.fallback.as_ref().map(|_| Selected::Use {
             slot: Slot::Fallback,
             keyed: false,
             next: None,
         })
     };
-    let selected = if !requires.is_none_or(|r| r.0.iter().all(|name| level.variable(name))) {
+    let selected = if !named_definition.required_states.iter().all(|name| level.variable(name)) {
         fallback()
     } else {
         let offered = items.held(party).and_then(|held| items.id(held));
@@ -521,8 +495,10 @@ fn activate(
             Some(false) => fallback(),
             None if guarded => Some(Selected::Guarded),
             _ => {
-                let (slot, next) = match &uses.alternate {
-                    Some(_) if state.use_alternate => (Slot::Alternate, !uses.alternate_toggles),
+                let (slot, next) = match &named_definition.alternate {
+                    Some(_) if state.use_alternate => {
+                        (Slot::Alternate, !named_definition.alternate_toggles)
+                    }
                     alternate => (Slot::Initial, alternate.is_some()),
                 };
                 Some(Selected::Use { slot, keyed: keyed == Some(true), next: Some(next) })
@@ -535,7 +511,7 @@ fn activate(
         Some(Selected::Use { slot, keyed, next }) => {
             // A missing implementation is not the device declining: its
             // selection and lock stay as they were.
-            if let TriggerAction::Unsupported(code) = uses.get(slot).action {
+            if let TriggerAction::Unsupported(code) = slot.get(named_definition).action {
                 effects.write(TriggerEffect::Unsupported { device: named.name.clone(), code });
                 return Ok(());
             }
@@ -564,23 +540,26 @@ fn ungated(activating: On<Activating>, gated: Query<(), With<Gate>>, mut command
 /// Execute the selected action without re-encoding its parameters as event types.
 fn perform(
     perform: On<Perform>,
-    devices: Query<(&Uses, Has<super::containers::Container>)>,
+    devices: Query<(&Device, &LevelOwned, Has<super::containers::Container>)>,
+    definitions: super::level::OwnedDefinitions,
     mut commands: Commands,
 ) -> Result {
     use TriggerAction::*;
     let (device, doing) = (perform.device, perform.doing);
-    let (uses, container) = devices.get(device)?;
-    match uses.get(doing.slot).action.clone() {
+    let (device_definition, owner, container) = devices.get(device)?;
+    let named_definition = device_definition.authored(owner, &definitions)?;
+    let chosen = doing.slot.get(named_definition);
+    match chosen.action.clone() {
         Nothing => commands.trigger(Committed { device, doing }),
         NoRuntimeAction | Sound => {
-            let sound = matches!(uses.get(doing.slot).action, Sound);
+            let sound = matches!(chosen.action, Sound);
             commands.run_system_cached_with(acts::idle, (device, doing, sound));
         }
         CameraSway => commands.run_system_cached_with(acts::sway, (device, doing)),
         DamageZone => commands.run_system_cached_with(acts::zone, (device, doing)),
         Dial => commands.run_system_cached_with(acts::dial, (device, doing)),
         OpenDoor | ToggleDoor => {
-            let open_only = matches!(uses.get(doing.slot).action, OpenDoor);
+            let open_only = matches!(chosen.action, OpenDoor);
             commands.run_system_cached_with(acts::door, (device, doing, open_only));
         }
         Animate(animation) if container => {
@@ -632,17 +611,19 @@ fn perform(
 /// linked to before it settles.
 fn committed(
     committed: On<Committed>,
-    devices: Query<(Option<&DeviceSound>, Has<FiresLinked>, Option<&Recipients>)>,
+    devices: Query<(&Device, &LevelOwned, Option<&DeviceSound>, Option<&Recipients>)>,
+    definitions: super::level::OwnedDefinitions,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
     let (device, doing) = (committed.device, committed.doing);
-    let (sound, links, recipients) = devices.get(device)?;
+    let (definition, owner, sound, recipients) = devices.get(device)?;
+    let definition = definition.authored(owner, &definitions)?;
     if let Some(DeviceSound { sound, at, on_commit: true }) = sound {
         let (path, volume) = (sound.path.clone(), sound.volume);
         effects.write(TriggerEffect::Sound { path, volume, at: *at });
     }
-    if links {
+    if definition.fire_linked {
         for &recipient in recipients.into_iter().flat_map(|r| &r.0) {
             commands.trigger(Activate { device: recipient, by: doing.by.linked(-1) });
         }
@@ -655,14 +636,16 @@ fn committed(
 /// message of the use it carried out, and that it has fired.
 fn fired(
     fired: On<Fired>,
-    mut devices: Query<(&Uses, &mut TriggerState, &LevelOwned, Option<&ChangesState>)>,
+    mut devices: Query<(&Device, &mut TriggerState, &LevelOwned)>,
+    definitions: super::level::OwnedDefinitions,
     mut levels: Query<(&Level, &mut LevelState)>,
     mut effects: MessageWriter<TriggerEffect>,
 ) -> Result {
-    let (uses, mut state, owner, changes) = devices.get_mut(fired.device)?;
-    let chosen = uses.get(fired.doing.slot);
+    let (device, mut state, owner) = devices.get_mut(fired.device)?;
+    let definition = device.authored(owner, &definitions)?;
+    let chosen = fired.doing.slot.get(definition);
     let (level, mut variables) = levels.get_mut(owner.0)?;
-    if let Some(ChangesState(name, change)) = changes
+    if let Some((name, change)) = &definition.state_change
         && !matches!(chosen.action, TriggerAction::Dial)
     {
         let value = change.apply(variables.variable(name));

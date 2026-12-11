@@ -24,11 +24,7 @@ pub struct PropAnimation {
     pub last_frame: f32,
     pub wraps: bool,
     pub slots: Vec<u16>,
-    frames_per_second: f32,
 }
-
-#[derive(Component, Debug)]
-pub(super) struct MotionPath(Vec<Transform>);
 
 /// One rigid part of a placed prop.
 #[derive(Component, Debug)]
@@ -64,13 +60,7 @@ pub fn trimesh(
 /// moving parts and their colliders; a door also gets its doorway, from its
 /// closed shape (each part at its first pose), for walkers' links while it
 /// is open.
-pub fn build_prop(
-    entity: &mut EntityCommands,
-    index: usize,
-    prop: &PropModel,
-    door: bool,
-    colliders: Vec<Option<Collider>>,
-) {
+pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, door: bool) {
     let frame = 0.0;
     let doorway = door
         .then(|| {
@@ -88,7 +78,6 @@ pub fn build_prop(
             last_frame: prop.last_frame() as f32,
             wraps: prop.wraps,
             slots: prop.slots.clone(),
-            frames_per_second: prop.frames_per_second,
         },
         Transform::default(),
     ));
@@ -96,13 +85,23 @@ pub fn build_prop(
         entity.insert(doorway);
     }
     entity.with_children(|parts| {
-        for ((part_index, part), collider) in prop.parts.iter().enumerate().zip(colliders) {
+        for (part_index, part) in prop.parts.iter().enumerate() {
             let at = if part.keys.is_empty() { part.transform } else { pose(&part.keys, frame) };
             let mut part_entity = parts.spawn((PropPart { part: part_index }, at));
-            if !part.keys.is_empty() {
-                part_entity.insert(MotionPath(part.keys.clone()));
+            // Only a camera-facing walk-through sprite has no fixed shape.
+            if prop.face_camera && !prop.collidable {
+                continue;
             }
-            let Some(collider) = collider else { continue };
+            let collider = match trimesh(&part.collision, TrimeshFlags::empty()) {
+                Ok(collider) => collider,
+                Err(error) if prop.collidable => {
+                    panic!("solid prop {} has no collider: {error:?}", prop.name)
+                }
+                Err(error) => {
+                    warn!("walk-through prop {} has no collider: {error:?}", prop.name);
+                    continue;
+                }
+            };
             // Parts with a path can move (doors, lifts).
             let body = if part.keys.is_empty() { RigidBody::Static } else { RigidBody::Kinematic };
             part_entity.insert((body, collider));
@@ -164,22 +163,27 @@ pub fn pose(keys: &[Transform], frame: f32) -> Transform {
 /// their parts (and the parts' colliders) along the authored paths.
 pub(super) fn animate_props(
     time: Res<Time>,
-    mut props: Query<(&PropAnimation, &mut PropMotion, &Children)>,
-    mut parts: Query<(&MotionPath, &mut Transform)>,
+    mut props: Query<(&Prop, &LevelOwned, &mut PropMotion, &Children)>,
+    definitions: super::level::OwnedDefinitions,
+    mut parts: Query<(&PropPart, &mut Transform)>,
 ) {
-    for (animation, mut motion, children) in &mut props {
+    for (prop, owner, mut motion, children) in &mut props {
         if motion.frame == motion.target {
             continue;
         }
-        let step = animation.frames_per_second * time.delta_secs();
+        let Some(model) = prop.model(owner, &definitions) else { continue };
+        let step = model.frames_per_second * time.delta_secs();
         motion.frame = if motion.target > motion.frame {
             (motion.frame + step).min(motion.target)
         } else {
             (motion.frame - step).max(motion.target)
         };
         for child in children {
-            if let Ok((path, mut transform)) = parts.get_mut(*child) {
-                *transform = pose(&path.0, motion.frame);
+            if let Ok((part, mut transform)) = parts.get_mut(*child) {
+                let keys = &model.parts[part.part].keys;
+                if !keys.is_empty() {
+                    *transform = pose(keys, motion.frame);
+                }
             }
         }
     }

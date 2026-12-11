@@ -60,7 +60,7 @@ pub struct Leech {
 /// go at.
 #[derive(Component, Clone, Debug)]
 #[require(Magical)]
-pub struct LetGoAt(pub Vec<Entity>);
+pub struct LetGo;
 
 /// Each of a deed's victims it killed bursts where it fell, once all of it
 /// has landed (Boiling Blood): a blast of this strike, this wide, against
@@ -202,7 +202,7 @@ pub fn practise(landed: On<Landed>, deeds: Query<&Practice>, mut commands: Comma
 /// points last: set on the deed beside its [`Recast`].
 pub fn recast(
     landed: On<Landed>,
-    deeds: Query<(&Recast, &LetGoAt)>,
+    deeds: Query<(&Recast, &Deed)>,
     vitals: Query<&Vitals>,
     casters: Query<(&Vitals, &SpellPoints)>,
     learned: Query<&super::castable::CastableSpell>,
@@ -212,8 +212,8 @@ pub fn recast(
     let Ok(super::castable::CastableSpell(spell)) = learned.get(recast.choice.castable) else {
         return;
     };
-    let short = |victim: &Entity| {
-        vitals.get(*victim).is_ok_and(|vitals| {
+    let short = |victim: Entity| {
+        vitals.get(victim).is_ok_and(|vitals| {
             let pool = match recast.watches_stamina {
                 true => vitals.stamina,
                 false => vitals.health,
@@ -224,7 +224,7 @@ pub fn recast(
     let goes_again = casters.get(recast.caster).is_ok_and(|(vitals, pool)| {
         super::casting::goes_again((vitals.stamina.current, pool), spell)
     });
-    if deed.0.iter().any(short) && goes_again {
+    if deed.aimed_at().any(short) && goes_again {
         requests.write(MagicRequest { caster: recast.caster, choice: recast.choice });
     }
 }
@@ -235,7 +235,7 @@ pub fn recast(
 #[allow(clippy::type_complexity)]
 pub fn follow_spell(
     landed: On<Landed>,
-    deeds: Query<(&LetGoAt, &Deed, Option<&Bursts>, Option<&TurnsBack>)>,
+    deeds: Query<(&Deed, Option<&Bursts>, Option<&TurnsBack>), With<LetGo>>,
     vitals: Query<(&Vitals, Has<Untargetable>)>,
     (standings, levels, fighters): (
         Query<&Standing>,
@@ -247,10 +247,10 @@ pub fn follow_spell(
     content: Res<Catalogs>,
     mut commands: Commands,
 ) {
-    let Ok((LetGoAt(victims), made, bursts, turns)) = deeds.get(landed.deed) else { return };
+    let Ok((made, bursts, turns)) = deeds.get(landed.deed) else { return };
     let fallen = |body: Entity| vitals.get(body).is_ok_and(|(v, never)| !never && v.is_dead());
     if let Some(bursts) = bursts {
-        for &victim in victims.iter().filter(|&&victim| fallen(victim)) {
+        for victim in made.aimed_at().filter(|&victim| fallen(victim)) {
             let at = reaching.place(victim).feet;
             let area = Area::Blast { spot: at, origin: at, radius: bursts.radius };
             let taken = reaching.takes(area, None, bursts.against);
@@ -259,7 +259,7 @@ pub fn follow_spell(
     }
     let Some(turns) = turns else { return };
     let alive = |body: Entity| vitals.get(body).is_ok_and(|(v, never)| !never && !v.is_dead());
-    let mut order = victims.clone();
+    let mut order: Vec<_> = made.aimed_at().collect();
     order.sort_by_key(|victim| !reaching.party().any(|member| member == *victim));
     let Some((charged, eye)) = order
         .into_iter()
@@ -293,7 +293,7 @@ pub fn follow_spell(
     // It falls on its owner's own side.
     let against = Against::opposing(standings.get(owner).ok().map(|s| s.stance), true);
     let area = match returns {
-        Returns::Owner => Some(Area::One(Aim::Body(owner))),
+        Returns::Owner | Returns::NoOne => None,
         Returns::Group => Some(Area::Group(owner)),
         Returns::Blast => {
             let party = reaching.party().next().map_or(set_out, |m| reaching.place(m).feet);
@@ -311,9 +311,12 @@ pub fn follow_spell(
             let radius = spell.reach.metres();
             Some(Area::Blast { spot: set_out, origin: set_out, radius })
         }
-        Returns::NoOne => None,
     };
-    let victims = area.map_or_else(Vec::new, |area| reaching.takes(area, None, against));
+    let victims = if returns == Returns::Owner {
+        vec![owner]
+    } else {
+        area.map_or_else(Vec::new, |area| reaching.takes(area, None, against))
+    };
     let figure = |spell: &SpellDefinition| levels.get(source).map_or(0, |l| l.caster_level(spell));
     let strength = super::power::strength(figure(spell), power, strength.boost, spell);
     let strike = Strike::new(Rows::Spell(spell.id), strength, Some(charged), &content);
@@ -325,7 +328,7 @@ pub fn follow_spell(
     let side = standings.get(source).ok().map(|s| s.stance);
     let bursts =
         Bursts::of(spell, strength, Some(source), figure, Against::opposing(side, false), &content);
-    let mut back = commands.spawn((LetGoAt(victims), TurnedBackBy(charged)));
+    let mut back = commands.spawn((LetGo, TurnedBackBy(charged)));
     if let Some(bursts) = bursts {
         back.insert(bursts);
     }

@@ -16,7 +16,7 @@ use crate::game::combat::{Battle, Combatants};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{self, Stance, Standing};
-use crate::game::world::identify::{GroupMember, GroupMembers, Leads};
+use crate::game::world::identify::{GroupMember, GroupMembers, Leader};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::{Monster, Untargetable};
 
@@ -74,14 +74,6 @@ impl Against {
 /// An area: whom an aim takes in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Area {
-    /// Whose it is.
-    Caster,
-    /// The body aimed at, whatever it is.
-    One(Aim),
-    /// The body aimed at, if it is whose the aim is or a friend, within reach.
-    Friend { at: Aim, reach: f32 },
-    /// Every member of the party, the dead too.
-    Party,
     /// The body aimed at and the rest of its group of its side, living,
     /// reached or not: the party for a member, its monster group for a
     /// monster.
@@ -145,7 +137,7 @@ pub struct Reaching<'w, 's> {
     monsters: Query<'w, 's, &'static Monster>,
     members: Query<'w, 's, &'static GroupMember>,
     groups: Query<'w, 's, &'static GroupMembers>,
-    leads: Query<'w, 's, (), With<Leads>>,
+    leaders: Query<'w, 's, &'static Leader>,
     fight: Option<Single<'w, 's, &'static Combatants, With<Battle>>>,
     places: Places<'w, 's>,
     obstacles: WorldObstacles<'w, 's>,
@@ -166,7 +158,14 @@ impl Reaching<'_, '_> {
     /// The friend an aim from `whose` takes: the body aimed at, if it is
     /// `whose` or friendly to them, and they reach it.
     pub fn friend(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
-        self.takes(Area::Friend { at, reach }, Some(whose), Against::FoesOf).first().copied()
+        let body = at.body()?;
+        let (&mine, _) = self.stands.get(whose).ok()?;
+        let (&theirs, never) = self.stands.get(body).ok()?;
+        (!never
+            && (body == whose || hostility::between(mine, theirs) == Stance::Friendly)
+            && (body == whose
+                || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)))
+        .then_some(body)
     }
 
     /// Another body in the fight a spell gone astray goes at, at random:
@@ -256,9 +255,9 @@ impl Reaching<'_, '_> {
     pub fn leader(&self, body: Entity) -> Entity {
         self.members
             .get(body)
-            .and_then(|member| self.groups.get(member.0))
+            .and_then(|member| self.leaders.get(member.0))
             .ok()
-            .and_then(|group| group.iter().find(|&mate| self.leads.contains(mate)))
+            .map(Leader::member)
             .unwrap_or(body)
     }
 
@@ -351,23 +350,6 @@ impl Reaching<'_, '_> {
             }
         };
         match area {
-            Area::Caster => whose.into_iter().collect(),
-            Area::One(at) => at.body().into_iter().collect(),
-            Area::Party => self.roster.iter().collect(),
-            Area::Friend { at, reach } => {
-                let friend = at.body().filter(|&aimed| {
-                    let Some(whose) = whose else { return false };
-                    let (Ok((&mine, _)), Ok((&theirs, never))) =
-                        (self.stands.get(whose), self.stands.get(aimed))
-                    else {
-                        return false;
-                    };
-                    !never
-                        && (aimed == whose || hostility::between(mine, theirs) == Stance::Friendly)
-                        && near(reach)(aimed)
-                });
-                friend.into_iter().collect()
-            }
             Area::Group(first) => {
                 let side = self.stands.get(first).map(|(standing, _)| standing.stance).ok();
                 let group: Vec<Entity> = match self.roster.contains(&first) {

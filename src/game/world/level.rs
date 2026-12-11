@@ -343,51 +343,6 @@ pub fn resume_physics_after_entry(
 #[derive(Message, Debug, Clone, Copy)]
 pub struct LevelReady;
 
-/// A level's collision, built and checked before its entry commits: the
-/// level's own, and each prop part's by prop and part. Walk-through sprites
-/// have none.
-struct Collision {
-    level: Collider,
-    parts: Vec<Vec<Option<Collider>>>,
-}
-
-/// Build all of a level's collision once its entry is otherwise ready. The
-/// level's and every solid prop part's come with the level's data; a part
-/// the party walks through (a sensor) only shows the way and may be left
-/// without.
-fn prepare_collision(geometry: &LevelDefinition) -> Collision {
-    let level = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
-        .expect("a level's collision builds");
-    let parts = geometry
-        .props
-        .iter()
-        .map(|prop| {
-            prop.parts
-                .iter()
-                .map(|part| {
-                    // Retail's solidity is the collidable flag alone, as the
-                    // navmesh bakes it; only a walk-through sprite, which
-                    // turns with the view, keeps no fixed shape to point at.
-                    if prop.face_camera && !prop.collidable {
-                        return None;
-                    }
-                    match super::props::trimesh(&part.collision, TrimeshFlags::empty()) {
-                        Ok(collider) => Some(collider),
-                        Err(error) if prop.collidable => {
-                            panic!("solid prop {} has no collider: {error:?}", prop.name)
-                        }
-                        Err(error) => {
-                            warn!("walk-through prop {} has no collider: {error:?}", prop.name);
-                            None
-                        }
-                    }
-                })
-                .collect()
-        })
-        .collect();
-    Collision { level, parts }
-}
-
 /// Build the level's playable world under its root: its collider, its props
 /// (moving parts and their colliders), its trigger state and map notes. What
 /// it looks like is presentation's to attach.
@@ -395,21 +350,22 @@ fn build_world(
     commands: &mut Commands,
     root: Entity,
     geometry: &LevelDefinition,
-    collision: Collision,
     tables: &LootTables,
 ) {
     let props: Vec<_> =
         geometry.props.iter().map(|_| commands.spawn(LevelOwned(root)).id()).collect();
     spawn_devices(commands, root, geometry, &props, tables);
+    let collider = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
+        .expect("a level's collision builds");
     commands.entity(root).insert((
         RigidBody::Static,
-        collision.level,
+        collider,
         super::obstacles::scenery(),
         MapNotes::default(),
     ));
-    for ((index, prop), colliders) in geometry.props.iter().enumerate().zip(collision.parts) {
+    for (index, prop) in geometry.props.iter().enumerate() {
         let door = prop.trigger.is_some_and(|index| geometry.triggers[index].door.is_some());
-        super::props::build_prop(&mut commands.entity(props[index]), index, prop, door, colliders);
+        super::props::build_prop(&mut commands.entity(props[index]), index, prop, door);
     }
     info!(
         "level built: {} props, {} collision triangles",
@@ -491,9 +447,7 @@ pub fn activate_level(
         }
         let level = &destination.level;
         let geometry = geometry.get(&level.definition).expect("prepared");
-        // Built once, now that nothing else is awaited.
-        let collision = prepare_collision(geometry);
-        build_world(&mut commands, root, geometry, collision, &catalogs.loot);
+        build_world(&mut commands, root, geometry, &catalogs.loot);
         let navigation = navigation::install(&mut commands, root, level, geometry);
         population::populate(
             &mut commands,

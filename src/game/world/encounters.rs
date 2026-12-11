@@ -167,12 +167,12 @@ fn rarity_class(rarity: f32) -> u8 {
 /// class, within half the party's level of a challenge and scaled less
 /// common the further off, at a fitting time of day; failing any, any
 /// entry of the class at a fitting time.
-fn choose_entry(
-    table: &EncounterTable,
+fn choose_entry<'a>(
+    table: &'a EncounterTable,
     party_level: f32,
     night: bool,
     rng: &mut GameRng,
-) -> Option<usize> {
+) -> Option<&'a crate::content::level::EncounterEntry> {
     let drawn = match rng.below(100) {
         0..=3 => 3,
         4..=10 => 7,
@@ -185,26 +185,15 @@ fn choose_entry(
         EncounterTime::Night => night,
         EncounterTime::Day => !night,
     };
-    let mut candidates: Vec<usize> = table
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| {
+    let eligible = || table.entries.iter().filter(|entry| timely(entry.time));
+    let mut candidates: Vec<_> = eligible()
+        .filter(|entry| {
             let off = (1.0 - f32::from(entry.challenge) / party_level).abs();
-            off < 0.5
-                && rarity_class(f32::from(entry.rarity) * (1.0 - off * 1.8)) == drawn
-                && timely(entry.time)
+            off < 0.5 && rarity_class(f32::from(entry.rarity) * (1.0 - off * 1.8)) == drawn
         })
-        .map(|(i, _)| i)
         .collect();
     if candidates.is_empty() {
-        candidates = table
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.rarity == drawn && timely(entry.time))
-            .map(|(i, _)| i)
-            .collect();
+        candidates.extend(eligible().filter(|entry| entry.rarity == drawn));
     }
     match candidates[..] {
         [] => None,
@@ -317,7 +306,6 @@ pub struct Encounter {
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(admit_and_retire.run_if(not(resource_exists::<crate::game::combat::Battle>)))
-        .add_observer(spawn_encounter)
         .add_systems(
             FixedPostUpdate,
             (write_off_wiped_out, poll_generators)
@@ -331,12 +319,6 @@ pub(crate) fn plugin(app: &mut App) {
 
 #[derive(Event)]
 struct EncounterDue {
-    generator: Entity,
-    forced: bool,
-}
-
-#[derive(Event)]
-struct SpawnEncounter {
     generator: Entity,
     forced: bool,
 }
@@ -519,7 +501,7 @@ fn admit_and_retire(
             }
         }
     }
-    commands.trigger(SpawnEncounter { generator: attempt.generator, forced: attempt.forced });
+    commands.run_system_cached_with(spawn_encounter, (attempt.generator, attempt.forced));
     Ok(())
 }
 
@@ -530,7 +512,7 @@ fn admit_and_retire(
 /// A harassing generator never generates here: the possession facts it waits
 /// on are not kept yet.
 fn spawn_encounter(
-    attempt: On<SpawnEncounter>,
+    In((entity, forced)): In<(Entity, bool)>,
     mut commands: Commands,
     generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
     mut levels: Query<(&EncounterBudget, &LevelNavigation, &mut Unborn, &MonsterBodies)>,
@@ -545,11 +527,11 @@ fn spawn_encounter(
     mut rng: ResMut<GameRng>,
     content: Res<crate::game::data::Catalogs>,
 ) -> Result {
-    let (generator, at, owner) = generators.get(attempt.generator)?;
+    let (generator, at, owner) = generators.get(entity)?;
     let (budget, navigation, mut unborn, bodies) = levels.get_mut(owner.0)?;
     let (party_at, roster) = *party;
     if population.count(owner.0) >= budget.capacity()
-        || (!attempt.forced
+        || (!forced
             && (population.occupied(owner.0, at.translation)
                 || (rng.below(100) as i32) >= generator.chance))
     {
@@ -569,14 +551,13 @@ fn spawn_encounter(
         return Ok(());
     };
     let species = &content.species;
-    let id = generator.table.entries[chosen].species;
+    let id = chosen.species;
     let kind = &species[id];
     // One whose body is not ready yet does not come.
     let ready = |species: u32| bodies.get(species, &definitions).is_some();
     if !ready(id) || !kind.companions.iter().flatten().all(|&(species, _)| ready(species)) {
         return Ok(());
     }
-    let script = generator.table.entries[chosen].script.clone();
     let count = group_size(kind, party_level, *difficulty, &mut rng);
     let mut next = population::next_ids(
         population
@@ -608,7 +589,7 @@ fn spawn_encounter(
             rng,
         )
     };
-    let Some(leader) = spawn(id, count, Some(&script), &mut rng) else { return Ok(()) };
+    let Some(leader) = spawn(id, count, Some(&chosen.script), &mut rng) else { return Ok(()) };
     let mut escorts = Vec::new();
     for &(companion, chance) in kind.companions.iter().flatten() {
         if rng.below(100) < u32::from(chance) {
@@ -622,7 +603,7 @@ fn spawn_encounter(
     for escort in escorts {
         commands.entity(escort).insert(EscortOf(leader));
     }
-    debug!(generator = ?attempt.generator, group = ?leader, "generated encounter");
+    debug!(generator = ?entity, group = ?leader, "generated encounter");
     Ok(())
 }
 

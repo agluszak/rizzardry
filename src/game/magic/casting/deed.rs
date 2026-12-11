@@ -23,7 +23,7 @@ use crate::game::hits::effects::Strike;
 use crate::game::items::{Items, Spend};
 use crate::game::magic::aim::{About, Against, Area, Extent, Reaching};
 use crate::game::magic::castable::CastableSpell;
-use crate::game::magic::landed::{Bursts, Leech, LetGoAt, TurnsBack};
+use crate::game::magic::landed::{Bursts, Leech, LetGo, TurnsBack};
 use crate::game::magic::may::{Refusal, UseContext};
 use crate::game::magic::reach::{Aim, blast_radius, flight};
 use crate::game::magic::{Outcome, power, roll};
@@ -251,8 +251,7 @@ pub fn cast(
         from,
         aim,
     });
-    let mut deed =
-        commands.spawn((LetGoAt(victims), Practice { caster, skills: practice, sure: flies }));
+    let mut deed = commands.spawn((LetGo, Practice { caster, skills: practice, sure: flies }));
     if let Some(bursts) = bursts {
         deed.insert(bursts);
     }

@@ -65,6 +65,12 @@ pub struct Leads(pub Entity);
 #[relationship_target(relationship = Leads)]
 pub struct Leader(Entity);
 
+impl Leader {
+    pub fn member(&self) -> Entity {
+        self.0
+    }
+}
+
 /// The first to come into a group leads it.
 pub(super) fn first_leads(
     joined: On<Add<GroupMember>>,
