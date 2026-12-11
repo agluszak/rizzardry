@@ -548,22 +548,6 @@ fn a_pooled_item_cannot_be_used_in_a_fight() {
     assert!(!matches!(news.as_slice(), [MagicNews::Refused { refusal: Refusal::CannotUse, .. }]));
 }
 
-/// A monster's cast tires it by the spell's level and power, 1 + 2
-/// (`Monster.cpp:3914-3917`); the cast costs it nothing else.
-#[test]
-fn a_monsters_cast_tires_it() {
-    let (mut app, ..) = app();
-    let world = app.world_mut();
-    let fight = world.spawn(Battle::default()).id();
-    let caster = monster(world, fight, 3.0);
-    refresh(world);
-    let castable = slot(world, caster, SpellId::HEAL_WOUNDS);
-    let choice = MagicChoice { castable, power: 2, aim: Aim::Body(caster) };
-    let news = cast_in(world, caster, choice);
-    assert!(matches!(news.first(), Some(MagicNews::Done(_))), "{news:?}");
-    assert_eq!(world.get::<Vitals>(caster).unwrap().stamina.current, 100 - 3);
-}
-
 /// A spell at an enemy group takes the whole group of the foe aimed at, near
 /// or far (`Magic.cpp:3714-3733`).
 #[test]

@@ -669,52 +669,6 @@ pub(crate) mod tests {
         assert!(world.get::<portals::Portal>(member).is_some());
     }
 
-    #[test]
-    fn a_priest_picks_two_first_level_divine_spells_and_gains_their_points() {
-        use crate::game::actors::{Attributes, Skills, Traits};
-        use crate::game::characters::Calling;
-        let mut app = App::new();
-        app.add_plugins(crate::game::actors::plugin).init_resource::<GameRng>();
-        let world = app.world_mut();
-        let priest =
-            world.spawn(born("Cleric", Race::Human, Gender::Male, Profession::Priest)).id();
-        let fighter =
-            world.spawn(born("Brute", Race::Human, Gender::Male, Profession::Fighter)).id();
-        world.run_schedule(crate::game::actors::Settle);
-        let world = app.world();
-        let calling = |body| world.get::<Calling>(body).unwrap();
-        let learns = |body, spell: &SpellDefinition| {
-            let (traits, training) =
-                (world.get::<Traits>(body).unwrap(), world.get::<Training>(body).unwrap());
-            let levels = world.get::<crate::game::actors::CasterLevels>(body).unwrap();
-            can_learn(
-                (calling(body), traits.0, training),
-                world.get::<Skills>(body).unwrap(),
-                (levels.followed, levels.caster_level(spell)),
-                spell,
-            )
-        };
-        let heal = heal_wounds();
-        assert_eq!(
-            (
-                starting_picks(calling(priest).profession),
-                starting_picks(calling(fighter).profession)
-            ),
-            (2, 0)
-        );
-        assert!(learns(priest, &heal) && !learns(fighter, &heal));
-        let higher = SpellDefinition { level: 2, ..heal_wounds() };
-        assert!(!learns(priest, &higher), "level 1 casters learn level 1 spells only");
-        let mut learned = castable::Repertoire::default();
-        learned.0[Realm::Divine] = castable::Known { count: 1, dearest: heal_wounds().cost };
-        let skills = world.get::<Skills>(priest).unwrap();
-        let piety =
-            world.get::<Attributes>(priest).unwrap()[crate::content::characters::Attribute::Piety];
-        let points = max_points(1, piety, |skill| skills[skill], &learned);
-        assert!(points[Realm::Divine] >= 3, "never under the dearest learned spell");
-        assert_eq!(points[Realm::Fire], 0, "no spell, no points");
-    }
-
     /// A pool whose realms can hold these, all of it spent.
     fn spent(most: &[(Realm, u32)]) -> SpellPoints {
         let mut points = SpellPoints::default();

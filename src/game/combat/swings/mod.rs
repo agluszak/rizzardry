@@ -225,11 +225,6 @@ pub fn monster_strikes(
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Choosing(pub Fights);
 
-/// Those an attack being chosen looks for: the living combatants on the side
-/// it seeks, each with whether its eye misses them this time.
-#[derive(Component, Clone, Debug)]
-pub struct Sought(pub Vec<(Entity, bool)>);
-
 /// A way to strike: an arm, one of its modes, someone it reaches.
 #[derive(Clone, Copy, Debug)]
 pub struct Way {
@@ -243,13 +238,6 @@ pub struct Way {
 pub struct Seeks {
     #[event_target]
     pub attack: Entity,
-}
-
-/// An attack being chosen looks for the ways it could strike them.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct FindsWays {
-    #[event_target]
-    attack: Entity,
 }
 
 /// An attack being chosen found ways to strike, with the hand they are in.
@@ -269,6 +257,7 @@ pub struct Nobody {
     #[event_target]
     pub attack: Entity,
     pub evaded: bool,
+    nearest: Option<Entity>,
 }
 
 /// An attack is made, at whom and how, and opens.
@@ -384,6 +373,7 @@ pub struct AmongFellows;
 /// Whom it looks for among the living combatants, or its maker's fellow
 /// members. Anyone not under orders misses a party member with chance
 /// `Stealth * 75 / 100` percent.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn seek(
     seeks: On<Seeks>,
     mut commands: Commands,
@@ -392,6 +382,12 @@ fn seek(
     candidates: Query<(&Vitals, &Standing, &Skills)>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     roster: Single<&PartyRoster>,
+    (weapons, arms): (Query<(Option<&AttacksLeft>, &Arms)>, Query<(&Hand, &Reaches, &Modes)>),
+    npcs: Query<(), With<Embodies>>,
+    trained: Query<(&Calling, &Abilities)>,
+    places: Places,
+    formation: Single<&Formation>,
+    obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let attack = seeks.attack;
@@ -411,40 +407,18 @@ fn seek(
         let lost = !ordered && roster.contains(&other) && rng.below(100) < stealth * 75 / 100;
         sought.push((other, lost));
     }
-    commands.entity(attack).insert(Sought(sought));
-    commands.trigger(FindsWays { attack });
-    Ok(())
-}
-
-/// The ways it could strike: with an arm of the hand due if it has attacks
-/// left and an arm that reaches someone it looks for, otherwise the other.
-/// A member under orders never strikes an NPC and needs no sight of whom
-/// they strike; anyone else needs a clear line. A member its eye missed, who
-/// it could otherwise have struck, learns Stealth from it half the time.
-#[allow(clippy::type_complexity)]
-fn find_ways(
-    finds: On<FindsWays>,
-    mut commands: Commands,
-    attacks: Query<(&AttackBy, &Sought)>,
-    actors: Query<(Option<&AttacksLeft>, &Arms, Has<Ordered>)>,
-    arms: Query<(&Hand, &Reaches, &Modes)>,
-    npcs: Query<(), With<Embodies>>,
-    trained: Query<(&Calling, &Abilities)>,
-    places: Places,
-    formation: Single<&Formation>,
-    obstacles: WorldObstacles,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let attack = finds.attack;
-    let (&AttackBy(actor), Sought(sought)) = attacks.get(attack)?;
-    let (left, held, ordered) = actors.get(actor)?;
-    // One that took up no attacks (it has no arm that strikes) has nobody
-    // to strike.
+    let (left, held) = weapons.get(actor)?;
+    let at = places.of(actor);
+    let nearest = || {
+        sought.iter().map(|&(other, _)| other).min_by(|&a, &b| {
+            let to = |other| at.feet.distance_squared(places.of(other).feet);
+            to(a).total_cmp(&to(b))
+        })
+    };
     let Some(left) = left else {
-        commands.trigger(Nobody { attack, evaded: false });
+        commands.trigger(Nobody { attack, evaded: false, nearest: nearest() });
         return Ok(());
     };
-    let at = places.of(actor);
     let mut evaded = Vec::new();
     let mut found = None;
     for slot in [left.due, left.due.other()] {
@@ -457,7 +431,7 @@ fn find_ways(
             if hand.0 != slot {
                 continue;
             }
-            for &(other, lost) in sought {
+            for &(other, lost) in &sought {
                 let there = places.of(other);
                 if (ordered && npcs.contains(other))
                     || !reaches(&formation, (actor, &at), (other, &there), reach.0)
@@ -485,7 +459,7 @@ fn find_ways(
     }
     match found {
         Some((slot, ways)) => commands.trigger(Found { attack, slot, ways }),
-        None => commands.trigger(Nobody { attack, evaded: missed }),
+        None => commands.trigger(Nobody { attack, evaded: missed, nearest: nearest() }),
     }
     Ok(())
 }
@@ -571,7 +545,7 @@ fn pick(
 pub fn close_in(
     nobody: On<Nobody>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &Sought)>,
+    attacks: Query<&AttackBy>,
     actors: Query<(
         (Has<Moved>, Option<&Walker>, Option<&Move>, Has<Charges>),
         (&Furthest, &Standing, &Vitals),
@@ -584,7 +558,7 @@ pub fn close_in(
 ) -> Result {
     let attack = nobody.attack;
     commands.entity(attack).despawn();
-    let (&AttackBy(actor), Sought(sought)) = attacks.get(attack)?;
+    let &AttackBy(actor) = attacks.get(attack)?;
     let ((moved, walker, moves, charges), (furthest, standing, vitals)) = actors.get(actor)?;
     let (Some(walker), Some(moves)) = (walker, moves.filter(|_| !moved)) else {
         commands.trigger(Done { actor });
@@ -594,15 +568,7 @@ pub fn close_in(
     let walks = !vitals.is_dead() && walker.speed > 0.0;
     let reach = furthest.0.unwrap_or(crate::content::species::Reach::Touch);
     let goal = match standing.stance {
-        Stance::Friendly => sought
-            .iter()
-            .map(|&(other, _)| other)
-            .min_by(|&a, &b| {
-                let to = |other| at.feet.distance_squared(places.of(other).feet);
-                to(a).total_cmp(&to(b))
-            })
-            .filter(|_| walker.speed > 0.0)
-            .map(MoveGoal::Attack),
+        Stance::Friendly => nobody.nearest.filter(|_| walker.speed > 0.0).map(MoveGoal::Attack),
         Stance::Hostile => roster
             .iter()
             .find(|&member| living.contains(member))
@@ -1390,7 +1356,6 @@ fn next(
 
 pub(super) fn plugin(app: &mut App) {
     app.add_observer(seek)
-        .add_observer(find_ways)
         .add_observer(pick)
         .add_observer(count_attack)
         .add_observer(provoke)

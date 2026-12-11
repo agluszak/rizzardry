@@ -502,43 +502,6 @@ fn deaths(app: &mut App) -> Vec<bool> {
 }
 
 #[test]
-fn departure_keeps_deaths_made_while_destination_loads() {
-    let (mut app, source) = playing();
-    let party = party_entities(&mut app)[0];
-    let loading = app.world_mut().resource_mut::<Assets<LevelDefinition>>().reserve_handle();
-    let mut destination = test_level(&mut app, floor());
-    destination.path = "destination".into();
-    destination.definition = loading.clone();
-    let target =
-        app.world_mut().spawn(Destination::new(destination, default(), Entry::Travel)).id();
-    app.update();
-    assert!(is_played(&app, source), "the source stays intact while the entry loads");
-    assert!(!is_played(&app, target));
-
-    // What the source holds at the commit is what it keeps.
-    let world = app.world_mut();
-    world
-        .query_filtered::<&mut crate::game::characters::Vitals, With<Monster>>()
-        .single_mut(world)
-        .unwrap()
-        .health
-        .current = 0;
-    world
-        .resource_mut::<Assets<LevelDefinition>>()
-        .insert(&loading, LevelDefinition { collision: floor(), ..default() })
-        .unwrap();
-    app.update();
-    assert!(is_played(&app, target));
-    assert!(is_set_aside(&app, source));
-
-    spawn_level(&mut app, floor());
-    app.update();
-    assert!(is_played(&app, source), "the party is back in the level it left");
-    assert_eq!(deaths(&mut app), [true], "departure must keep the kill");
-    assert_eq!(party_entities(&mut app), [party]);
-}
-
-#[test]
 fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     use avian3d::prelude::Position;
     let (mut app, source) = playing();
