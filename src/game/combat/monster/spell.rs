@@ -92,11 +92,8 @@ fn pick(
         return Ok(());
     }
     let which = weighted(rng.below(total), weights()).expect("a slot has weight");
-    let (slot, aims) = usable
-        .iter()
-        .filter(|(slot, _)| slots.contains(*slot))
-        .nth(which)
-        .expect("weighed slot");
+    let (slot, aims) =
+        usable.iter().filter(|(slot, _)| slots.contains(*slot)).nth(which).expect("weighed slot");
     let slot = *slot;
     let (CastableSpell(spell), _) = slots.get(slot)?;
     let aim = aims[rng.below(aims.len() as u32) as usize];
