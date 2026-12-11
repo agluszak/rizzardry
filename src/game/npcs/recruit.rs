@@ -490,12 +490,12 @@ mod tests {
     }
 
     /// A companion made long before they join, set aside all the while, has
-    /// their figures once they join: their caster levels, trained maxima and
+    /// their figures once they join: their caster levels, maximum health and
     /// usable skills are written, their most health follows, and they come
     /// whole.
     #[test]
     fn a_companion_joining_has_their_figures() {
-        use crate::game::actors::{CasterLevels, Settle, TrainedMaxima, UsableSkills};
+        use crate::game::actors::{CasterLevels, Settle, UsableSkills};
         let mut scene = scene();
         for _ in 0..3 {
             scene.app.world_mut().run_schedule(Settle);
@@ -507,13 +507,15 @@ mod tests {
         let companion = scene.companion;
         let calling = world.get::<Calling>(companion).unwrap().clone();
         assert_eq!(world.get::<CasterLevels>(companion), Some(&CasterLevels::of(&calling)));
-        let trained = *world.get::<TrainedMaxima>(companion).unwrap();
-        assert!(trained.health > 0 && trained.stamina > 0, "{trained:?}");
+        let attributes = world.get::<crate::game::actors::Attributes>(companion).unwrap();
+        let trained_health =
+            calling.health(attributes[crate::content::characters::Attribute::Vitality]);
+        assert!(trained_health > 0);
         let usable = world.get::<UsableSkills>(companion).unwrap();
         assert!(!usable.0.is_empty(), "a Fighter may use their skills");
         let vitals = world.get::<Vitals>(companion).unwrap();
         let frame = world.get::<crate::game::actors::Frame>(companion).unwrap();
-        assert_eq!(vitals.health.max, frame.health + trained.health);
+        assert_eq!(vitals.health.max, frame.health + trained_health);
         assert_eq!(vitals.health.current, vitals.health.max, "whole");
     }
 

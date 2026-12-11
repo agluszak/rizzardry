@@ -1,11 +1,8 @@
 //! What an actor strikes with (`docs/rules/arms.md`): its arms, each an
 //! entity related to it. A monster's are its species' natural attacks,
 //! made with it and fixed. A member's are their two hands, and each fact
-//! of a hand is a component written by one small system from what the hand
-//! holds and the member's training (retail `CalcAttacks`).
-//!
-//! The systems run over every hand each time bodies settle and write only
-//! what changed; a party has a dozen hands.
+//! of a hand is derived from what it holds and the member's training
+//! (retail `CalcAttacks`).
 
 use bevy::prelude::*;
 use enum_map::EnumMap;
@@ -57,7 +54,6 @@ pub struct Hand(pub WeaponSlot);
     Rating,
     ToHit,
     DamagePercent,
-    Handling,
     AttacksARound,
     ArmInitiative,
     Swings
@@ -232,544 +228,308 @@ fn grow_hands(added: On<Add<Calling>>, mut commands: Commands) {
     }
 }
 
-/// What each of a member's hands fights with, from what they hold in each
-/// (retail `CalcAttacks`). An empty hand fights with its fist; a ranged
-/// weapon needs its missile in the other hand if it is a launcher, and
-/// shots if it is a gun. The off hand strikes only beside a main hand of
-/// the same kind (both close, or both at range), never when the main hand
-/// holds an omnigun, and an empty off hand does not strike beside an armed
-/// main hand. The ammunition a hand's weapon has is a missile in the other
-/// hand that is not itself a weapon, or what an omnigun in the main hand
-/// fires.
-#[allow(clippy::type_complexity)]
-fn grip(
-    mut hands: Query<(&ArmOf, &Hand, &mut Grip)>,
-    held: Items,
-    items: Query<(
-        Entity,
-        Fit,
-        Option<&Weapon>,
-        Option<&Launcher>,
-        Option<&Missile>,
-        Option<&Charges>,
-    )>,
-) -> Result {
-    for (&ArmOf(bearer), &Hand(slot), mut grip) in &mut hands {
-        let get = |slot: WeaponSlot| {
-            held.worn(bearer, slot.equip()).map(|item| items.get(item)).transpose()
-        };
-        let (main, off) = (get(WeaponSlot::Primary)?, get(WeaponSlot::Secondary)?);
-        // Close or ranged combat, or neither for what cannot strike.
-        let combat = |weapon: Option<Option<&Weapon>>| match weapon {
-            None => Some(false),
-            Some(weapon) => weapon.map(|weapon| weapon.ranged),
-        };
-        let omnigun = main.as_ref().is_some_and(|main| main.3.is_some_and(|l| l.fires_weapons));
-        let off_idle = combat(main.as_ref().map(|main| main.2))
-            != combat(off.as_ref().map(|off| off.2))
-            || omnigun
-            || (off.is_none() && main.is_some());
-        let (mine, other) = match slot {
-            WeaponSlot::Primary => (&main, &off),
-            WeaponSlot::Secondary => (&off, &main),
-        };
-        let now = match mine {
-            _ if slot == WeaponSlot::Secondary && off_idle => Grip::Idle,
-            None => Grip::Fist,
-            Some((item, fit, weapon, launcher, _, charges)) => match weapon {
-                None => Grip::Idle,
-                Some(weapon) => {
-                    let fires = launcher.is_some_and(|l| l.fires_weapons);
-                    let ammunition = other.as_ref().filter(|other| {
-                        other.4.is_some()
-                            && (other.2.is_none() || (fires && slot == WeaponSlot::Primary))
-                    });
-                    let loaded = launcher
-                        .is_none_or(|_| ammunition.is_some_and(|other| partners(fit, &other.1)));
-                    let shots = !(weapon.shots && charges.is_some_and(|c| c.left == 0));
-                    if weapon.ranged && !(loaded && shots) {
-                        Grip::Idle
-                    } else {
-                        Grip::Weapon { item: *item, ammunition: ammunition.map(|other| other.0) }
-                    }
-                }
-            },
-        };
-        grip.set_if_neq(now);
-    }
-    Ok(())
+#[derive(bevy::ecs::query::QueryData)]
+struct HeldWeapon {
+    entity: Entity,
+    fit: Fit,
+    weapon: Option<&'static Weapon>,
+    launcher: Option<&'static Launcher>,
+    missile: Option<&'static Missile>,
+    charges: Option<&'static Charges>,
+    weight: &'static Weight,
 }
 
-/// The weapon a hand grips, if any. A grip is set from what the hand holds
-/// just before the hand's facts are written, so its weapon is there.
-fn weapon_of<'a>(grip: Grip, weapons: &'a Query<&Weapon>) -> Result<Option<&'a Weapon>> {
-    Ok(grip.weapon().map(|item| weapons.get(item)).transpose()?)
-}
-
-/// The skill a hand fights with: its weapon's, Martial Arts otherwise.
-fn skill_of(weapon: Option<&Weapon>) -> Skill {
-    weapon.map_or(Skill::MartialArts, |w| w.skill)
-}
-
-/// Its blows are ranged combat, not close combat.
-fn ranged(weapon: Option<&Weapon>) -> bool {
-    weapon.is_some_and(|w| w.ranged)
-}
-
-/// What a launcher shoots: the ammunition in the other hand, which the grip
-/// took as a missile.
-fn shot<'a>(
-    grip: Grip,
-    launchers: &Query<&Launcher>,
-    missiles: &'a Query<&Missile>,
-) -> Result<Option<&'a Missile>> {
-    Ok(match grip {
-        Grip::Weapon { item, ammunition: Some(ammunition) } if launchers.contains(item) => {
-            Some(missiles.get(ammunition)?)
-        }
-        _ => None,
-    })
-}
-
-/// A hand's reach: its weapon's, a fist's touch.
-fn reach(mut hands: Query<(&Grip, &mut Reaches)>, weapons: Query<&Weapon>) -> Result {
-    for (&grip, mut reaches) in &mut hands {
-        let reach = weapon_of(grip, &weapons)?.map_or(Reach::Touch, |w| w.reach);
-        reaches.set_if_neq(Reaches(reach));
-    }
-    Ok(())
-}
-
-/// The ways a hand strikes: its weapon's, or a fist's punch, and a kick past
-/// Martial Arts 4.
-fn modes(
-    mut hands: Query<(&ArmOf, &Grip, &mut Modes)>,
-    bearers: Query<&Skills>,
-    weapons: Query<&Weapon>,
-) -> Result {
-    for (&ArmOf(bearer), &grip, mut modes) in &mut hands {
-        let martial = bearers.get(bearer)?[Skill::MartialArts];
-        let now = match weapon_of(grip, &weapons)? {
-            Some(weapon) => weapon.modes,
-            None if martial > 4 => AttackMode::Punch | AttackMode::Kick,
-            None => EnumSet::only(AttackMode::Punch),
-        };
-        modes.set_if_neq(Modes(now));
-    }
-    Ok(())
-}
-
-/// The dice of a hand: what a launcher shoots, a weapon's own, or a fist by
-/// Martial Arts, two more in the main hand. A punch rolls what the off hand
-/// holds as its record gives them (none for a shield), else the off fist's;
-/// a kick the main fist's (retail `ResolveCharacterAttackDamage`).
-#[allow(clippy::type_complexity)]
-fn rolls(
-    mut hands: Query<(&ArmOf, &Hand, &Grip, &mut Rolls)>,
-    bearers: Query<&Skills>,
-    held: Items,
-    (weapons, launchers, missiles): (Query<&Weapon>, Query<&Launcher>, Query<&Missile>),
-    strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
-) -> Result {
-    for (&ArmOf(bearer), &Hand(slot), &grip, mut rolls) in &mut hands {
-        let martial = bearers.get(bearer)?[Skill::MartialArts];
-        let fist = |slot: WeaponSlot| {
-            let mut dice = unarmed_dice(martial);
-            if slot == WeaponSlot::Primary {
-                dice.base += 2;
-            }
-            dice
-        };
-        let dice = match grip {
-            Grip::Fist => fist(slot),
-            Grip::Weapon { item, .. } => match shot(grip, &launchers, &missiles)? {
-                Some(missile) => missile.dice,
-                None => weapons.get(item)?.dice,
-            },
-            Grip::Idle => Dice::default(),
-        };
-        // What the off hand holds punches as its record gives: a weapon's
-        // dice, a missile's, none for anything else.
-        let punch = match held.worn(bearer, WeaponSlot::Secondary.equip()) {
-            None => fist(WeaponSlot::Secondary),
-            Some(item) => match strikers.get(item)? {
-                (Some(weapon), _) => weapon.dice,
-                (None, Some(missile)) => missile.dice,
-                (None, None) => Dice::default(),
-            },
-        };
-        rolls.set_if_neq(Rolls { dice, punch, kick: fist(WeaponSlot::Primary) });
-    }
-    Ok(())
-}
-
-/// What a hand's blows may do besides damage: the weapon's effects with its
-/// ammunition's, or a strong fist's knockout chance; and the monster kinds
-/// its weapon and ammunition slay.
-#[allow(clippy::type_complexity)]
-fn effects(
-    mut hands: Query<(&ArmOf, &Grip, &mut BlowEffects, &mut Slays)>,
-    bearers: Query<&Attributes>,
-    (weapons, launchers, missiles): (Query<&Weapon>, Query<&Launcher>, Query<&Missile>),
-) -> Result {
-    for (&ArmOf(bearer), &grip, mut effects, mut slays) in &mut hands {
-        let weapon = weapon_of(grip, &weapons)?;
-        let missile = shot(grip, &launchers, &missiles)?;
-        let now = match weapon {
-            Some(weapon) => missile.map_or(weapon.effects, |m| weapon.effects.with(&m.effects)),
-            None => {
-                let mut fist = AttackEffects::default();
-                let strength = bearers.get(bearer)?[Attribute::Strength] as i32;
-                if strength > 49 {
-                    fist.chances[AttackEffect::KnockOut] = ((strength - 50) / 5) as u32;
-                }
-                fist
-            }
-        };
-        effects.set_if_neq(BlowEffects(now));
-        let slain = [weapon.and_then(|w| w.slays), missile.and_then(|m| m.slays)];
-        slays.set_if_neq(Slays(slain.into_iter().flatten().collect()));
-    }
-    Ok(())
-}
-
-/// How a member fights with a hand, from the hand and the other one
-/// (retail `CalcAttacks`): the combat and weapon skills combined, weighed
-/// with the other hand's weapon skill when it strikes with a weapon too and
-/// Dual Weapons when both do; what wielding two weapons costs (10 a hand and
-/// a quarter of the Dual Weapons lacking); and modern weapons feeling load
-/// half as much.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Handling {
-    pub skill: i32,
-    pub dual_penalty: i32,
-}
-
-fn handling(
-    mut hands: Query<(&ArmOf, &Hand, &Grip, &mut Handling)>,
-    grips: Query<(&Hand, &Grip)>,
-    bearers: Query<(&Skills, &Arms)>,
-    weapons: Query<&Weapon>,
-) -> Result {
-    for (&ArmOf(bearer), &Hand(slot), &grip, mut handling) in &mut hands {
-        let (skills, arms) = bearers.get(bearer)?;
-        let other = other_hand(arms, slot, &grips)?;
-        let dual = grip.weapon().is_some() && other.weapon().is_some();
-        let weapon = weapon_of(grip, &weapons)?;
-        let combat = if ranged(weapon) { Skill::RangedCombat } else { Skill::CloseCombat };
-        let mut score = ((skills[combat] + skills[skill_of(weapon)] * 2) * 2 / 3) as i32;
-        let mut divisor = 20;
-        if let Some(theirs) = weapon_of(other, &weapons)? {
-            score += skills[theirs.skill] as i32 >> 1;
-            divisor = 25;
-        }
-        if dual {
-            score += skills[Skill::DualWeapons] as i32;
-            divisor += 10;
-        }
-        let number = if slot == WeaponSlot::Primary { 1 } else { 2 };
-        let dual_penalty =
-            if dual { -10 * number - (100 - skills[Skill::DualWeapons] as i32) / 4 } else { 0 };
-        handling.set_if_neq(Handling { skill: score * 10 / divisor, dual_penalty });
-    }
-    Ok(())
-}
-
-/// What a member's other hand grips. A member has both hands.
-fn other_hand(arms: &Arms, slot: WeaponSlot, grips: &Query<(&Hand, &Grip)>) -> Result<Grip> {
-    for &arm in arms.entities() {
-        let (hand, &grip) = grips.get(arm)?;
-        if hand.0 == slot.other() {
-            return Ok(grip);
+impl HeldWeaponItem<'_, '_> {
+    /// A shield or ammunition alone cannot attack. A launcher needs a
+    /// compatible missile opposite it, and a gun needs shots.
+    fn grip(&self, other: Option<&Self>, primary: bool) -> Grip {
+        let Some(weapon) = self.weapon else { return Grip::Idle };
+        let ammunition = other.filter(|other| {
+            other.missile.is_some()
+                && (other.weapon.is_none()
+                    || (primary && self.launcher.is_some_and(|l| l.fires_weapons)))
+        });
+        if weapon.ranged
+            && ((weapon.shots && self.charges.is_some_and(|charges| charges.left == 0))
+                || (self.launcher.is_some()
+                    && !ammunition.is_some_and(|ammo| partners(&self.fit, &ammo.fit))))
+        {
+            Grip::Idle
+        } else {
+            Grip::Weapon { item: self.entity, ammunition: ammunition.map(|ammo| ammo.entity) }
         }
     }
-    Err("a member has two hands".into())
 }
 
-/// How strength counts for a hand: not at all for guns and the like (none),
-/// by half for weapons only thrown, lashed or shot, and a `bonus` by half
-/// again in the off hand. The divisor.
+/// How strength counts: not at all for modern weapons, by half when
+/// thrown, lashed or shot, and a bonus by half again in the off hand.
 fn strength_divisor(weapon: Option<&Weapon>, slot: WeaponSlot, bonus: bool) -> Option<i32> {
-    let mut divisor = match weapon.map(|weapon| weapon.strength) {
+    let divisor = match weapon.map(|weapon| weapon.strength) {
         Some(Strength::None) => return None,
         Some(Strength::Half) => 2,
         _ => 1,
     };
-    if bonus && slot == WeaponSlot::Secondary {
-        divisor *= 2;
-    }
-    Some(divisor)
+    Some(if bonus && slot == WeaponSlot::Secondary { divisor * 2 } else { divisor })
 }
 
-/// A load's penalty, halved for a modern weapon.
-fn felt(modern: bool, penalty: i32) -> i32 {
-    if modern { penalty / 2 } else { penalty }
-}
-
-/// The sheet's "To Hit" for a hand (retail `to_hit`): the weapon's and its
-/// ammunition's bonus, strength, dexterity, senses, load, and Eagle Eye or
-/// Power Strike; none when it cannot attack.
+/// The attack bonus shown on the character sheet.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToHit(pub i32);
 
-#[allow(clippy::type_complexity)]
-fn to_hit(
-    mut hands: Query<(&ArmOf, &Hand, &Grip, &mut ToHit)>,
-    bearers: Query<(&Attributes, &Skills, &Calling, &crate::game::actors::Abilities, &Burden)>,
-    (weapons, missiles): (Query<&Weapon>, Query<&Missile>),
-) -> Result {
-    for (&ArmOf(bearer), &Hand(slot), &grip, mut written) in &mut hands {
-        let (a, skills, calling, abilities, burden) = bearers.get(bearer)?;
-        if !grip.strikes() {
-            written.set_if_neq(ToHit(0));
-            continue;
-        }
-        let weapon = weapon_of(grip, &weapons)?;
-        let [strength, dexterity, senses] =
-            [Attribute::Strength, Attribute::Dexterity, Attribute::Senses].map(|x| a[x] as i32);
-        let mut to_hit = 0;
-        if let Grip::Weapon { ammunition, .. } = grip {
-            let missile = ammunition.map(|item| missiles.get(item)).transpose()?;
-            to_hit += weapon.map_or(0, |w| w.to_hit) + missile.map_or(0, |m| m.to_hit);
-        }
-        if let Some(divisor) = strength_divisor(weapon, slot, strength > 50) {
-            if strength < 50 {
-                to_hit -= (50 - strength) / (divisor * 10);
-            } else if strength > 50 {
-                to_hit += (strength - 50) / (divisor * 10);
-            }
-        }
-        to_hit += (dexterity - 50) / 10;
-        if senses < 30 {
-            to_hit -= (30 - senses) / 10;
-        } else if senses > 70 {
-            to_hit += (senses - 70) / 10;
-        }
-        let mut load = -burden.load.penalty();
-        if slot == WeaponSlot::Secondary {
-            load = load * 3 / 2;
-        }
-        to_hit += felt(skill_of(weapon) == Skill::ModernWeapon, load);
-        let ranged = ranged(weapon);
-        let can = |skill| skill_available(calling, abilities, skill);
-        if ranged && can(Skill::EagleEye) {
-            to_hit += skills[Skill::EagleEye] as i32 / 20 + 1;
-        }
-        if !ranged && can(Skill::PowerStrike) {
-            to_hit += skills[Skill::PowerStrike] as i32 / 20 + 1;
-        }
-        written.set_if_neq(ToHit(to_hit));
-    }
-    Ok(())
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+struct HandStats {
+    entity: Entity,
+    slot: &'static Hand,
+    grip: &'static mut Grip,
+    reaches: &'static mut Reaches,
+    modes: &'static mut Modes,
+    rolls: &'static mut Rolls,
+    effects: &'static mut BlowEffects,
+    slays: &'static mut Slays,
+    to_hit: &'static mut ToHit,
+    rating: &'static mut Rating,
+    damage: &'static mut DamagePercent,
+    attacks: &'static mut AttacksARound,
+    initiative: &'static mut ArmInitiative,
+    swings: &'static mut Swings,
+    critical: Option<&'static Critical>,
 }
 
-/// A hand's rating (retail `attack_rating`, with five times its to-hit):
-/// its dexterity, skill, dual penalty and physical levels. None when it
-/// cannot attack.
-fn rating(
-    mut hands: Query<(&ArmOf, &Grip, &Handling, &ToHit, &mut Rating)>,
-    bearers: Query<(&Attributes, &Calling)>,
-) -> Result {
-    for (&ArmOf(bearer), &grip, handling, to_hit, mut rating) in &mut hands {
-        let (a, calling) = bearers.get(bearer)?;
-        if !grip.strikes() {
-            rating.set_if_neq(Rating(0));
-            continue;
-        }
-        let dexterity = a[Attribute::Dexterity] as i32;
-        let base = (handling.dual_penalty
-            + dexterity / 2
-            + handling.skill * 2
-            + calling.physical_levels())
-            / 3
-            + 60;
-        rating.set_if_neq(Rating(base + to_hit.0 * 5));
-    }
-    Ok(())
-}
-
-/// The sheet's "To Damage (%)": a launcher's base, and strength; none when
-/// the hand cannot attack.
-fn damage_percent(
-    mut hands: Query<(&ArmOf, &Hand, &Grip, &mut DamagePercent)>,
-    bearers: Query<&Attributes>,
-    (weapons, launchers): (Query<&Weapon>, Query<Option<&Launcher>>),
-) -> Result {
-    for (&ArmOf(bearer), &Hand(slot), &grip, mut percent) in &mut hands {
-        let strength = bearers.get(bearer)?[Attribute::Strength] as i32;
-        let now = match grip {
-            Grip::Idle => 0,
-            _ => {
-                let weapon = weapon_of(grip, &weapons)?;
-                let launcher = grip.weapon().map(|item| launchers.get(item)).transpose()?;
-                let mut now = launcher.flatten().map_or(0, |launcher| launcher.damage);
-                if let Some(divisor) = strength_divisor(weapon, slot, strength > 50) {
-                    if strength < 50 {
-                        now -= (50 - strength) / divisor;
-                    } else if strength > 50 {
-                        now += (strength * 2 - 100) / divisor;
-                    }
-                }
-                now
-            }
-        };
-        percent.set_if_neq(DamagePercent(now));
-    }
-    Ok(())
-}
-
-/// Attacks a round with a hand: one, a second past 50 and a third past 100
-/// in the main hand, a second past 75 in the off hand; the hand's
-/// initiative, its weapon's or a fist's from skill; and most swings an
-/// attack with it makes, one, a second past 66 and a third past 100, before
-/// what its weapon adds, one with a rocket launcher in the main hand. None
-/// when it cannot attack.
-#[allow(clippy::type_complexity)]
-fn tempo(
-    mut hands: Query<(
-        &ArmOf,
-        &Hand,
-        &Grip,
-        &Handling,
-        (&mut AttacksARound, &mut ArmInitiative, &mut Swings),
+fn write_hands(
+    members: Query<(
+        Entity,
+        &Arms,
+        &Attributes,
+        &Skills,
+        &Calling,
+        &super::Abilities,
+        Ref<Traits>,
+        &Burden,
     )>,
-    grips: Query<(&Hand, &Grip)>,
-    bearers: Query<(&Attributes, &Calling, &Burden, &Arms)>,
-    weapons: Query<&Weapon>,
-) -> Result {
-    for (&ArmOf(bearer), &Hand(slot), &grip, handling, (mut attacks, mut initiative, mut swings)) in
-        &mut hands
-    {
-        let (a, calling, burden, arms) = bearers.get(bearer)?;
-        let weapon = weapon_of(grip, &weapons)?;
-        if !grip.strikes() {
-            attacks.set_if_neq(AttacksARound(0));
-            initiative.set_if_neq(ArmInitiative(0));
-            swings.set_if_neq(Swings::default());
-            continue;
-        }
-        let [dexterity, speed] = [Attribute::Dexterity, Attribute::Speed].map(|x| a[x] as i32);
-        let modern = weapon.is_some_and(|w| w.skill == Skill::ModernWeapon);
-        let load = felt(modern, -burden.load.attack_penalty());
-        let shared = handling.dual_penalty + calling.physical_levels() + load + handling.skill;
-        let score = (((speed + dexterity) >> 1) + shared) / 3;
-        attacks.set_if_neq(AttacksARound(match slot {
-            WeaponSlot::Primary => 1 + u32::from(score > 49) + u32::from(score > 99),
-            WeaponSlot::Secondary => 1 + u32::from(score > 74),
-        }));
-        let own = weapon.map_or(handling.skill / 10, |w| w.initiative);
-        initiative.set_if_neq(ArmInitiative(own));
-        let main = if slot == WeaponSlot::Primary { grip } else { other_hand(arms, slot, &grips)? };
-        let main_single = weapon_of(main, &weapons)?.is_some_and(|w| w.single_swing);
-        // Retail reads the initiative its previous pass left, which is this.
-        let score = (speed + own * 10 + shared) / 3;
-        let most = if main_single { 1 } else { 1 + u32::from(score > 66) + u32::from(score > 99) };
-        swings.set_if_neq(Swings { most, extra: weapon.map_or(0, |w| w.extra_swings) });
-    }
-    Ok(())
-}
-
-/// The skill whose training adds a kill chance to a hand's blows (retail
-/// `ResolveCharacterAttack`), with its points: Critical Strike for close
-/// combat, Ranged Combat for a Ranger's bows and slings, Critical Strike for
-/// a Ninja's throws.
-fn critical(
-    hands: Query<(Entity, &ArmOf, &Grip, Option<&Critical>)>,
-    bearers: Query<(&Traits, &Skills)>,
-    weapons: Query<&Weapon>,
+    held: Items,
+    items: Query<HeldWeapon>,
+    strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
+    mut hands: Query<HandStats>,
     mut commands: Commands,
 ) -> Result {
-    for (hand, &ArmOf(bearer), &grip, had) in &hands {
-        let (traits, skills) = bearers.get(bearer)?;
-        let weapon = weapon_of(grip, &weapons)?;
-        let skill = weapon.map_or(Skill::MartialArts, |w| w.skill);
-        let sling = weapon.is_some_and(|w| w.sling);
-        let critical = if !weapon.is_some_and(|w| w.ranged) {
-            Some(Skill::CriticalStrike)
-        } else if matches!(skill, Skill::ModernWeapon | Skill::Bow)
-            || (skill == Skill::ThrowingAndSling && sling)
-        {
-            traits.has(Trait::RangedCriticals).then_some(Skill::RangedCombat)
-        } else if skill == Skill::ThrowingAndSling && traits.has(Trait::ThrownCriticals) {
-            Some(Skill::CriticalStrike)
-        } else {
-            None
+    for (member, arms, a, skills, calling, abilities, traits, burden) in &members {
+        let [main, off] = *arms.entities() else { return Err("a member has two hands".into()) };
+        let [mut main, mut off] = hands.get_many_mut([main, off])?;
+        if main.slot.0 != WeaponSlot::Primary {
+            std::mem::swap(&mut main, &mut off);
+        }
+        let get = |slot: WeaponSlot| {
+            held.worn(member, slot.equip()).map(|item| items.get(item)).transpose()
         };
-        let now = critical.map(|critical| Critical(skills[critical]));
-        if now != had.copied() {
-            match now {
-                Some(critical) => commands.entity(hand).insert(critical),
-                None => commands.entity(hand).remove::<Critical>(),
-            };
-        }
-    }
-    Ok(())
-}
-
-/// What a member's hand is, besides its numbers, as it changes hands or
-/// the member's traits change: what it loads, a Ninja's sure throw, the
-/// skills it trains, its weight, its sound (a fist's when empty), and
-/// whether it is modern, a sword, or ambushes (a Rogue's sword or dagger at
-/// touch).
-#[allow(clippy::type_complexity)]
-fn kind_of_hand(
-    hands: Query<(Entity, &ArmOf, Ref<Grip>)>,
-    bearers: Query<Ref<Traits>>,
-    (weapons, launchers, missiles, weights): (
-        Query<&Weapon>,
-        Query<&Launcher>,
-        Query<&Missile>,
-        Query<&Weight>,
-    ),
-    mut commands: Commands,
-) -> Result {
-    for (hand, &ArmOf(bearer), grip) in &hands {
-        let traits = bearers.get(bearer)?;
-        if !grip.is_changed() && !traits.is_changed() {
-            continue;
-        }
-        let grip = *grip;
-        let mut hand = commands.entity(hand);
-        hand.remove::<(Loaded, SureThrow, Heft, SoundClass, Modern, FatiguePierces, Sword, Ambushes)>();
-        let weapon = weapon_of(grip, &weapons)?;
-        let skill = skill_of(weapon);
-        let is_ranged = ranged(weapon);
-        let sling = weapon.is_some_and(|w| w.sling);
-        if let Some(missile) = shot(grip, &launchers, &missiles)? {
-            hand.insert(Loaded(missile.modes));
-        }
-        if traits.has(Trait::ThrownCriticals)
-            && is_ranged
-            && skill == Skill::ThrowingAndSling
-            && !sling
-        {
-            hand.insert(SureThrow);
-        }
-        hand.insert(Trains(match (is_ranged, traits.has(Trait::ThrownCriticals)) {
-            (false, _) => &[Skill::CriticalStrike, Skill::PowerStrike],
-            (true, true) => &[Skill::EagleEye, Skill::CriticalStrike],
-            (true, false) => &[Skill::EagleEye],
-        }));
-        if let Some(item) = grip.weapon() {
-            hand.insert(Heft(weights.get(item)?.0));
-        }
-        if let Some(sound) = weapon.map_or(Some(FIST_SOUND), |w| w.sound_class) {
-            hand.insert(SoundClass(sound));
-        }
-        if skill == Skill::ModernWeapon {
-            hand.insert(Modern);
+        let (main_item, off_item) = (get(WeaponSlot::Primary)?, get(WeaponSlot::Secondary)?);
+        let combat = |item: Option<&HeldWeaponItem>| match item {
+            None => Some(false),
+            Some(item) => item.weapon.map(|weapon| weapon.ranged),
+        };
+        let main_grip =
+            main_item.as_ref().map_or(Grip::Fist, |main| main.grip(off_item.as_ref(), true));
+        let off_idle = combat(main_item.as_ref()) != combat(off_item.as_ref())
+            || main_item
+                .as_ref()
+                .is_some_and(|main| main.launcher.is_some_and(|l| l.fires_weapons))
+            || (off_item.is_none() && main_item.is_some());
+        let off_grip = if off_idle {
+            Grip::Idle
         } else {
-            hand.insert(FatiguePierces);
-        }
-        if skill == Skill::Sword {
-            hand.insert(Sword);
-        }
-        let reach = weapon.map_or(Reach::Touch, |w| w.reach);
-        if traits.has(Trait::Backstab)
-            && reach <= Reach::Touch
-            && matches!(skill, Skill::Sword | Skill::Dagger)
-        {
-            hand.insert(Ambushes);
+            off_item.as_ref().map_or(Grip::Fist, |off| off.grip(main_item.as_ref(), false))
+        };
+        let main_weapon = main_item.as_ref().and_then(|item| main_grip.weapon().and(item.weapon));
+        let off_weapon = off_item.as_ref().and_then(|item| off_grip.weapon().and(item.weapon));
+        let martial = skills[Skill::MartialArts];
+        let fist = unarmed_dice(martial);
+        let kick = Dice { base: fist.base + 2, ..fist };
+        // A punch uses what the off hand actually holds, even if it can't
+        // attack with it (retail `ResolveCharacterAttackDamage`).
+        let punch = match held.worn(member, WeaponSlot::Secondary.equip()) {
+            Some(item) => {
+                let (weapon, missile) = strikers.get(item)?;
+                weapon.map(|w| w.dice).or_else(|| missile.map(|m| m.dice)).unwrap_or_default()
+            }
+            None => fist,
+        };
+        let [strength, dexterity, senses, speed] =
+            [Attribute::Strength, Attribute::Dexterity, Attribute::Senses, Attribute::Speed]
+                .map(|attribute| a[attribute] as i32);
+        let main_item = main_item.as_ref();
+        let off_item = off_item.as_ref();
+        for (mut hand, grip, item, partner, other) in [
+            (main, main_grip, main_item, off_item, off_weapon),
+            (off, off_grip, off_item, main_item, main_weapon),
+        ] {
+            let slot = hand.slot.0;
+            let primary = slot == WeaponSlot::Primary;
+            let item = item.filter(|_| grip.weapon().is_some());
+            let (weapon, launcher) = item.map_or((None, None), |item| (item.weapon, item.launcher));
+            let dual = weapon.is_some() && other.is_some();
+            let ammunition = match grip {
+                Grip::Weapon { ammunition: Some(_), .. } => partner.and_then(|item| item.missile),
+                _ => None,
+            };
+            let shot = ammunition.filter(|_| launcher.is_some());
+            let skill = weapon.map_or(Skill::MartialArts, |w| w.skill);
+            let ranged = weapon.is_some_and(|w| w.ranged);
+            let modern = skill == Skill::ModernWeapon;
+            let sling = weapon.is_some_and(|w| w.sling);
+            let reach = weapon.map_or(Reach::Touch, |w| w.reach);
+            let dice = match grip {
+                Grip::Weapon { .. } => shot.map_or_else(|| weapon.unwrap().dice, |m| m.dice),
+                Grip::Fist if primary => kick,
+                Grip::Fist => fist,
+                Grip::Idle => Dice::default(),
+            };
+            let modes = weapon.map_or_else(
+                || {
+                    if martial > 4 {
+                        AttackMode::Punch | AttackMode::Kick
+                    } else {
+                        EnumSet::only(AttackMode::Punch)
+                    }
+                },
+                |w| w.modes,
+            );
+            let effects = weapon.map_or_else(
+                || {
+                    let mut fist = AttackEffects::default();
+                    fist.chances[AttackEffect::KnockOut] = ((strength - 50).max(0) / 5) as u32;
+                    fist
+                },
+                |w| shot.map_or(w.effects, |m| w.effects.with(&m.effects)),
+            );
+            hand.reaches.set_if_neq(Reaches(reach));
+            hand.modes.set_if_neq(Modes(modes));
+            hand.rolls.set_if_neq(Rolls { dice, punch, kick });
+            hand.effects.set_if_neq(BlowEffects(effects));
+            hand.slays.set_if_neq(Slays(
+                [weapon.and_then(|w| w.slays), shot.and_then(|m| m.slays)]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            ));
+
+            let (mut to_hit, mut rating, mut damage, mut attacks, mut initiative, mut swings) =
+                (0, 0, 0, 0, 0, Swings::default());
+            if grip.strikes() {
+                let combat = if ranged { Skill::RangedCombat } else { Skill::CloseCombat };
+                let mut score = ((skills[combat] + skills[skill] * 2) * 2 / 3) as i32;
+                let mut divisor = 20;
+                if let Some(other) = other {
+                    score += skills[other.skill] as i32 >> 1;
+                    divisor = 25;
+                }
+                let mut dual_penalty = 0;
+                if dual {
+                    let skill = skills[Skill::DualWeapons] as i32;
+                    score += skill;
+                    divisor += 10;
+                    dual_penalty = -(if primary { 10 } else { 20 }) - (100 - skill) / 4;
+                }
+                let handling = score * 10 / divisor;
+                let physical = calling.physical_levels();
+                let felt = |penalty| if modern { penalty / 2 } else { penalty };
+                to_hit = weapon.map_or(0, |w| w.to_hit) + ammunition.map_or(0, |m| m.to_hit);
+                damage = launcher.map_or(0, |l| l.damage);
+                if let Some(divisor) = strength_divisor(weapon, slot, strength > 50) {
+                    let above = strength - 50;
+                    to_hit += above / (divisor * 10);
+                    damage += if above > 0 { above * 2 } else { above } / divisor;
+                }
+                to_hit +=
+                    (dexterity - 50) / 10 + ((senses - 30).min(0) + (senses - 70).max(0)) / 10;
+                let load = -burden.load.penalty();
+                to_hit += felt(if primary { load } else { load * 3 / 2 });
+                let expert = if ranged { Skill::EagleEye } else { Skill::PowerStrike };
+                if skill_available(calling, abilities, expert) {
+                    to_hit += skills[expert] as i32 / 20 + 1;
+                }
+                rating =
+                    (dual_penalty + dexterity / 2 + handling * 2 + physical) / 3 + 60 + to_hit * 5;
+                let shared =
+                    dual_penalty + physical + felt(-burden.load.attack_penalty()) + handling;
+                let score = (((speed + dexterity) >> 1) + shared) / 3;
+                attacks = if primary {
+                    1 + (score > 49) as u32 + (score > 99) as u32
+                } else {
+                    1 + (score > 74) as u32
+                };
+                initiative = weapon.map_or(handling / 10, |w| w.initiative);
+                let score = (speed + initiative * 10 + shared) / 3;
+                let most = if main_weapon.is_some_and(|w| w.single_swing) {
+                    1
+                } else {
+                    1 + (score > 66) as u32 + (score > 99) as u32
+                };
+                swings = Swings { most, extra: weapon.map_or(0, |w| w.extra_swings) };
+            }
+            hand.to_hit.set_if_neq(ToHit(to_hit));
+            hand.rating.set_if_neq(Rating(rating));
+            hand.damage.set_if_neq(DamagePercent(damage));
+            hand.attacks.set_if_neq(AttacksARound(attacks));
+            hand.initiative.set_if_neq(ArmInitiative(initiative));
+            hand.swings.set_if_neq(swings);
+
+            let critical = if !ranged {
+                Some(Skill::CriticalStrike)
+            } else if matches!(skill, Skill::ModernWeapon | Skill::Bow)
+                || (skill == Skill::ThrowingAndSling && sling)
+            {
+                traits.has(Trait::RangedCriticals).then_some(Skill::RangedCombat)
+            } else if skill == Skill::ThrowingAndSling && traits.has(Trait::ThrownCriticals) {
+                Some(Skill::CriticalStrike)
+            } else {
+                None
+            }
+            .map(|skill| Critical(skills[skill]));
+            let mut entity = commands.entity(hand.entity);
+            if critical != hand.critical.copied() {
+                if let Some(critical) = critical {
+                    entity.insert(critical);
+                } else {
+                    entity.remove::<Critical>();
+                }
+            }
+            let grip_changed = hand.grip.set_if_neq(grip);
+            if !grip_changed && !hand.grip.is_added() && !traits.is_changed() {
+                continue;
+            }
+            entity.remove::<(Loaded, SureThrow, Heft, SoundClass, Modern, FatiguePierces, Sword, Ambushes)>();
+            if let Some(shot) = shot {
+                entity.insert(Loaded(shot.modes));
+            }
+            let thrown_criticals = traits.has(Trait::ThrownCriticals);
+            if thrown_criticals && ranged && skill == Skill::ThrowingAndSling && !sling {
+                entity.insert(SureThrow);
+            }
+            entity.insert(Trains(match (ranged, thrown_criticals) {
+                (false, _) => &[Skill::CriticalStrike, Skill::PowerStrike],
+                (true, true) => &[Skill::EagleEye, Skill::CriticalStrike],
+                (true, false) => &[Skill::EagleEye],
+            }));
+            if let Some(item) = item {
+                entity.insert(Heft(item.weight.0));
+            }
+            if let Some(sound) = weapon.map_or(Some(FIST_SOUND), |w| w.sound_class) {
+                entity.insert(SoundClass(sound));
+            }
+            if modern {
+                entity.insert(Modern);
+            } else {
+                entity.insert(FatiguePierces);
+            }
+            if skill == Skill::Sword {
+                entity.insert(Sword);
+            }
+            if traits.has(Trait::Backstab)
+                && reach <= Reach::Touch
+                && matches!(skill, Skill::Sword | Skill::Dagger)
+            {
+                entity.insert(Ambushes);
+            }
         }
     }
     Ok(())
@@ -853,12 +613,7 @@ pub fn plugin(app: &mut App) {
     crate::game::world::aside::follows::<ArmOf>(app);
     app.add_observer(grow_hands).add_systems(
         super::Settle,
-        (
-            grip,
-            (reach, modes, rolls, effects, handling, damage_percent),
-            (to_hit, (rating, tempo, kind_of_hand, critical)).chain(),
-            (tempo_of_hands, furthest),
-        )
+        (write_hands, (tempo_of_hands, furthest))
             .chain()
             .in_set(super::Written)
             .after(super::figures::skills)
@@ -974,8 +729,6 @@ mod tests {
         assert!(get::<Grip>(&app, main).weapon().is_some());
         assert!(get::<Grip>(&app, off).weapon().is_some());
         assert_eq!(get::<Modes>(&app, off).0, dagger.attack_modes);
-        let handling = [main, off].map(|hand| get::<Handling>(&app, hand).dual_penalty);
-        assert_eq!(handling, [-10 - 15, -20 - 15]);
         assert!(get::<Rating>(&app, main).0 > get::<Rating>(&app, off).0);
     }
 

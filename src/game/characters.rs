@@ -722,12 +722,8 @@ impl Pool {
     crate::game::actors::Reduction,
     crate::game::actors::MissileShield,
     crate::game::actors::Initiative,
-    crate::game::actors::TrainedInitiative,
     crate::game::actors::Frame,
     crate::game::actors::UsableSkills,
-    crate::game::actors::TrainedMaxima,
-    crate::game::actors::TrainedResistance,
-    crate::game::actors::TrainedReduction,
     crate::game::actors::CasterLevels,
     crate::game::actors::Backstab,
     crate::game::actors::Mending

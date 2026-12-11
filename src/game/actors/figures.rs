@@ -13,8 +13,8 @@ use super::modifiers::Modifiers;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
 use super::time::Mending;
 use super::{
-    Attributes, CasterLevels, Fatigue, Level, Mastery, MissileShield, Reduction,
-    Resistances, Skills, TrainedMaxima, TrainedReduction, TrainedResistance, UsableSkills,
+    Attributes, CasterLevels, Fatigue, Level, Mastery, MissileShield, Reduction, Resistances,
+    Skills, UsableSkills,
 };
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
 use crate::game::characters::{
@@ -156,65 +156,28 @@ pub(super) fn spell_points(
     }
 }
 
-/// What training gives one who trained to their most health and stamina:
-/// their calling's health at their Vitality, and stamina by their level and
-/// Strength, Piety and Vitality.
-pub(super) fn trained_maxima(
-    mut trained: Query<
-        (&Calling, &Level, &Attributes, &mut TrainedMaxima),
-        Or<(Changed<Calling>, Changed<Level>, Changed<Attributes>)>,
-    >,
-) {
-    for (calling, level, a, mut written) in &mut trained {
-        written.set_if_neq(TrainedMaxima {
-            health: calling.health(a[Attribute::Vitality]),
-            stamina: trained_stamina(level.0, a),
-        });
-    }
-}
-
-/// The most health and stamina: what the actor was born with and what its
-/// training gives, less what is drained; health never under one. What is
-/// left follows ([`Vitals::set_most`]).
+/// Maximum health and stamina from the body and its training, less drains.
 pub(super) fn maxima(
     mut actors: Query<
-        (&mut Vitals, &Frame, &TrainedMaxima, &Drained),
-        Or<(Changed<Frame>, Changed<TrainedMaxima>, Changed<Drained>)>,
+        (&mut Vitals, &Frame, &Drained, &Level, &Attributes, Option<&Calling>),
+        Or<(
+            Changed<Frame>,
+            Changed<Drained>,
+            Changed<Calling>,
+            Changed<Level>,
+            Changed<Attributes>,
+        )>,
     >,
 ) {
-    for (mut vitals, frame, trained, drained) in &mut actors {
-        let health = frame.health + trained.health;
-        let stamina = frame.stamina + trained.stamina;
-        let health = health.max(drained.health + 1) - drained.health;
-        let stamina = stamina.max(drained.stamina) - drained.stamina;
+    for (mut vitals, frame, drained, level, a, calling) in &mut actors {
+        let (trained_health, trained_stamina) = calling.map_or((0, 0), |calling| {
+            (calling.health(a[Attribute::Vitality]), trained_stamina(level.0, a))
+        });
+        let health = (frame.health + trained_health).max(drained.health + 1) - drained.health;
+        let stamina = (frame.stamina + trained_stamina).max(drained.stamina) - drained.stamina;
         if (vitals.health.max, vitals.stamina.max) != (health, stamina) {
             vitals.set_most(health, stamina);
         }
-    }
-}
-
-/// What training adds to the resistance of one who trained, in each realm.
-#[allow(clippy::type_complexity)]
-pub(super) fn trained_resistance(
-    mut trained: Query<
-        (&Calling, &UsableSkills, &Attributes, &Skills, &mut TrainedResistance),
-        Or<(Changed<Calling>, Changed<UsableSkills>, Changed<Attributes>, Changed<Skills>)>,
-    >,
-) {
-    for (calling, usable, a, skills, mut written) in &mut trained {
-        let iron_will = usable.0.contains(Skill::IronWill).then(|| skills[Skill::IronWill]);
-        let own = calling.profession.row().resistance;
-        let keen = (a[Attribute::Intelligence], a[Attribute::Piety]);
-        let resistance = EnumMap::from_fn(|realm: Realm| {
-            crate::game::characters::resistance::trained(
-                realm,
-                skills[realm.skill()],
-                iron_will,
-                own,
-                keen,
-            )
-        });
-        written.set_if_neq(TrainedResistance(resistance));
     }
 }
 
@@ -232,7 +195,7 @@ pub(super) fn resistances(
     mut actors: Query<(
         Entity,
         (&Nature, &Traits),
-        &TrainedResistance,
+        Option<(&Calling, &UsableSkills, &Skills)>,
         (&Attributes, &Modifiers),
         &mut Resistances,
     )>,
@@ -241,7 +204,9 @@ pub(super) fn resistances(
         Or<(
             Changed<Nature>,
             Changed<Traits>,
-            Changed<TrainedResistance>,
+            Changed<Calling>,
+            Changed<UsableSkills>,
+            Changed<Skills>,
             Changed<Attributes>,
             Changed<Modifiers>,
         )>,
@@ -253,12 +218,22 @@ pub(super) fn resistances(
         if !changed.contains(entity) && !dressed.contains(&entity) {
             continue;
         }
-        let own = crate::game::characters::resistance::resistances(
-            &nature.resistance,
-            &trained.0,
-            a[Attribute::Vitality],
-            |slot| items.protection(entity, slot),
-        );
+        use crate::game::characters::resistance;
+        let trained = EnumMap::from_fn(|realm: Realm| {
+            trained.map_or(0, |(calling, usable, skills)| {
+                resistance::trained(
+                    realm,
+                    skills[realm.skill()],
+                    usable.0.contains(Skill::IronWill).then(|| skills[Skill::IronWill]),
+                    calling.profession.row().resistance,
+                    (a[Attribute::Intelligence], a[Attribute::Piety]),
+                )
+            })
+        });
+        let own =
+            resistance::resistances(&nature.resistance, &trained, a[Attribute::Vitality], |slot| {
+                items.protection(entity, slot)
+            });
         let mut wards = Vec::new();
         if traits.has(Trait::AndroidConditionImmunity) {
             use Condition::*;
@@ -271,6 +246,7 @@ pub(super) fn resistances(
             wards.extend([Condition::Insane, Condition::Turncoat]);
         }
         written.set_if_neq(Resistances {
+            base: own.map(|_, resistance| resistance.base),
             realms: EnumMap::from_fn(|realm| {
                 (own[realm].total + modifiers.laid.resistance[realm]).min(100)
             }),
@@ -279,47 +255,41 @@ pub(super) fn resistances(
     }
 }
 
-/// The percent cut off every blow at it: by nature, by training and by the
-/// spells on it, at most all of it; and the chance a Missile Shield turns a
-/// shot aside.
-#[allow(clippy::type_complexity)]
+/// Damage reduction from nature, training and spells, and Missile Shield.
 pub(super) fn reduction(
     mut actors: Query<
-        (&Nature, &Modifiers, &TrainedReduction, (&mut Reduction, &mut MissileShield)),
-        Or<(Changed<Nature>, Changed<Modifiers>, Changed<TrainedReduction>)>,
-    >,
-) {
-    for (nature, modifiers, trained, (mut reduction, mut shield)) in &mut actors {
-        reduction.set_if_neq(Reduction(
-            (nature.reduction + trained.0 + modifiers.laid.reduction).min(100),
-        ));
-        shield.set_if_neq(MissileShield(modifiers.laid.missiles));
-    }
-}
-
-/// What training takes off every blow at one who trained.
-#[allow(clippy::type_complexity)]
-pub(super) fn trained_reduction_of(
-    mut trained: Query<
-        (&Calling, &Traits, &UsableSkills, (&Attributes, &Skills), &mut TrainedReduction),
+        (
+            &Nature,
+            &Modifiers,
+            &Traits,
+            Option<(&Calling, &UsableSkills, &Attributes, &Skills)>,
+            &mut Reduction,
+            &mut MissileShield,
+        ),
         Or<(
-            Changed<Calling>,
+            Changed<Nature>,
+            Changed<Modifiers>,
             Changed<Traits>,
+            Changed<Calling>,
             Changed<UsableSkills>,
             Changed<Attributes>,
             Changed<Skills>,
         )>,
     >,
 ) {
-    for (calling, traits, usable, (a, skills), mut written) in &mut trained {
-        let iron_skin = usable.0.contains(Skill::IronSkin).then(|| skills[Skill::IronSkin]);
-        let now = trained_reduction(
-            traits.0,
-            calling.scale(15.0) as i32,
-            iron_skin,
-            a[Attribute::Vitality],
-        );
-        written.set_if_neq(TrainedReduction(now));
+    for (nature, modifiers, traits, trained, mut reduction, mut shield) in &mut actors {
+        let trained = trained.map_or(0, |(calling, usable, a, skills)| {
+            trained_reduction(
+                traits.0,
+                calling.scale(15.0) as i32,
+                usable.0.contains(Skill::IronSkin).then(|| skills[Skill::IronSkin]),
+                a[Attribute::Vitality],
+            )
+        });
+        reduction.set_if_neq(Reduction(
+            (nature.reduction + trained + modifiers.laid.reduction).min(100),
+        ));
+        shield.set_if_neq(MissileShield(modifiers.laid.missiles));
     }
 }
 
@@ -376,12 +346,19 @@ pub(super) fn aim_bonus(
     }
 }
 
-/// What training adds to when one who trained acts.
-#[allow(clippy::type_complexity)]
-pub(super) fn trained_initiative_of(
-    mut trained: Query<
-        (&Training, &Burden, &Level, &Attributes, &Skills, &mut super::TrainedInitiative),
+/// Round initiative from nature and training.
+pub(super) fn initiative(
+    mut actors: Query<
+        (
+            &Nature,
+            &Level,
+            &Attributes,
+            &Skills,
+            Option<(&Training, &Burden)>,
+            &mut super::Initiative,
+        ),
         Or<(
+            Changed<Nature>,
             Changed<Training>,
             Changed<Burden>,
             Changed<Level>,
@@ -390,21 +367,11 @@ pub(super) fn trained_initiative_of(
         )>,
     >,
 ) {
-    for (training, burden, level, a, skills, mut written) in &mut trained {
-        let now = trained_initiative((level.0, training), a, skills, burden.load);
-        written.set_if_neq(super::TrainedInitiative(now));
-    }
-}
-
-/// When an actor acts: its nature's initiative and what training adds.
-pub(super) fn initiative(
-    mut actors: Query<
-        (&Nature, &super::TrainedInitiative, &mut super::Initiative),
-        Or<(Changed<Nature>, Changed<super::TrainedInitiative>)>,
-    >,
-) {
-    for (nature, trained, mut initiative) in &mut actors {
-        initiative.set_if_neq(super::Initiative(nature.initiative + trained.0));
+    for (nature, level, a, skills, trained, mut initiative) in &mut actors {
+        let trained = trained.map_or(0, |(training, burden)| {
+            trained_initiative((level.0, training), a, skills, burden.load)
+        });
+        initiative.set_if_neq(super::Initiative(nature.initiative + trained));
     }
 }
 

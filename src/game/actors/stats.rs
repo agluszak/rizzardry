@@ -141,6 +141,8 @@ pub struct Mastery(pub u8);
 /// What an actor is to the effects that land on it.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resistances {
+    /// Before worn equipment and enchantments, for the character sheet.
+    pub base: EnumMap<Realm, i32>,
     /// Percent resistance in each realm.
     pub realms: EnumMap<Realm, i32>,
     /// The conditions it shrugs off whenever a save against them is allowed
@@ -161,24 +163,6 @@ pub struct Reduction(pub i32);
 /// The percent chance what is shot or thrown at it is turned aside.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MissileShield(pub u32);
-
-/// What training adds to an actor's resistance in each realm (retail
-/// `RecalculateCharacterResistances`); nothing for one who never trained.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TrainedResistance(pub EnumMap<Realm, i32>);
-
-/// The percent training takes off every blow at an actor (retail
-/// `RecalculateCharacterState`); nothing for one who never trained.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TrainedReduction(pub i32);
-
-/// What training adds to an actor's most health and stamina; nothing for one
-/// who never trained.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TrainedMaxima {
-    pub health: u32,
-    pub stamina: u32,
-}
 
 /// The skills an actor may use: a member's by their profession and
 /// attributes; none for one who never trained.
@@ -230,11 +214,6 @@ impl CasterLevels {
 /// nature's, and what its training adds.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Initiative(pub i32);
-
-/// What training adds to when one acts in a round (retail `CalcInitiative`);
-/// nothing for one who never trained.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TrainedInitiative(pub i32);
 
 /// It fights blind, a member with the trait: its aim past 10 scales by this
 /// level, their level in the profession, instead of being held to 10 (retail

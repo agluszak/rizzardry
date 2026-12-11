@@ -19,7 +19,6 @@ use crate::content::items::EquipClass;
 use crate::content::spells::SpellId;
 use crate::game::characters::Condition;
 use crate::game::party::roster::PartyMember;
-use definitions::EffectSpec;
 use effects::Strike;
 
 /// What a deed did to one victim.
@@ -100,9 +99,6 @@ pub struct Damaged {
 #[derive(Component, Clone, Debug)]
 pub struct Deed {
     pub strike: Strike,
-    /// Its rows for those it reaches, and for the party as a whole.
-    rows: Vec<EffectSpec>,
-    party_rows: Vec<EffectSpec>,
     /// Those still to reach; a timer for one a missile flies at.
     arrivals: Vec<(Entity, Option<Timer>)>,
     effects: Vec<Effect>,
@@ -136,16 +132,7 @@ impl Deed {
                 (victim, flight.map(|seconds| Timer::from_seconds(seconds, TimerMode::Once)))
             })
             .collect();
-        Self {
-            rows: applied::rows(&strike.effects, strike.blow, false).collect(),
-            party_rows: applied::rows(&strike.effects, strike.blow, true).collect(),
-            strike,
-            arrivals,
-            effects: Vec::new(),
-            harm: 0,
-            outcome: None,
-            party_reached: false,
-        }
+        Self { strike, arrivals, effects: Vec::new(), harm: 0, outcome: None, party_reached: false }
     }
 
     /// A row landed, and did this.

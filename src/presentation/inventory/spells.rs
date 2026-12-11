@@ -78,40 +78,23 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) {
 
 pub(super) fn refresh(
     screen: Single<&InventoryScreen>,
-    characters: Query<(
-        &crate::game::actors::Nature,
-        &crate::game::actors::TrainedResistance,
-        &crate::game::actors::Attributes,
-        &crate::game::actors::Resistances,
-    )>,
-    held: crate::game::items::Items,
+    characters: Query<&crate::game::actors::Resistances>,
     mut values: Query<(&Value, &mut BitmapText)>,
     mut segments: Query<(&Segment, &mut PictureCrop, &mut Picture)>,
 ) {
-    // The resistances as they stand, beside what the sheet alone gives.
-    let (nature, trained, attributes, resistances) = characters.get(screen.member).unwrap();
-    let sheet = crate::game::characters::resistance::resistances(
-        &nature.resistance,
-        &trained.0,
-        attributes[crate::content::characters::Attribute::Vitality],
-        |slot| held.protection(screen.member, slot),
-    );
-    let scores =
-        enum_map::EnumMap::from_fn(|realm| crate::game::characters::resistance::Resistance {
-            base: sheet[realm].base,
-            total: resistances.realms[realm],
-        });
+    let scores = characters.get(screen.member).unwrap();
     for (value, mut text) in &mut values {
-        let desired = scores[value.0].total.to_string();
+        let desired = scores.realms[value.0].to_string();
         if text.value != desired {
             text.value = desired;
         }
     }
     for (segment, mut crop, mut picture) in &mut segments {
-        let value = scores[segment.realm];
-        let filled = value.base.min(value.total).clamp(0, 125) as f32;
-        let extra = (value.total - value.base).max(0).min(125 - filled as i32) as f32;
-        let missing = (value.base - value.total).max(0).min(125 - filled as i32) as f32;
+        let base = scores.base[segment.realm];
+        let total = scores.realms[segment.realm];
+        let filled = base.min(total).clamp(0, 125) as f32;
+        let extra = (total - base).max(0).min(125 - filled as i32) as f32;
+        let missing = (base - total).max(0).min(125 - filled as i32) as f32;
         let start = if segment.bonus { filled } else { 0.0 };
         let width = if segment.bonus { extra.max(missing) } else { filled };
         crop.set_if_neq(PictureCrop::horizontal(start, start + width));
