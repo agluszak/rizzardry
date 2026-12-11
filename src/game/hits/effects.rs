@@ -22,7 +22,7 @@ use crate::game::items::{Items, Lose};
 use crate::game::magic::{SpellPoints, Strength};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::Standing;
+use crate::game::world::hostility::{Allegiances, Side};
 use crate::game::world::population::SpellBudget;
 
 /// One thing landing: the rows it follows at a strength, a weapon's blow
@@ -102,7 +102,7 @@ pub(super) fn lands(
     victims: Query<(
         &Vitals,
         &Level,
-        &Standing,
+        Allegiances,
         (&Resistances, &Immune, &Nature),
         Has<PartyMember>,
     )>,
@@ -147,7 +147,7 @@ pub(super) fn lands(
         rolled,
         strike.strength,
         *difficulty,
-        (!alive, level.0, standing.stance, resistances),
+        (!alive, level.0, standing.stance(), resistances),
         (immune.0, nature.death_immune),
     );
     match defended {
@@ -179,7 +179,7 @@ fn apply(
         &mut Conditions,
         &mut Drained,
         &Attributes,
-        &Standing,
+        &Side,
         Has<Calling>,
     )>,
     mut pools: Query<(Option<&mut SpellPoints>, Option<&mut SpellBudget>)>,
@@ -257,7 +257,7 @@ fn apply(
             let (_, mut conditions, mut drained, _, standing, _) = bodies.get_mut(victim)?;
             let effect = match *kind {
                 K::Afflict { condition, poison, indefinite } => {
-                    let stance = standing.stance;
+                    let stance = standing.now(&conditions);
                     let Some(lasting) = applied::afflicts(condition, stance, indefinite, magnitude)
                     else {
                         return Ok(());

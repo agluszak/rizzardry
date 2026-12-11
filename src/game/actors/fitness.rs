@@ -73,7 +73,6 @@ pub(super) fn plugin(app: &mut App) {
             notice_the_fallen,
             notice_the_raised,
             crate::game::items::weigh.run_if(not(resource_exists::<crate::game::combat::Battle>)),
-            crate::game::world::hostility::follow_side,
             (figures::follow_calling, figures::caster_levels),
             crate::game::magic::castable::repertoire,
             (figures::attributes, figures::usable_skills),

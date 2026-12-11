@@ -42,7 +42,7 @@ fn deliberate(
     fight: Single<Option<&Combatants>, With<Battle>>,
     bodies: Query<&Vitals>,
     monsters: Query<(
-        &crate::game::world::hostility::Standing,
+        crate::game::world::hostility::Allegiances,
         &Temper,
         &crate::game::actors::arm::Furthest,
         Has<super::turn::Fleeing>,
@@ -61,8 +61,11 @@ fn deliberate(
     let monster = deliberates.monster;
     let gap = places.gap(monster, *party);
     let (standing, temper, reach, fleeing, npc) = monsters.get(monster)?;
-    let (conduct, runs_on) =
-        conduct::conduct((standing, bodies.get(monster)?, temper), (gap, fleeing, npc), &mut rng);
+    let (conduct, runs_on) = conduct::conduct(
+        (standing.standing(), bodies.get(monster)?, temper),
+        (gap, fleeing, npc),
+        &mut rng,
+    );
     if runs_on != fleeing {
         if runs_on {
             commands.entity(monster).insert(super::turn::Fleeing);

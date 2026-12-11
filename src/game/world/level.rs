@@ -454,7 +454,7 @@ pub fn activate_level(
             root,
             geometry,
             catalogs,
-            (&level.path, &mut npcs),
+            &mut npcs,
             (destination.bodies.as_ref().unwrap(), &shared.bodies),
             (&navigation, &mut shared.motion_configs),
             &mut rng,

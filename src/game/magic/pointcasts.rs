@@ -22,7 +22,7 @@ use crate::game::{
     rng::GameRng,
     time::{AGING_TICK_MS, GameClock},
     world::{
-        hostility::{SetStance, Stance, Standing},
+        hostility::{Allegiances, SetStance, Stance},
         identify::{GroupMember, GroupMembers, MonsterGroup},
         level::{Level, LevelOwned},
         navigation::{LevelNavigation, WalkerMotionConfig},
@@ -156,7 +156,7 @@ pub fn calls(
     set: On<Add<Lure>>,
     lures: Query<(&Lure, &Transform, &LevelOwned)>,
     others: Query<Entity, With<Lure>>,
-    minds: Query<(&Standing, Has<CanFight>, &Conditions)>,
+    minds: Query<(Allegiances, Has<CanFight>, &Conditions)>,
     level: Single<&Level, With<InPlay>>,
     monsters: Query<(
         Entity,
@@ -186,7 +186,7 @@ pub fn calls(
         let (_, kind, _, pose, influence) = monsters.get(monster)?;
         let (standing, can_fight, conditions) = minds.get(monster)?;
         let here = pose.translation();
-        let put_to_test = standing.stance == Stance::Hostile
+        let put_to_test = standing.stance() == Stance::Hostile
             && !influence.is_some_and(|held| held.response == Response::Resisted)
             && can_fight
             && !conditions.has(Condition::Blind)

@@ -46,7 +46,7 @@ pub fn summon(
     party: Single<(&Position, &PartyBody)>,
     monsters: Query<(&Monster, ActorPose, Option<&Walker>, &Vitals)>,
     groups: Query<&MonsterGroup>,
-    sides: Query<&hostility::Standing>,
+    sides: Query<hostility::Allegiances>,
     levels: Single<(Entity, &LevelNavigation, &mut Unborn, &MonsterBodies), With<InPlay>>,
     level: PlayedLevel,
     obstacles: WorldObstacles,
@@ -83,7 +83,7 @@ pub fn summon(
     if count == 0 {
         return;
     }
-    let stance = match sides.get(summoner).map(|standing| standing.stance) {
+    let stance = match sides.get(summoner).map(|standing| standing.stance()) {
         Ok(Stance::Friendly) => Stance::Friendly,
         _ => Stance::Hostile,
     };

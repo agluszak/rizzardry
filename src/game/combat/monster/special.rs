@@ -12,7 +12,7 @@ use crate::game::combat::action::{Attempt, Breathes};
 use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{Stance, Standing};
+use crate::game::world::hostility::{Allegiances, Stance};
 use crate::game::world::population::Special;
 
 /// Its special attack may be made, as far as the monster itself goes (retail
@@ -71,7 +71,7 @@ pub(super) struct Specials<'w, 's> {
         's,
         (
             &'static Special,
-            &'static Standing,
+            Allegiances,
             Option<&'static Slots>,
             &'static Furthest,
             &'static Vitals,
@@ -95,7 +95,8 @@ impl Specials<'_, '_> {
         let (Special(attack), standing, slots, reach, vitals, level) =
             self.monsters.get(monster).ok()?;
         let toward = if summons(attack) {
-            (gap <= Reach::Long.metres() && standing.stance != Stance::Friendly).then_some(monster)?
+            (gap <= Reach::Long.metres() && standing.stance() != Stance::Friendly)
+                .then_some(monster)?
         } else {
             let slot = slots?.iter().find(|&slot| self.breaths.contains(slot))?;
             let aims = aiming.aims(slot, monster, views);

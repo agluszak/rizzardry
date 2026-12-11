@@ -44,7 +44,7 @@ use crate::game::npcs::Embodies;
 use crate::game::party::formation::Formation;
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Provocation, Stance, Standing};
+use crate::game::world::hostility::{self, Allegiances, Provocation, Stance};
 use crate::game::world::navigation::Walker;
 use crate::game::world::obstacles::WorldObstacles;
 
@@ -285,8 +285,8 @@ fn seek(
     seeks: On<Seeks>,
     mut commands: Commands,
     attacks: Query<(&AttackBy, &LooksFor, Has<AmongFellows>)>,
-    actors: Query<(&Standing, Has<Ordered>)>,
-    candidates: Query<(&Vitals, &Standing, &Skills)>,
+    actors: Query<(Allegiances, Has<Ordered>)>,
+    candidates: Query<(&Vitals, Allegiances, &Skills)>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     roster: Single<&PartyRoster>,
     (weapons, arms): (Query<(Option<&AttacksLeft>, &Arms)>, Query<(&Hand, &Reaches, &Modes)>),
@@ -307,7 +307,7 @@ fn seek(
     let mut sought = Vec::new();
     for other in among.into_iter().filter(|&o| o != actor) {
         let (their, theirs, skills) = candidates.get(other)?;
-        if their.is_dead() || hostility::between(*standing, *theirs) != seeks {
+        if their.is_dead() || hostility::between(standing.standing(), theirs.standing()) != seeks {
             continue;
         }
         let stealth = skills[Skill::Stealth];
@@ -458,7 +458,7 @@ pub fn close_in(
     attacks: Query<&AttackBy>,
     actors: Query<(
         (Has<Moved>, Option<&Walker>, Option<&Move>, Has<Charges>),
-        (&Furthest, &Standing, &Vitals),
+        (&Furthest, Allegiances, &Vitals),
     )>,
     living: Query<(), With<Vitals>>,
     places: Places,
@@ -477,7 +477,7 @@ pub fn close_in(
     let at = places.of(actor);
     let walks = !vitals.is_dead() && walker.speed > 0.0;
     let reach = furthest.0.unwrap_or(crate::content::species::Reach::Touch);
-    let goal = match standing.stance {
+    let goal = match standing.stance() {
         Stance::Friendly => nobody.nearest.filter(|_| walker.speed > 0.0).map(MoveGoal::Attack),
         Stance::Hostile => roster
             .iter()
@@ -647,7 +647,7 @@ fn fate(
         &AimBonus,
         &Fatigue,
         &Attributes,
-        &Standing,
+        Allegiances,
         Option<&BlindFighting>,
         &Conditions,
     )>,
@@ -684,7 +684,7 @@ fn fate(
     let aim = base - 5 * (armour.total - past) + agility;
     let capped = |figure| {
         let blinded = attack::blind_cap(figure, blind, own.map(|fights| fights.0));
-        difficulty.scale(blinded, standing.stance)
+        difficulty.scale(blinded, standing.stance())
     };
     let aim = capped(aim);
     let fumble_odds = capped(base);
@@ -794,7 +794,7 @@ fn land(
     In((attack, victim, fate, aim)): In<(Entity, Entity, Fate, i32)>,
     attacks: Query<(&AttackBy, &AttackWith, &Caught)>,
     arms: Query<(&Rating, Has<FatiguePierces>, Option<&Loaded>, Option<&LandsOnParty>)>,
-    attackers: Query<(&AimBonus, &Fatigue, &Attributes, &Standing)>,
+    attackers: Query<(&AimBonus, &Fatigue, &Attributes, Allegiances)>,
     victims: Query<(
         (&HitPlaces, &Armour, &Against, &MissileShield),
         (&Unaware, Has<Unseated>, &Attributes, Has<PartyMember>, Has<CombatMove>),
@@ -835,7 +835,7 @@ fn land(
     let penetration = difficulty.scale(
         rating.0 + bonus.0 + attack::mode_penetration(by) - tired - 5 * at_place
             + attack::agility_difference(agility.agility(), their_agility.agility()),
-        standing.stance,
+        standing.stance(),
     );
     let aside = attack::turned_aside(with.mode, shield.0, rng.below(100));
     Ok((!aside && (sure || penetration >= roll as i32)).then_some(place.0))

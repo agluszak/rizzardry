@@ -19,7 +19,7 @@ use crate::game::hits::definitions::{Leeches, Rows};
 use crate::game::hits::effects::Strike;
 use crate::game::hits::{Deed, Effect, Landed};
 use crate::game::party::roster::PartyRoster;
-use crate::game::world::hostility::Standing;
+use crate::game::world::hostility::Allegiances;
 use crate::game::world::population::{SpellBudget, Untargetable};
 
 /// A deed of magic: what it did is told once all of it has landed
@@ -238,7 +238,7 @@ pub fn follow_spell(
     deeds: Query<(&Deed, Option<&Bursts>, Option<&TurnsBack>), With<LetGo>>,
     vitals: Query<(&Vitals, Has<Untargetable>)>,
     (standings, levels, fighters): (
-        Query<&Standing>,
+        Query<Allegiances>,
         Query<&CasterLevels>,
         Query<(), With<CanFight>>,
     ),
@@ -291,7 +291,7 @@ pub fn follow_spell(
         _ => (first, party_eye),
     };
     // It falls on its owner's own side.
-    let against = Against::opposing(standings.get(owner).ok().map(|s| s.stance), true);
+    let against = Against::opposing(standings.get(owner).ok().map(|s| s.stance()), true);
     let area = match returns {
         Returns::Owner | Returns::NoOne => None,
         Returns::Group => Some(Area::Group(owner)),
@@ -325,7 +325,7 @@ pub fn follow_spell(
         .iter()
         .map(|&victim| (victim, flies.then(|| flight(from, reaching.place(victim).eye))))
         .collect();
-    let side = standings.get(source).ok().map(|s| s.stance);
+    let side = standings.get(source).ok().map(|s| s.stance());
     let bursts =
         Bursts::of(spell, strength, Some(source), figure, Against::opposing(side, false), &content);
     let mut back = commands.spawn((LetGo, TurnedBackBy(charged)));

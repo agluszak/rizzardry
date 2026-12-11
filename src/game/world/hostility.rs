@@ -45,50 +45,35 @@ impl Stance {
 /// member the party's, a monster its group's while something has set one
 /// and otherwise what its kind and faction make it.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[require(Loyalty, Standing)]
-#[component(on_insert = stand_as_made)]
+#[require(Loyalty)]
 pub struct Side(Stance);
 
-/// Where an actor stands now: the side it is on, its own turned about while
-/// it is Turncoat, and the band it keeps to, which Turncoat breaks. A figure,
-/// written by [`follow_side`] from its `Side`, `Loyalty` and conditions; every rule
-/// that asks whose side an actor is on reads this.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Live allegiance, including Turncoat, for rules that compare actors.
+#[derive(bevy::ecs::query::QueryData)]
+pub struct Allegiances {
+    side: &'static Side,
+    loyalty: &'static Loyalty,
+    conditions: &'static Conditions,
+}
+
+impl AllegiancesItem<'_, '_> {
+    pub fn stance(&self) -> Stance {
+        self.side.now(self.conditions)
+    }
+
+    pub fn loyalty(&self) -> Loyalty {
+        self.loyalty.now(self.conditions)
+    }
+
+    pub fn standing(&self) -> Standing {
+        Standing { stance: self.stance(), loyalty: self.loyalty() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
     pub stance: Stance,
     pub loyalty: Loyalty,
-}
-
-/// What an actor stands on as it is made, before anything has turned it.
-fn stand_as_made(
-    mut world: bevy::ecs::world::DeferredWorld,
-    context: bevy::ecs::lifecycle::HookContext,
-) {
-    let entity = context.entity;
-    let (Some(&Side(stance)), Some(&loyalty)) =
-        (world.get::<Side>(entity), world.get::<Loyalty>(entity))
-    else {
-        return;
-    };
-    if let Some(mut standing) = world.get_mut::<Standing>(entity) {
-        *standing = Standing { stance, loyalty };
-    }
-}
-
-/// Where each actor stands follows its side, its band and what ails it.
-#[allow(clippy::type_complexity)]
-pub fn follow_side(
-    mut actors: Query<
-        (&Side, &Loyalty, &Conditions, &mut Standing),
-        Or<(Changed<Side>, Changed<Loyalty>, Changed<Conditions>)>,
-    >,
-) {
-    for (side, loyalty, conditions, mut standing) in &mut actors {
-        standing.set_if_neq(Standing {
-            stance: side.now(conditions),
-            loyalty: loyalty.now(conditions),
-        });
-    }
 }
 
 impl Side {

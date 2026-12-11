@@ -28,7 +28,7 @@ pub enum Conduct {
 /// is neutral (or holds, if its kind keeps hidden) and fights otherwise.
 /// Whether it runs for its life from now on is marked on it.
 pub(super) fn conduct(
-    (standing, vitals, temper): (&Standing, &Vitals, &Temper),
+    (standing, vitals, temper): (Standing, &Vitals, &Temper),
     (gap, fleeing, npc): (f32, bool, bool),
     rng: &mut GameRng,
 ) -> (Conduct, bool) {

@@ -816,7 +816,7 @@ fn a_lure_holds_a_monster_failing_its_save_and_outside_a_fight_its_group() {
 #[test]
 fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     use crate::game::magic::pointcasts::SummonedBy;
-    use crate::game::world::hostility::Standing;
+    use crate::game::world::hostility::Allegiances;
     use crate::game::world::population::{MonsterBodies, Unborn};
     let (mut app, _, member) = app();
     let world = app.world_mut();
@@ -846,10 +846,10 @@ fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
         "{news:?}"
     );
     refresh(world);
-    let mut summoned = world.query::<(Entity, &SummonedBy, &Combatant, &Standing)>();
+    let mut summoned = world.query::<(Entity, &SummonedBy, &Combatant, Allegiances)>();
     let answered: Vec<_> = summoned
         .iter(world)
-        .map(|(elemental, by, fighting, standing)| (elemental, by.0, fighting.0, standing.stance))
+        .map(|(elemental, by, fighting, standing)| (elemental, by.0, fighting.0, standing.stance()))
         .collect();
     let [(_, by, fighting, stance)] = answered.as_slice() else { panic!("{answered:?}") };
     assert_eq!((*by, *fighting, *stance), (member, fight, Stance::Friendly));

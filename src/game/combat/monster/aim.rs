@@ -12,7 +12,7 @@ use crate::game::characters::{Conditions, Vitals};
 use crate::game::magic::castable::CastableSpell;
 use crate::game::magic::reach::{Aim, blast_radius, in_cone};
 use crate::game::party::roster::PartyMember;
-use crate::game::world::hostility::{self, Side, Stance, Standing};
+use crate::game::world::hostility::{self, Allegiances, Side, Stance};
 use crate::game::world::identify::GroupMember;
 use crate::game::world::population::{Monster, SpellBudget};
 
@@ -35,7 +35,7 @@ impl Views {
 #[derive(SystemParam)]
 pub(crate) struct Perception<'w, 's> {
     eyesight: super::sight::Eyesight<'w, 's>,
-    standings: Query<'w, 's, &'static Standing>,
+    standings: Query<'w, 's, Allegiances>,
 }
 
 impl Perception<'_, '_> {
@@ -48,7 +48,7 @@ impl Perception<'_, '_> {
                     let stance = if body == monster {
                         Stance::Friendly
                     } else {
-                        hostility::between(*mine, *theirs)
+                        hostility::between(mine.standing(), theirs.standing())
                     };
                     Some(View { body, stance, seen: self.eyesight.makes_out(monster, body) })
                 })
@@ -160,9 +160,8 @@ impl Aiming<'_, '_> {
         let budget = self.budgets.get(monster).map_or(0, |budget| budget.0);
         let radius = blast_radius(spell, super::spell::comfortable(budget, spell));
         let eye = self.places.of(monster).eye;
-        let alive = || {
-            self.living.iter().filter(|(_, vitals)| !vitals.is_dead()).map(|(body, _)| body)
-        };
+        let alive =
+            || self.living.iter().filter(|(_, vitals)| !vitals.is_dead()).map(|(body, _)| body);
         for View { body: foe, stance, .. } in viewed.iter().filter(|view| view.seen) {
             if stance != Stance::Hostile || self.places.gap(monster, foe) > range {
                 continue;

@@ -1,7 +1,7 @@
 //! People who join the party and leave it. One who can join is, in the
 //! party, a character like any other: their companion self, made with them
 //! and set aside until they take a seat.
-use super::{ActorId, CompanionOf, Embodies, Npc, People, Shape, Whereabouts};
+use super::{ActorId, CompanionOf, Npc, People, Shape, Whereabouts};
 use crate::game::world::level::InPlay;
 use crate::{
     content::{items::ItemId, npcs::NpcCharacter},
@@ -243,22 +243,7 @@ pub fn dismiss(
         if conditions.exhausted() {
             kept.vitals.stamina.current = v.stamina.current.min(kept.vitals.stamina.max);
         }
-        let scaled = kept.monster.body;
-        let mut body = commands.spawn((
-            Embodies(person),
-            kept.monster,
-            kept.vitals,
-            kept.frame,
-            kept.conditions,
-            kept.budget,
-        ));
-        crate::game::world::population::embody(
-            &mut body,
-            root,
-            (feet, kept.yaw, scaled),
-            (None, kind, &content.spells),
-            (navigation, &mut configs),
-        );
+        kept.spawn(&mut commands, root, None, Some(person), &content, (navigation, &mut configs));
     }
     true
 }
@@ -467,7 +452,7 @@ mod tests {
         let ailing = Conditions::from([(Condition::Poisoned, Lasting::Rounds(4))]);
         let body = world
             .spawn((
-                Embodies(scene.record),
+                super::super::Embodies(scene.record),
                 crate::game::world::population::Monster {
                     location: 0,
                     species: 0,

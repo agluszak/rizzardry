@@ -106,7 +106,7 @@ fn leave_fight(
     bodies: Query<(
         &Vitals,
         &crate::game::world::hostility::Side,
-        &crate::game::world::hostility::Standing,
+        crate::game::world::hostility::Allegiances,
     )>,
     eyesight: super::monster::sight::Eyesight,
 ) -> Result {
@@ -118,7 +118,10 @@ fn leave_fight(
     let foe_of = |m: Entity, other: Entity| {
         other != m
             && alive(other)
-            && crate::game::world::hostility::between(*body(m).2, *body(other).2) == Stance::Hostile
+            && crate::game::world::hostility::between(
+                body(m).2.standing(),
+                body(other).2.standing(),
+            ) == Stance::Hostile
     };
     let sees_foe = |m: Entity| {
         combatants.iter().any(|&other| foe_of(m, other) && eyesight.makes_out(m, other))
@@ -277,7 +280,7 @@ fn judge_victory(
     monsters: Query<(
         &crate::game::actors::arm::Furthest,
         &Vitals,
-        &crate::game::world::hostility::Standing,
+        crate::game::world::hostility::Allegiances,
         Option<&crate::game::world::navigation::Walker>,
     )>,
     places: Places,
@@ -308,7 +311,7 @@ fn judge_victory(
     let hostiles_left = combatants.entities().iter().any(|&entity| {
         !round.leaving.contains(&entity)
             && monsters.get(entity).is_ok_and(|(_, vitals, standing, ..)| {
-                !vitals.is_dead() && standing.stance == Stance::Hostile
+                !vitals.is_dead() && standing.stance() == Stance::Hostile
             })
     });
     if hostiles_left && battle.passive_rounds < PASSIVE_ROUNDS {

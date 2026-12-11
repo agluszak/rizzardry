@@ -15,7 +15,7 @@ use crate::game::characters::Vitals;
 use crate::game::combat::{Battle, Combatants};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Stance, Standing};
+use crate::game::world::hostility::{self, Allegiances, Stance, Standing};
 use crate::game::world::identify::{GroupMember, GroupMembers, Leader};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::{Monster, Untargetable};
@@ -129,10 +129,10 @@ pub struct Reaching<'w, 's> {
     bodies: Query<
         'w,
         's,
-        (Entity, &'static Vitals, &'static Standing),
+        (Entity, &'static Vitals, Allegiances),
         (Or<(With<Monster>, With<PartyMember>)>, Without<Untargetable>),
     >,
-    stands: Query<'w, 's, (&'static Standing, Has<Untargetable>)>,
+    stands: Query<'w, 's, (Allegiances, Has<Untargetable>)>,
     roster: Single<'w, 's, &'static PartyRoster>,
     monsters: Query<'w, 's, &'static Monster>,
     members: Query<'w, 's, &'static GroupMember>,
@@ -159,10 +159,11 @@ impl Reaching<'_, '_> {
     /// `whose` or friendly to them, and they reach it.
     pub fn friend(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
         let body = at.body()?;
-        let (&mine, _) = self.stands.get(whose).ok()?;
-        let (&theirs, never) = self.stands.get(body).ok()?;
+        let (mine, _) = self.stands.get(whose).ok()?;
+        let (theirs, never) = self.stands.get(body).ok()?;
         (!never
-            && (body == whose || hostility::between(mine, theirs) == Stance::Friendly)
+            && (body == whose
+                || hostility::between(mine.standing(), theirs.standing()) == Stance::Friendly)
             && (body == whose
                 || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)))
         .then_some(body)
@@ -278,11 +279,11 @@ impl Reaching<'_, '_> {
         match (against, mine) {
             (Against::Opponents(side), _) => side.opposes(theirs.stance),
             (Against::Everyone, _) => true,
-            (Against::FoesOf, Some((&mine, false))) => {
-                hostility::between(mine, theirs) == Stance::Hostile
+            (Against::FoesOf, Some((mine, false))) => {
+                hostility::between(mine.standing(), theirs) == Stance::Hostile
             }
             (Against::FellowsOf, Some((mine, _))) => {
-                Some(body) == whose || mine.stance == theirs.stance
+                Some(body) == whose || mine.stance() == theirs.stance
             }
             (Against::FoesOf | Against::FellowsOf, _) => false,
         }
@@ -298,8 +299,8 @@ impl Reaching<'_, '_> {
         let mut taken: Vec<Entity> = self
             .bodies
             .iter()
-            .filter(|&(body, vitals, &theirs)| {
-                !vitals.is_dead() && self.admits(against, whose, body, theirs)
+            .filter(|(body, vitals, theirs)| {
+                !vitals.is_dead() && self.admits(against, whose, *body, theirs.standing())
             })
             .map(|(body, ..)| body)
             .filter(|&body| within(body))
@@ -351,7 +352,7 @@ impl Reaching<'_, '_> {
         };
         match area {
             Area::Group(first) => {
-                let side = self.stands.get(first).map(|(standing, _)| standing.stance).ok();
+                let side = self.stands.get(first).map(|(standing, _)| standing.stance()).ok();
                 let group: Vec<Entity> = match self.roster.contains(&first) {
                     true => self.roster.iter().collect(),
                     false => self
@@ -363,7 +364,7 @@ impl Reaching<'_, '_> {
                 let mut mates = self.living(whose, Against::Everyone, |mate| {
                     mate != first
                         && group.contains(&mate)
-                        && self.stands.get(mate).is_ok_and(|(s, _)| Some(s.stance) == side)
+                        && self.stands.get(mate).is_ok_and(|(s, _)| Some(s.stance()) == side)
                 });
                 mates.insert(0, first);
                 mates

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    content::{level::MonsterPlacement, npcs::*},
+    content::npcs::*,
     game::{
         characters::Calling,
         data::Catalogs,
@@ -9,7 +9,7 @@ use crate::{
         time::GameClock,
         world::{
             level::{Destination, Entry},
-            population::{Newborn, ScaledBody},
+            population::Newborn,
         },
     },
 };
@@ -83,12 +83,6 @@ pub struct NpcPopulation<'w, 's> {
     characters: Query<'w, 's, &'static Calling>,
     clock: Res<'w, GameClock>,
 }
-pub struct Placing<'a> {
-    pub placed: &'a MonsterPlacement,
-    pub id: NpcId,
-    pub map: &'a str,
-    pub average: u32,
-}
 impl NpcPopulation<'_, '_> {
     pub fn average_level(&self) -> u32 {
         crate::game::party::average_level(
@@ -147,18 +141,19 @@ impl NpcPopulation<'_, '_> {
     pub fn place(
         &mut self,
         commands: &mut Commands,
-        p: Placing,
+        id: NpcId,
+        average: u32,
         content: &Catalogs,
         placed: &mut HashSet<Entity>,
         rng: &mut GameRng,
-        roll: impl FnOnce(&mut GameRng) -> Newborn,
-    ) -> Option<(Entity, Vec3, f32, ScaledBody, Option<i32>)> {
+    ) -> Option<Entity> {
         // One with a name of their own is the one person of that id; one
         // of a level's placed monsters is made with it.
-        let person = if content.npcs[p.id].monster_bound {
-            spawn_record(commands, p.id, content, p.average, self.clock.ms, rng)
+        let person = if content.npcs[id].monster_bound {
+            spawn_record(commands, id, content, average, self.clock.ms, rng)
         } else {
-            let (person, _, whereabouts) = self.persons.iter().find(|(_, id, _)| id.0 == p.id)?;
+            let (person, _, whereabouts) =
+                self.persons.iter().find(|(_, actor, _)| actor.0 == id)?;
             // One the story has stood elsewhere, taken or killed, one who
             // stands in another level, and one in the party do not stand
             // where a level placed them.
@@ -170,21 +165,8 @@ impl NpcPopulation<'_, '_> {
             }
             person
         };
-        if !placed.insert(person) {
-            return None;
-        }
-        Some(bind(commands, person, roll(rng)))
+        placed.insert(person).then_some(person)
     }
-}
-fn bind(
-    commands: &mut Commands,
-    actor: Entity,
-    kept: Newborn,
-) -> (Entity, Vec3, f32, ScaledBody, Option<i32>) {
-    let shape = kept.monster.body;
-    let e =
-        commands.spawn((Embodies(actor), kept.monster, kept.vitals, kept.frame, kept.budget)).id();
-    (e, kept.feet, kept.yaw, shape, kept.group)
 }
 
 /// Trigger interaction is a binding in its own right, with no synthetic monster.
@@ -253,16 +235,7 @@ pub(super) fn station(
             .or_insert_with(|| server.load(crate::content::paths::monster(&kind.model)));
         let Some(shape) = handles.get(species, &bodies) else { continue };
         let kept = Newborn::rolled((-1, species, None), (feet, 0.0), (kind, shape), &mut rng);
-        let scaled = kept.monster.body;
-        let mut body =
-            commands.spawn((Embodies(person), kept.monster, kept.vitals, kept.frame, kept.budget));
-        crate::game::world::population::embody(
-            &mut body,
-            root,
-            (feet, 0.0, scaled),
-            (None, kind, &content.spells),
-            (navigation, &mut configs),
-        );
+        kept.spawn(&mut commands, root, None, Some(person), &content, (navigation, &mut configs));
         if greets {
             commands.entity(person).remove::<GreetsOnArrival>();
             commands.trigger(conversation::Begin { actor: person, quote: None, with_held: false });
