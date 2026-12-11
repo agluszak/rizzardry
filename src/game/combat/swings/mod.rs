@@ -262,13 +262,6 @@ struct Opens {
     attack: Entity,
 }
 
-/// An opened attack is announced.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Announces {
-    #[event_target]
-    attack: Entity,
-}
-
 /// An attack swings again, if it may.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 struct SwingsAgain {
@@ -518,8 +511,6 @@ fn pick(
         made.insert(Fury);
     }
     commands.trigger(Opens { attack });
-    commands.trigger(Announces { attack });
-    commands.trigger(SwingsAgain { attack });
     Ok(())
 }
 
@@ -579,50 +570,38 @@ pub fn close_in(
     Ok(())
 }
 
-/// An attack made keeps the fight going this round.
-fn count_attack(_: On<Opens>, mut fight: Single<&mut Round, With<Battle>>) {
-    fight.attacked(true);
-}
-
-/// A member under orders, and neither turned nor berserk, provokes whom
-/// they strike (retail `Combat.cpp:2238`).
-fn provoke(
+/// Open one attack: provoke, check surprise, count swings and announce it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn open(
     opens: On<Opens>,
     mut commands: Commands,
-    attacks: Query<(&AttackBy, &AttackAt, &LooksFor)>,
-    attackers: Query<(&Conditions, Has<Ordered>)>,
-) -> Result {
-    let (&AttackBy(actor), &AttackAt(target), &LooksFor(stance)) = attacks.get(opens.attack)?;
-    let (ailing, ordered) = attackers.get(actor)?;
-    // An attack at friends is a berserk one.
-    if ordered && stance == Stance::Hostile && !ailing.has(Condition::Turncoat) {
-        commands.trigger(Provocation { monster: target });
-    }
-    Ok(())
-}
-
-/// How an attack catches its target (section 3, retail
-/// `IsPartyLookingAwayFrom`): a seated member faces the way the formation
-/// says, anyone else its own front; only a touch or short blow can catch one
-/// unaware; a member keeping watch (defending, alive, not spent, nothing as
-/// bad as Webbed, not blind) who notices turns to face it instead; anyone
-/// else is caught if the attacker is exactly across from the way they face.
-/// An arm that ambushes strikes naturally whether or not the target faces
-/// it.
-#[allow(clippy::type_complexity)]
-fn catch(
-    opens: On<Opens>,
-    mut commands: Commands,
-    attacks: Query<(&AttackBy, &AttackAt, &AttackWith)>,
-    arms: Query<(&Reaches, Has<Ambushes>)>,
+    attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &LooksFor)>,
+    arms: Query<(
+        &Reaches,
+        Has<Ambushes>,
+        &Hand,
+        &Swings,
+        Has<Sword>,
+        Option<&Word>,
+        Option<&SoundClass>,
+    )>,
+    attackers: Query<(&Conditions, Has<Ordered>, Option<&Lightning>)>,
     mut targets: Query<(Option<&mut Spotted>, Option<&Ordered>, &Vitals, &Conditions, &Attributes)>,
     places: Places,
     mut formation: Single<&mut Formation>,
+    mut round: Single<&mut Round, With<Battle>>,
     mut rng: ResMut<GameRng>,
+    mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let attack = opens.attack;
-    let (&AttackBy(actor), &AttackAt(target), with) = attacks.get(attack)?;
-    let (reach, ambushes) = arms.get(with.arm)?;
+    let (&AttackBy(actor), &AttackAt(target), with, &LooksFor(stance)) = attacks.get(attack)?;
+    let (reach, ambushes, hand, swings, sword, word, sound) = arms.get(with.arm)?;
+    let (conditions, ordered, lightning) = attackers.get(actor)?;
+    // An attack at friends is a berserk one.
+    if ordered && stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
+        commands.trigger(Provocation { monster: target });
+    }
+    round.attacked(true);
     let attacker_on = places.of(target).quadrant(places.of(actor).feet);
     let facing = formation.facing(target).unwrap_or(crate::game::party::formation::Row::Front);
     let mut surprise = Surprise { unaware: false, natural: ambushes };
@@ -649,26 +628,6 @@ fn catch(
             surprise.unaware = facing.opposite() == Some(attacker_on);
         }
     }
-    commands.entity(attack).insert(Caught(surprise));
-    Ok(())
-}
-
-/// The swings an attack makes (section 4): `below(swings) + 1`, the
-/// weapon's extra swings added, at least one. A readied Lightning Strike
-/// adds 3 or 4 with a sword in the main hand when not slowed, and is used
-/// up by the main hand's first attack whether or not it adds any.
-fn count(
-    opens: On<Opens>,
-    mut commands: Commands,
-    attacks: Query<(&AttackBy, &AttackWith)>,
-    attackers: Query<(Option<&Lightning>, &Conditions)>,
-    arms: Query<(&Hand, &Swings, Has<Sword>)>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let attack = opens.attack;
-    let (&AttackBy(actor), with) = attacks.get(attack)?;
-    let (lightning, conditions) = attackers.get(actor)?;
-    let (hand, swings, sword) = arms.get(with.arm)?;
     let mut most = (rng.below(swings.most) as i32 + 1 + swings.extra).max(1) as u32;
     if let Some(&Lightning(level)) = lightning.filter(|_| hand.0 == WeaponSlot::Primary) {
         if sword && !conditions.has(Condition::Slowed) {
@@ -676,30 +635,16 @@ fn count(
         }
         commands.entity(actor).remove::<Lightning>();
     }
-    commands.entity(attack).insert(SwingCount { most, made: 0 });
-    Ok(())
-}
-
-/// The attack is announced (section 3): who strikes whom, how, with how many
-/// swings, and whether by surprise; a member's weapon is heard swung (retail
-/// `MakePCAttackSound`).
-fn announce(
-    announces: On<Announces>,
-    attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &Caught, &SwingCount)>,
-    arms: Query<(Option<&Word>, Option<&SoundClass>)>,
-    mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let (&AttackBy(attacker), &AttackAt(target), with, &Caught(surprise), count) =
-        attacks.get(announces.attack)?;
-    let (word, sound) = arms.get(with.arm)?;
+    commands.entity(attack).insert((Caught(surprise), SwingCount { most, made: 0 }));
     let how = match word {
         Some(&Word(word, named)) => Announcement::Monster { word, mode: with.mode, named },
         None => Announcement::Mode(with.mode),
     };
-    news.write(CombatNews::Attack { attacker, target, how, swings: count.most, surprise });
+    news.write(CombatNews::Attack { attacker: actor, target, how, swings: most, surprise });
     if word.is_none() {
         news.write(CombatNews::Swung { sound_class: sound.map(|sound| sound.0) });
     }
+    commands.trigger(SwingsAgain { attack });
     Ok(())
 }
 
@@ -1117,67 +1062,55 @@ fn answered(landed: On<Landed>, answers: Query<&AnswerTo>, mut commands: Command
 /// meant for, or a guard, is a hit of its attack, and what its blow did
 /// counts toward the attack's tally. Then Razor Cloak's answer, if one was
 /// made, is told on its own.
+#[allow(clippy::type_complexity)]
 fn tell(
     settling: On<Settling>,
-    swings: Query<(&SwingOf, &Fate, Option<&Strikes>, Option<&Blew>, Option<&Answered>)>,
-    mut attacks: Query<(&AttackBy, &mut Tally)>,
+    mut commands: Commands,
+    mut swings: Query<(
+        &SwingOf,
+        &Fate,
+        Option<&Strikes>,
+        Option<&mut Blew>,
+        Option<&mut Answered>,
+    )>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut Tally)>,
+    arms: Query<Option<&Trains>>,
+    trained: Query<(&Calling, &Abilities)>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (&SwingOf(attack), fate, strikes, blew, answered) = swings.get(settling.swing)?;
+    let (&SwingOf(attack), fate, strikes, blew, answered) = swings.get_mut(settling.swing)?;
     let Some(&Strikes(victim)) = strikes else { return Ok(()) };
-    let (&AttackBy(attacker), mut tally) = attacks.get_mut(attack)?;
-    let mut alone = |by, at, done: Option<&attack::Dealt>| {
-        let damage = done.map_or(0, |done| done.damage);
+    let (&AttackBy(attacker), with, mut tally) = attacks.get_mut(attack)?;
+    let mut alone = |by, at, done: Option<&mut attack::Dealt>| {
+        let damage = done.as_ref().map_or(0, |done| done.damage);
         news.write(CombatNews::Result { attacker: by, target: at, hits: 1, damage });
         if let Some(done) = done.filter(|done| !done.rest.is_empty()) {
-            news.write(CombatNews::Effects(done.rest.clone()));
+            news.write(CombatNews::Effects(std::mem::take(&mut done.rest)));
         }
     };
+    let trains = blew.is_some() && !matches!(fate, Fate::Astray { .. });
     match fate {
-        Fate::Astray { .. } => alone(attacker, victim, blew.map(|blew| &blew.0)),
+        Fate::Astray { .. } => alone(attacker, victim, blew.map(|blew| &mut blew.into_inner().0)),
         Fate::Reached { lands: true, .. } => {
             tally.hits += 1;
-            if let Some(Blew(done)) = blew {
-                tally.damage += done.damage;
-                tally.effects.extend(done.rest.iter().copied());
+            if let Some(mut blew) = blew {
+                tally.damage += blew.0.damage;
+                tally.effects.append(&mut blew.0.rest);
             }
         }
         _ => {}
     }
-    if let Some(Answered(done)) = answered {
-        alone(victim, attacker, Some(done));
+    if let Some(mut answered) = answered {
+        alone(victim, attacker, Some(&mut answered.0));
+    }
+    if trains {
+        for &skill in arms.get(with.arm)?.map_or(&[][..], |trains| trains.0) {
+            practise(attacker, skill, &trained, &mut commands);
+        }
     }
     Ok(())
 }
 
-/// A blow that did damage, not gone astray, trains the arm's skills
-/// (section 6).
-fn trains(
-    settling: On<Settling>,
-    mut commands: Commands,
-    swings: Query<(&SwingOf, &Fate, Has<Blew>)>,
-    attacks: Query<(&AttackBy, &AttackWith)>,
-    arms: Query<Option<&Trains>>,
-    trained: Query<(&Calling, &Abilities)>,
-) -> Result {
-    let (&SwingOf(attack), fate, blew) = swings.get(settling.swing)?;
-    if !blew || matches!(fate, Fate::Astray { .. }) {
-        return Ok(());
-    }
-    let (&AttackBy(actor), with) = attacks.get(attack)?;
-    for &skill in arms.get(with.arm)?.map_or(&[][..], |trains| trains.0) {
-        practise(actor, skill, &trained, &mut commands);
-    }
-    Ok(())
-}
-
-/// A settled swing costs its attacker stamina, landed or not, if its arm
-/// tires them (section 6): the draw (a punch `2 + below(3)`, a kick `3 +
-/// below(3)`, a weapon without a weight `3 + below(4)`, one of weight `w`
-/// `below(band) + 1 + band` with `band = w / 40 + 1`), doubled in a fury and
-/// again by disease, then scaled by the load (retail `FatigueCharacter`).
-/// One who carries no load (a monster) pays none.
-#[allow(clippy::type_complexity)]
 fn tire(
     settling: On<Settling>,
     mut commands: Commands,
@@ -1277,11 +1210,7 @@ fn finish_attack(
 pub(super) fn plugin(app: &mut App) {
     app.add_observer(seek)
         .add_observer(pick)
-        .add_observer(count_attack)
-        .add_observer(provoke)
-        .add_observer(catch)
-        .add_observer(count)
-        .add_observer(announce)
+        .add_observer(open)
         .add_observer(swing_again)
         .add_observer(fate)
         .add_observer(step_in)
@@ -1290,7 +1219,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(struck)
         .add_observer(blow)
         .add_observer(tell)
-        .add_observer(trains)
         .add_observer(tire)
         .add_observer(spend)
         .add_observer(finish_attack);
