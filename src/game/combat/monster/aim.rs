@@ -2,10 +2,11 @@
 //! makes of each body it considers, the aims each slot it weighs has, what
 //! each aim would take in, and whether an aim is worth casting.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::sight::MakesOutParty;
-use super::slot::{Area, CastAt, Range, Works};
+use super::slot::{Area, AtEnemies, CastAt, Range, Works};
 use crate::game::characters::{Conditions, Vitals};
 use crate::game::magic::aim::At;
 use crate::game::magic::castable::CastableSpell;
@@ -62,55 +63,14 @@ pub struct Toward(pub Stance);
 #[relationship(relationship_target = Proposals)]
 pub struct ProposedBy(pub Entity);
 
-/// The aims a consideration proposes; they go with it.
+/// Viable aims for a consideration; they go with it.
 #[derive(Component, Debug, Default)]
 #[relationship_target(relationship = ProposedBy, linked_spawn)]
 pub struct Proposals(Vec<Entity>);
 
 /// The slot an aim is of.
 #[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = SlotAims)]
 pub struct BySlot(pub Entity);
-
-/// The aims made of a slot; they go with it.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = BySlot, linked_spawn)]
-pub struct SlotAims(Vec<Entity>);
-
-/// A body an aim would take in.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = TakesIn)]
-pub struct TakenIn(pub Entity);
-
-/// The bodies an aim would take in.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = TakenIn, linked_spawn)]
-pub struct TakesIn(Vec<Entity>);
-
-/// Which body is taken in.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = Takings)]
-pub struct Taken(pub Entity);
-
-/// The aims that would take a body in; they go with it.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = Taken, linked_spawn)]
-pub struct Takings(Vec<Entity>);
-
-/// The body taken in would feel the spell (retail `MonsterSpellTargetOK`): a
-/// heal the hurt, a refresh the tired, a condition one without it, an
-/// enchantment one it is not laid on, a cure one bearing what it cures; a
-/// spell that does none of these anyone.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Feels;
-
-/// At least half of those the aim takes in would feel it, and one does.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Worth;
-
-/// The aim would take in a monster that stands with neither side.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Spoiled;
 
 /// A consideration weighs a slot: its aims are made.
 #[derive(EntityEvent, Clone, Copy, Debug)]
@@ -120,13 +80,6 @@ pub struct Weigh {
     pub considering: Entity,
 }
 
-/// An aim and all it takes in are made.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Made {
-    #[event_target]
-    aim: Entity,
-}
-
 /// What a monster considering makes of each of `bodies`.
 pub fn view(commands: &mut Commands, considering: Entity, bodies: impl Iterator<Item = Entity>) {
     for body in bodies {
@@ -134,18 +87,49 @@ pub fn view(commands: &mut Commands, considering: Entity, bodies: impl Iterator<
     }
 }
 
-/// An aim of a slot, taking in `bodies`.
-fn make(
-    commands: &mut Commands,
-    (considering, slot): (Entity, Entity),
-    at: Aim,
-    bodies: impl Iterator<Item = Entity>,
-) {
-    let aim = commands.spawn((ProposedBy(considering), BySlot(slot), At(at))).id();
-    for body in bodies {
-        commands.spawn((TakenIn(aim), Taken(body)));
+/// Score each affected body while evaluating a candidate. Only a viable
+/// proposal outlives that calculation; the list of affected bodies does not.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+pub(super) struct Aiming<'w, 's> {
+    slots: Query<'w, 's, (&'static CastableSpell, Option<&'static Works>, Has<AtEnemies>)>,
+    bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,
+    neutrals: Query<'w, 's, (&'static Side, &'static Vitals), With<Monster>>,
+    laid: crate::game::actors::Laid<'w, 's>,
+}
+
+impl Aiming<'_, '_> {
+    fn propose(
+        &self,
+        commands: &mut Commands,
+        (considering, slot, caster): (Entity, Entity, Entity),
+        at: Aim,
+        bodies: impl Iterator<Item = Entity>,
+    ) {
+        let Ok((CastableSpell(spell), works, at_enemies)) = self.slots.get(slot) else { return };
+        let (mut total, mut felt) = (0usize, 0usize);
+        for body in bodies {
+            if at_enemies
+                && body != caster
+                && self.neutrals.get(body).is_ok_and(|(side, vitals)| {
+                    side.own() == Stance::Neutral && !vitals.is_dead()
+                })
+            {
+                return;
+            }
+            total += 1;
+            if self.bodies.get(body).is_ok_and(|body_state| {
+                works.is_none_or(|works| {
+                    works.0.worthwhile(body_state, self.laid.has(body, spell.id))
+                })
+            }) {
+                felt += 1;
+            }
+        }
+        if felt != 0 && felt >= total.div_ceil(2) {
+            commands.spawn((ProposedBy(considering), BySlot(slot), At(at)));
+        }
     }
-    commands.trigger(Made { aim });
 }
 
 /// The monster sees a body it views, or not.
@@ -190,6 +174,7 @@ fn stand(
 pub(super) fn at_bodies(
     weigh: On<Weigh>,
     mut commands: Commands,
+    aiming: Aiming,
     slots: Query<(&CastAt, &Range)>,
     considering: Query<(&Considers, &Views)>,
     views: Query<(&Viewed, &Toward), With<Seen>>,
@@ -200,7 +185,12 @@ pub(super) fn at_bodies(
     let (&Considers(monster), viewed) = considering.get(parent)?;
     let side = match cast_at {
         CastAt::Itself => {
-            make(&mut commands, (parent, slot), Aim::Body(monster), [monster].into_iter());
+            aiming.propose(
+                &mut commands,
+                (parent, slot, monster),
+                Aim::Body(monster),
+                std::iter::once(monster),
+            );
             return Ok(());
         }
         CastAt::Friends => Stance::Friendly,
@@ -208,7 +198,12 @@ pub(super) fn at_bodies(
     };
     for (&Viewed(body), &Toward(stance)) in views.iter_many(viewed.iter()).flatten() {
         if stance == side && places.gap(monster, body) <= range {
-            make(&mut commands, (parent, slot), Aim::Body(body), [body].into_iter());
+            aiming.propose(
+                &mut commands,
+                (parent, slot, monster),
+                Aim::Body(body),
+                std::iter::once(body),
+            );
         }
     }
     Ok(())
@@ -223,6 +218,7 @@ pub(super) fn at_bodies(
 pub(super) fn at_areas(
     weigh: On<Weigh>,
     mut commands: Commands,
+    aiming: Aiming,
     slots: Query<(&CastableSpell, &Area, &Range)>,
     considering: Query<(&Considers, &Views)>,
     views: Query<(&Viewed, &Toward), With<Seen>>,
@@ -255,7 +251,7 @@ pub(super) fn at_areas(
                 }
             }
         });
-        make(&mut commands, (parent, slot), Aim::Body(foe), taken);
+        aiming.propose(&mut commands, (parent, slot, monster), Aim::Body(foe), taken);
     }
     Ok(())
 }
@@ -269,6 +265,7 @@ pub(super) fn at_areas(
 pub(super) fn at_groups(
     weigh: On<Weigh>,
     mut commands: Commands,
+    aiming: Aiming,
     slots: Query<&Range>,
     considering: Query<(&Considers, &Views)>,
     making_out: Query<(), With<MakesOutParty>>,
@@ -304,7 +301,7 @@ pub(super) fn at_groups(
             .then(|| members().find(|&body| places.gap(monster, body) <= range))
             .flatten();
         if let Some(first) = reached {
-            make(&mut commands, (parent, slot), Aim::Body(first), members());
+            aiming.propose(&mut commands, (parent, slot, monster), Aim::Body(first), members());
         }
     }
     Ok(())
@@ -315,6 +312,7 @@ pub(super) fn at_groups(
 pub(super) fn ahead(
     weigh: On<Weigh>,
     mut commands: Commands,
+    aiming: Aiming,
     slots: Query<&Range>,
     considering: Query<(&Considers, &Views)>,
     views: Query<(&Viewed, &Toward, Has<Seen>)>,
@@ -331,84 +329,12 @@ pub(super) fn ahead(
     };
     let reached = foes().any(|(&Viewed(foe), _, seen)| seen && places.gap(monster, foe) <= range);
     if reached {
-        let taken = foes().map(|(&Viewed(foe), ..)| foe).collect::<Vec<_>>();
-        make(&mut commands, (parent, slot), Aim::Ahead, taken.into_iter());
-    }
-    Ok(())
-}
-
-/// A body taken in feels the spell, or not.
-fn feel(
-    made: On<Add<Taken>>,
-    mut commands: Commands,
-    taken: Query<(&TakenIn, &Taken)>,
-    aims: Query<&BySlot>,
-    slots: Query<(&CastableSpell, Option<&Works>)>,
-    bodies: Query<(&Vitals, &Conditions)>,
-    laid: crate::game::actors::Laid,
-) -> Result {
-    let taking = made.entity;
-    let (&TakenIn(aim), &Taken(body)) = taken.get(taking)?;
-    let &BySlot(slot) = aims.get(aim)?;
-    let (CastableSpell(spell), works) = slots.get(slot)?;
-    let feels = bodies.get(body)?;
-    if works.is_none_or(|works| works.0.worthwhile(feels, laid.has(body, spell.id))) {
-        commands.entity(taking).insert(Feels);
-    }
-    Ok(())
-}
-
-/// An aim is worth casting when at least half of those it takes in would
-/// feel it, and one does (retail `MonsterSpellTargetOK` and
-/// `HalfSpellTargetsValid`). An aim taking in nobody is worth nothing.
-fn judge(
-    made: On<Made>,
-    mut commands: Commands,
-    aims: Query<Option<&TakesIn>>,
-    feeling: Query<Has<Feels>>,
-) -> Result {
-    let Some(taken) = aims.get(made.aim)? else { return Ok(()) };
-    let felt = feeling.iter_many(taken.iter()).flatten().filter(|&feels| feels).count();
-    if felt != 0 && taken.len().div_ceil(2) <= felt {
-        commands.entity(made.aim).insert(Worth);
-    }
-    Ok(())
-}
-
-/// An aim of a spell against enemies that would take in a living monster
-/// standing with neither side, other than the caster, is spoiled (retail
-/// `SpellAreaHitsNeutralMonster`).
-fn spoil(
-    made: On<Made>,
-    mut commands: Commands,
-    aims: Query<(&ProposedBy, &BySlot, Option<&TakesIn>)>,
-    against_enemies: Query<(), With<super::slot::AtEnemies>>,
-    considering: Query<&Considers>,
-    taken: Query<&Taken>,
-    neutrals: Query<(&Side, &Vitals), With<Monster>>,
-) -> Result {
-    let (&ProposedBy(parent), &BySlot(slot), takes) = aims.get(made.aim)?;
-    if !against_enemies.contains(slot) {
-        return Ok(());
-    }
-    let &Considers(monster) = considering.get(parent)?;
-    let takes = takes.into_iter().flat_map(|takes| takes.iter());
-    let neutral = taken.iter_many(takes).flatten().any(|&Taken(body)| {
-        body != monster
-            && neutrals
-                .get(body)
-                .is_ok_and(|(side, vitals)| side.own() == Stance::Neutral && !vitals.is_dead())
-    });
-    if neutral {
-        commands.entity(made.aim).insert(Spoiled);
+        let taken = foes().map(|(&Viewed(foe), ..)| foe);
+        aiming.propose(&mut commands, (parent, slot, monster), Aim::Ahead, taken);
     }
     Ok(())
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(see)
-        .add_observer(stand)
-        .add_observer(feel)
-        .add_observer(judge)
-        .add_observer(spoil);
+    app.add_observer(see).add_observer(stand);
 }

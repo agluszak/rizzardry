@@ -10,7 +10,7 @@
 //! and join the fight or open one ([`open_battle`]). NPC bodies keep to
 //! their roles.
 
-use super::monster::aim::{self, Considers, Proposals, Spoiled, Weigh, Worth};
+use super::monster::aim::{self, Considers, Proposals, Weigh};
 use super::monster::slot::{AtEnemies, Breath, Slots};
 use super::monster::special::SpecialReady;
 use super::*;
@@ -206,7 +206,6 @@ fn open_if_able(
         &crate::game::actors::arm::Furthest,
         Has<crate::game::actors::CanFight>,
     )>,
-    good: Query<(), (With<Worth>, Without<Spoiled>)>,
     party: Single<Entity, With<Party>>,
     places: Places,
     mut commands: Commands,
@@ -216,7 +215,7 @@ fn open_if_able(
     let can_act = |(&Considers(fighter), made): (&Considers, Option<&Proposals>)| {
         let (monster, reach, fit) = fighters.get(fighter).expect("a fighter is a monster");
         let close = reach.0.is_some_and(|r| r <= crate::content::species::Reach::Short);
-        let aimed = made.is_some_and(|aims| aims.iter().any(|aim| good.contains(aim)));
+        let aimed = made.is_some_and(|aims| !aims.is_empty());
         fit && (reach.reaches(places.gap(fighter, *party))
             || (close && monster.body.speed > 0.0)
             || aimed)

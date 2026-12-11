@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 
-use super::aim::{BySlot, Considers, Proposals, Spoiled, Weigh, Worth};
+use super::aim::{BySlot, Considers, Proposals, Weigh};
 use super::slot::{Breath, SlotOf, Slots, Weight};
 use super::{ClosesIn, PartyGap};
 use crate::content::spells::{MAX_POWER, SpellDefinition};
@@ -78,7 +78,7 @@ fn pick(
     picks: On<PicksSpell>,
     mut commands: Commands,
     deliberations: Query<(&Considers, &PartyGap, Option<&Proposals>)>,
-    aims: Query<(&BySlot, &At), (With<Worth>, Without<Spoiled>)>,
+    aims: Query<(&BySlot, &At)>,
     slots: Query<(&CastableSpell, &Weight), (With<SlotOf>, Without<Breath>)>,
     casters: Query<(&CastChance, &Furthest, &SpellBudget)>,
     mut rng: ResMut<GameRng>,

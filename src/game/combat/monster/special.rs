@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::aim::{BySlot, Considers, Proposals, Spoiled, Weigh, Worth};
+use super::aim::{BySlot, Considers, Proposals, Weigh};
 use super::slot::{Breath, Slots};
 use super::spell::WeighsSpells;
 use super::{ClosesIn, PartyGap};
@@ -122,7 +122,7 @@ fn aim_breath(
     breathes: On<ConeWeighed>,
     mut commands: Commands,
     made: Query<&Proposals>,
-    aims: Query<(&BySlot, &At), (With<Worth>, Without<Spoiled>)>,
+    aims: Query<(&BySlot, &At)>,
     breaths: Query<(), With<Breath>>,
     mut rng: ResMut<GameRng>,
 ) {
