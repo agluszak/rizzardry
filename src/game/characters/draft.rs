@@ -264,9 +264,7 @@ pub fn may_advance(
 fn advance(
     advance: On<Advance>,
     members: Query<(
-        &Calling,
-        &Experience,
-        &Vitals,
+        (&Identity, &Birth, &Calling, &Abilities, &Training, &SpellPicks, &Experience, &Vitals),
         Has<crate::game::party::roster::PartyMember>,
         Has<Becoming>,
     )>,
@@ -282,33 +280,24 @@ fn advance(
     mut commands: Commands,
 ) -> Result {
     let member = advance.member;
-    let (calling, experience, vitals, seated, choosing) = members.get(member)?;
+    let ((identity, birth, calling, abilities, training, picks, experience, vitals), seated, choosing) =
+        members.get(member)?;
     let busy = battle.is_some() || !busy.is_empty();
     if choosing || may_advance(busy, seated, (calling, experience, vitals)).is_err() {
         return Ok(());
     }
-    let profession = calling.profession;
-    let draft = commands
-        .entity(member)
-        .clone_and_spawn_with_opt_in(|builder| {
-            builder.allow::<(
-                Identity,
-                Birth,
-                Calling,
-                Abilities,
-                Training,
-                SpellPicks,
-                Experience,
-                Vitals,
-            )>();
-        })
-        .insert((Drafted, Becomes(member)))
-        .insert((Forced::default(), Allotted::default(), Picked::default()))
+    commands
+        .spawn((
+            identity.clone(),
+            *birth,
+            vitals.clone(),
+            Drafted,
+            Becomes(member),
+            level_up(calling.profession, (calling, abilities, training, picks, experience)),
+        ))
         .observe(follow)
         .observe(pick_learning)
-        .observe(accept)
-        .id();
-    commands.trigger(Follow { draft, profession });
+        .observe(accept);
     Ok(())
 }
 
@@ -335,6 +324,21 @@ fn follow(
     if !may_follow(profession, (birth, abilities, was)) {
         return Ok(());
     }
+    let preview = level_up(profession, (was, abilities, training, picks, experience));
+    commands.entity(draft).insert(preview);
+    Ok(())
+}
+
+fn level_up(
+    profession: Profession,
+    (was, abilities, training, picks, experience): (
+        &Calling,
+        &Abilities,
+        &Training,
+        &SpellPicks,
+        &Experience,
+    ),
+) -> impl Bundle {
     let mut calling = was.clone();
     calling.profession = profession;
     calling.levels[profession] += 1;
@@ -366,7 +370,7 @@ fn follow(
     if caster > 0 {
         picks.grant(profession, 1);
     }
-    commands.entity(draft).insert((
+    (
         calling,
         experience,
         abilities,
@@ -376,8 +380,7 @@ fn follow(
         forced,
         Allotted::default(),
         Picked::default(),
-    ));
-    Ok(())
+    )
 }
 
 /// Attributes fallen below one's own profession's minimums are a debt, paid
