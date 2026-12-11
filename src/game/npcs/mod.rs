@@ -197,7 +197,6 @@ impl Plugin for NpcPlugin {
             );
         app.add_message::<story::StoryTold>()
             .add_observer(body_killed)
-            .add_observer(story::dispatch)
             .add_observer(story::follow)
             .add_observer(story::slain)
             .add_observer(story::taken_up)

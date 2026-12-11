@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::conversation::PartyRemark;
 use super::story::{
-    Befalls, Consequence, FACTS, FitAct, PartyAct, Person, Reading, Readings, StoryAct, StoryFacts,
+    Consequence, FACTS, FitAct, PartyAct, Person, Reading, Readings, StoryAct, StoryFacts,
 };
 use super::{CompanionOf, People, story};
 use crate::content::items::ItemId;
@@ -92,7 +92,7 @@ pub(super) fn picked(
     let (character, can_fight, companion) = members.get(member)?;
     let table = &FACTS.chosen;
     let mut set = |name: &String, value| {
-        commands.trigger(Befalls(StoryAct::Fact(name.clone(), value).into()));
+        Consequence::Story(StoryAct::Fact(name.clone(), value)).apply(&mut commands);
     };
     for name in &table.clears {
         set(name, 0);
@@ -144,7 +144,7 @@ pub(super) fn pine(
             if character.gender == Gender::Male {
                 remarks.write(PartyRemark { event: SMITTEN, after: 0.0, speaker: Some(member) });
             }
-            commands.trigger(Befalls(StoryAct::Fact(table.smitten.clone(), 1).into()));
+            Consequence::Story(StoryAct::Fact(table.smitten.clone(), 1)).apply(&mut commands);
         }
     }
 }
@@ -183,7 +183,7 @@ pub(super) fn recur(
             continue;
         }
         for row in &again.rows {
-            commands.trigger(Befalls(row.clone()));
+            row.clone().apply(&mut commands);
         }
     }
 }
@@ -206,7 +206,7 @@ pub(super) fn parted(
             parted.spoken = true;
         } else if parted.spoken {
             for row in parted.rows.drain(..) {
-                commands.trigger(Befalls(row));
+                row.apply(&mut commands);
             }
             commands.entity(wait).despawn();
         }
@@ -226,7 +226,7 @@ pub(super) fn awaited(
         } else if awaited.fought && readings.answer(&awaited.reading, None, &story, &factions) != 0
         {
             for row in awaited.rows.drain(..) {
-                commands.trigger(Befalls(row));
+                row.apply(&mut commands);
             }
             commands.entity(wait).despawn();
         }

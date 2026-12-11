@@ -161,8 +161,8 @@ pub enum Reading {
 
 /// Something that setting a fact sets off (retail `HandleFactChange`): a
 /// row of `assets/tables/facts.ron`, where each kind is described. A row is
-/// of one of these groups, by what it is about; each group has one observer,
-/// which handles every row of it.
+/// of one of these groups, by what it is about; each group has a gameplay handler,
+/// which applies its rows.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Consequence {
@@ -187,12 +187,6 @@ pub enum Flow {
     Stays,
 }
 
-impl From<Flow> for Consequence {
-    fn from(row: Flow) -> Self {
-        Consequence::Flow(row)
-    }
-}
-
 /// What befalls the one body a script or an animation is about.
 #[derive(Clone, Debug, Deserialize)]
 pub enum BodyAct {
@@ -201,12 +195,6 @@ pub enum BodyAct {
     BodyAsleep(u32),
     BodyFacesParty,
     Engages(u32),
-}
-
-impl From<BodyAct> for Consequence {
-    fn from(row: BodyAct) -> Self {
-        Consequence::Body(row)
-    }
 }
 
 /// What befalls the story itself: its facts, the factions, the party's training.
@@ -223,12 +211,6 @@ pub enum StoryAct {
     FactionShift(Faction, i8),
     /// These befall after so many hours of the game's time.
     InHours(u64, Vec<Consequence>),
-}
-
-impl From<StoryAct> for Consequence {
-    fn from(row: StoryAct) -> Self {
-        Consequence::Story(row)
-    }
 }
 
 /// What befalls the level the party is in.
@@ -283,12 +265,6 @@ pub enum LevelAct {
     HostilesDie,
 }
 
-impl From<LevelAct> for Consequence {
-    fn from(row: LevelAct) -> Self {
-        Consequence::Level(row)
-    }
-}
-
 /// What befalls a named person, or the talk under way.
 #[derive(Clone, Debug, Deserialize)]
 pub enum PersonAct {
@@ -319,12 +295,6 @@ pub enum PersonAct {
     MemberRemarks(u16, u16),
 }
 
-impl From<PersonAct> for Consequence {
-    fn from(row: PersonAct) -> Self {
-        Consequence::Person(row)
-    }
-}
-
 /// What befalls the party's own.
 #[derive(Clone, Debug, Deserialize)]
 pub enum PartyAct {
@@ -349,12 +319,6 @@ pub enum PartyAct {
     AfterBattle(Reading, Vec<Consequence>),
 }
 
-impl From<PartyAct> for Consequence {
-    fn from(row: PartyAct) -> Self {
-        Consequence::Party(row)
-    }
-}
-
 /// What those of the party fit to speak say, and the chosen one freed.
 #[derive(Clone, Debug, Deserialize)]
 pub enum FitAct {
@@ -367,22 +331,10 @@ pub enum FitAct {
     AnotherRemarks { but: u16, event: u16 },
 }
 
-impl From<FitAct> for Consequence {
-    fn from(row: FitAct) -> Self {
-        Consequence::Fit(row)
-    }
-}
-
 /// The game ends.
 #[derive(Clone, Debug, Deserialize)]
 pub enum EndAct {
     Ends,
-}
-
-impl From<EndAct> for Consequence {
-    fn from(row: EndAct) -> Self {
-        Consequence::Ending(row)
-    }
 }
 
 /// What a device of a level does to the party and the level.
@@ -400,22 +352,10 @@ pub enum DeviceAct {
     HandItem(u16),
 }
 
-impl From<DeviceAct> for Consequence {
-    fn from(row: DeviceAct) -> Self {
-        Consequence::Device(row)
-    }
-}
-
 /// Something shoots at the party.
 #[derive(Clone, Debug, Deserialize)]
 pub enum Shooting {
     Shoots { from: Vec<String>, dice: (i32, i32, i32) },
-}
-
-impl From<Shooting> for Consequence {
-    fn from(row: Shooting) -> Self {
-        Consequence::Shooting(row)
-    }
 }
 
 /// Two devices close on what stands between them.
@@ -427,22 +367,10 @@ pub enum Crush {
     Crushes { low: String, high: String, spared: u32, prize: (u32, u32) },
 }
 
-impl From<Crush> for Consequence {
-    fn from(row: Crush) -> Self {
-        Consequence::Crush(row)
-    }
-}
-
 /// Something waits for a device to come to rest.
 #[derive(Clone, Debug, Deserialize)]
 pub enum Watch {
     WhenStill(String, Vec<Consequence>),
-}
-
-impl From<Watch> for Consequence {
-    fn from(row: Watch) -> Self {
-        Consequence::Watch(row)
-    }
 }
 
 /// When a fact's consequences follow: as it is set, as it is cleared, or
@@ -498,30 +426,27 @@ pub struct FactSet {
     pub value: u8,
 }
 
-/// One thing a fact set off, to be carried out by whoever it concerns.
-#[derive(Event, Clone, Debug)]
-pub(super) struct Befalls(pub(super) Consequence);
-
-/// Carry out each authored row in its own domain.
-pub(super) fn dispatch(befalls: On<Befalls>, mut commands: Commands) {
-    use super::{devices, scenes};
-    match befalls.0.clone() {
-        Consequence::Flow(Flow::If(reading, rows)) => {
-            commands.run_system_cached_with(befalls_if, (reading, rows))
+impl Consequence {
+    /// Queue the authored row directly with its domain. The row itself
+    /// isn't a gameplay occurrence; the rule it calls publishes those.
+    pub(super) fn apply(self, commands: &mut Commands) {
+        use super::{devices, scenes};
+        match self {
+            Self::Flow(Flow::If(reading, rows)) => {
+                commands.run_system_cached_with(befalls_if, (reading, rows))
+            }
+            Self::Story(row) => commands.run_system_cached_with(befalls_the_story, row),
+            Self::Level(row) => commands.run_system_cached_with(befalls_the_level, row),
+            Self::Person(row) => commands.run_system_cached_with(befalls_someone, row),
+            Self::Party(row) => commands.run_system_cached_with(scenes::befalls_the_party, row),
+            Self::Fit(row) => commands.run_system_cached_with(scenes::befalls_the_fit, row),
+            Self::Ending(_) => commands.run_system_cached(scenes::ends),
+            Self::Device(row) => commands.run_system_cached_with(devices::befalls_at_a_device, row),
+            Self::Shooting(row) => commands.run_system_cached_with(devices::shoots, row),
+            Self::Crush(row) => commands.run_system_cached_with(devices::crush_begins, row),
+            Self::Watch(row) => commands.run_system_cached_with(devices::watch, row),
+            Self::Body(_) | Self::Flow(Flow::Stays) => {}
         }
-        Consequence::Story(row) => commands.run_system_cached_with(befalls_the_story, row),
-        Consequence::Level(row) => commands.run_system_cached_with(befalls_the_level, row),
-        Consequence::Person(row) => commands.run_system_cached_with(befalls_someone, row),
-        Consequence::Party(row) => commands.run_system_cached_with(scenes::befalls_the_party, row),
-        Consequence::Fit(row) => commands.run_system_cached_with(scenes::befalls_the_fit, row),
-        Consequence::Ending(_) => commands.run_system_cached(scenes::ends),
-        Consequence::Device(row) => {
-            commands.run_system_cached_with(devices::befalls_at_a_device, row)
-        }
-        Consequence::Shooting(row) => commands.run_system_cached_with(devices::shoots, row),
-        Consequence::Crush(row) => commands.run_system_cached_with(devices::crush_begins, row),
-        Consequence::Watch(row) => commands.run_system_cached_with(devices::watch, row),
-        Consequence::Body(_) | Consequence::Flow(Flow::Stays) => {}
     }
 }
 
@@ -551,7 +476,7 @@ pub(super) fn follow(
             _ => None,
         });
     for row in unfold(rows.flatten(), Some(fact), &readings, &story, &factions) {
-        commands.trigger(Befalls(row.clone()));
+        row.clone().apply(&mut commands);
     }
 }
 
@@ -616,7 +541,7 @@ impl Bodies<'_, '_> {
                         self.commands.trigger(Provocation { monster });
                     }
                 }
-                row => self.commands.trigger(Befalls(row.clone())),
+                row => row.clone().apply(&mut self.commands),
             }
         }
     }
@@ -649,7 +574,7 @@ pub struct Faded {
 pub(super) fn faded(faded: On<Faded>, fades: Query<&Fading>, mut commands: Commands) -> Result {
     let fading = fades.get(faded.fade)?;
     for row in &fading.then {
-        commands.trigger(Befalls(row.clone()));
+        row.clone().apply(&mut commands);
     }
     commands.entity(faded.fade).despawn();
     Ok(())
@@ -665,7 +590,7 @@ fn befalls_if(
 ) {
     if readings.answer(&reading, None, &story, &factions) != 0 {
         for row in unfold(rows.iter(), None, &readings, &story, &factions) {
-            commands.trigger(Befalls(row.clone()));
+            row.clone().apply(&mut commands);
         }
     }
 }
@@ -701,7 +626,7 @@ pub(super) fn slain(
     let Some(monster) = monsters.get(died.entity)? else { return Ok(()) };
     let rows = FACTS.slain.get(&monster.species).into_iter().flatten();
     for row in unfold(rows, None, &readings, &story, &factions) {
-        commands.trigger(Befalls(row.clone()));
+        row.clone().apply(&mut commands);
     }
     Ok(())
 }
@@ -718,7 +643,7 @@ pub(super) fn taken_up(
     let item = items.get(taken.entity)?;
     let rows = FACTS.taken.get(&item.0.0).into_iter().flatten();
     for row in unfold(rows, None, &readings, &story, &factions) {
-        commands.trigger(Befalls(row.clone()));
+        row.clone().apply(&mut commands);
     }
     Ok(())
 }
@@ -771,7 +696,7 @@ pub(super) fn come_due(
             };
             if ready {
                 for row in due.rows.drain(..) {
-                    commands.trigger(Befalls(row));
+                    row.apply(&mut commands);
                 }
                 commands.entity(entity).despawn();
             }
@@ -1020,7 +945,7 @@ pub(super) fn befalls_the_level(
             if !choices.is_empty() {
                 let chosen = &choices[rng.below(choices.len() as u32) as usize];
                 for row in chosen {
-                    commands.trigger(Befalls(row.clone()));
+                    row.clone().apply(&mut commands);
                 }
             }
         }
@@ -1044,8 +969,8 @@ pub(super) fn befalls_the_level(
             let person = content.species.kind(*species).and_then(|kind| kind.npc);
             match (person, spots.path()) {
                 (Some(id), Some(map)) => {
-                    commands
-                        .trigger(Befalls(PersonAct::StandsHere(id.0, map, spot.clone()).into()));
+                    Consequence::Person(PersonAct::StandsHere(id.0, map, spot.clone()))
+                        .apply(&mut commands);
                 }
                 (None, _) => {
                     if let Some(level) = spots.level() {
@@ -1300,7 +1225,7 @@ fn depart(
     let rows = unfold(rows.into_iter().flatten(), None, readings, story, factions);
     let stays = rows.iter().any(|row| matches!(row, Consequence::Flow(Flow::Stays)));
     for row in rows {
-        commands.trigger(Befalls(row.clone()));
+        row.clone().apply(commands);
     }
     if !stays {
         leave(actor, people, commands);

@@ -42,9 +42,7 @@ use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::Monster;
 use crate::game::world::population::{Birth, MonsterBodies, Unborn};
 use crate::game::world::props::PropMotion;
-use crate::game::world::triggers::{
-    self, Activate, Activating, Device, DeviceNames, Perform, TriggerEffect,
-};
+use crate::game::world::triggers::{self, Activate, Device, DeviceNames, TriggerEffect};
 use avian3d::prelude::{ColliderAabb, Position};
 
 /// One case of a device's gate.
@@ -118,42 +116,26 @@ pub(super) fn gate_devices(
         let Some(gates) = gates else { continue };
         let cases = gates.devices.iter().find(|(gated, _)| gated.eq_ignore_ascii_case(&made.name));
         if let (Some((_, cases)), true) = (cases, names.named(&made.name) == Some(device)) {
-            commands.entity(device).insert(Gate(cases)).observe(ask);
+            commands.entity(device).insert(Gate(cases));
         }
     }
 }
 
-/// Whether a gate lets its device go on: its first case that holds decides,
-/// and sets off what follows, which befalls once the device is done. With
-/// none holding, it goes on.
-fn lets_through(
-    Gate(cases): &Gate,
-    readings: &Readings,
-    (story, factions): (&StoryFacts, &Factions),
-    commands: &mut Commands,
-) -> bool {
-    let holds = |case: &&Case| readings.answer(&case.when, None, story, factions) != 0;
-    let Some(case) = cases.iter().find(holds) else { return true };
-    if !case.then.is_empty() {
-        commands.spawn(Due::now(case.then.clone()));
+impl Gate {
+    /// Its first matching case decides what the device and story do.
+    pub(crate) fn lets_through(
+        &self,
+        readings: &Readings,
+        (story, factions): (&StoryFacts, &Factions),
+        commands: &mut Commands,
+    ) -> bool {
+        let holds = |case: &&Case| readings.answer(&case.when, None, story, factions) != 0;
+        let Some(case) = self.0.iter().find(holds) else { return true };
+        if !case.then.is_empty() {
+            commands.spawn(Due::now(case.then.clone()));
+        }
+        case.runs
     }
-    case.runs
-}
-
-/// A gated device is about to do its act: its gate decides. The gate's own
-/// observer, set with it.
-fn ask(
-    asking: On<Activating>,
-    gates: Query<&Gate>,
-    readings: Readings,
-    (story, factions): (Res<StoryFacts>, Res<Factions>),
-    mut commands: Commands,
-) -> Result {
-    let gate = gates.get(asking.device)?;
-    if lets_through(gate, &readings, (&story, &factions), &mut commands) {
-        commands.trigger(Perform { device: asking.device, doing: asking.doing });
-    }
-    Ok(())
 }
 
 /// A device that speaks for someone is used: if its gate lets it, they are
@@ -168,7 +150,7 @@ pub(super) fn speak(
     mut commands: Commands,
 ) -> Result {
     let (&NpcSpeaker(actor), gate) = speakers.get(used.device)?;
-    if gate.is_none_or(|gate| lets_through(gate, &readings, (&story, &factions), &mut commands)) {
+    if gate.is_none_or(|gate| gate.lets_through(&readings, (&story, &factions), &mut commands)) {
         commands.trigger(Begin { actor, quote: None, with_held: true });
     }
     Ok(())

@@ -85,7 +85,6 @@ fn scene(definition: NpcDefinition) -> Scene {
         .add_message::<crate::game::hits::Damaged>();
     install(&mut app);
     app.add_message::<crate::game::npcs::story::StoryTold>()
-        .add_observer(crate::game::npcs::story::dispatch)
         .add_observer(crate::game::npcs::story::follow);
     crate::game::npcs::trade::install(&mut app);
     let world = app.world_mut();

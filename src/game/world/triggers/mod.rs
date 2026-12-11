@@ -1,13 +1,8 @@
 //! Devices: the levers, doors, chests, fountains and places of a level that
 //! the party, the story or another device sets going (retail `Trigger`).
 //!
-//! Using one goes through events, in the order the original runs it: it is
-//! asked to go ([`Activate`]), picks the use its state calls for, lets the
-//! story have its say ([`Activating`]), carries out that use's act
-//! ([`Act`]), and once the act is done sounds, runs what it is linked to
-//! and settles ([`Committed`], [`Fired`]). Bevy carries a cascade of
-//! events out depth-first, so a relay's recipients run before it settles,
-//! as in the original.
+//! Activation chooses a use, checks its story gate and runs the act. A
+//! committed act runs its links before settling its own variables.
 
 pub(super) mod acts;
 mod spawn;
@@ -299,36 +294,9 @@ pub struct Activate {
     pub by: By,
 }
 
-/// A device is about to do what it was made to; whoever has a say in it
-/// (the story's [`Gate`]) may stop it, and otherwise it [`Perform`]s.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Activating {
-    #[event_target]
-    pub device: Entity,
-    pub doing: Doing,
-}
-
-/// A device carries out its chosen use.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Perform {
-    #[event_target]
-    pub device: Entity,
-    pub doing: Doing,
-}
-
-/// A device's act is done: it sounds and runs what it is linked to, then is
-/// [`Fired`].
+/// A device's act is done: it sounds and runs what it is linked to, then settles.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Committed {
-    #[event_target]
-    pub device: Entity,
-    pub doing: Doing,
-}
-
-/// A device settles after its act and its links: the level variable it
-/// changes, its message, and that it has fired.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Fired {
     #[event_target]
     pub device: Entity,
     pub doing: Doing,
@@ -361,13 +329,7 @@ pub enum Bid {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_observer(activate)
-        .add_observer(ungated)
-        .add_observer(perform)
-        .add_observer(committed)
-        .add_observer(fired)
-        .add_observer(bid)
-        .add_observer(hurt_party);
+    app.add_observer(activate).add_observer(committed).add_observer(bid).add_observer(hurt_party);
 }
 
 /// Which use a device's state calls for (retail `Trigger::SelectAction`).
@@ -524,29 +486,29 @@ fn activate(
             {
                 state.use_alternate = next;
             }
-            commands.trigger(Activating { device, doing: Doing { by, slot } });
+            commands.run_system_cached_with(perform, (device, Doing { by, slot }));
         }
     }
     Ok(())
 }
 
-/// A device nobody has a say in goes on.
-fn ungated(activating: On<Activating>, gated: Query<(), With<Gate>>, mut commands: Commands) {
-    if !gated.contains(activating.device) {
-        commands.trigger(Perform { device: activating.device, doing: activating.doing });
-    }
-}
-
-/// Execute the selected action without re-encoding its parameters as event types.
+/// Execute the selected use, if its story gate permits it.
 fn perform(
-    perform: On<Perform>,
-    devices: Query<(&Device, &LevelOwned, Has<super::containers::Container>)>,
+    In((device, doing)): In<(Entity, Doing)>,
+    devices: Query<(&Device, &LevelOwned, Has<super::containers::Container>, Option<&Gate>)>,
     definitions: super::level::OwnedDefinitions,
+    readings: crate::game::npcs::story::Readings,
+    (story, factions): (
+        Res<crate::game::npcs::story::StoryFacts>,
+        Res<crate::game::factions::Factions>,
+    ),
     mut commands: Commands,
 ) -> Result {
     use TriggerAction::*;
-    let (device, doing) = (perform.device, perform.doing);
-    let (device_definition, owner, container) = devices.get(device)?;
+    let (device_definition, owner, container, gate) = devices.get(device)?;
+    if gate.is_some_and(|gate| !gate.lets_through(&readings, (&story, &factions), &mut commands)) {
+        return Ok(());
+    }
     let named_definition = device_definition.authored(owner, &definitions)?;
     let chosen = doing.slot.get(named_definition);
     match chosen.action.clone() {
@@ -628,22 +590,22 @@ fn committed(
             commands.trigger(Activate { device: recipient, by: doing.by.linked(-1) });
         }
     }
-    commands.trigger(Fired { device, doing });
+    commands.run_system_cached_with(settle, (device, doing));
     Ok(())
 }
 
 /// A device settles: the variable it changes (a dial has set its own), the
 /// message of the use it carried out, and that it has fired.
-fn fired(
-    fired: On<Fired>,
+fn settle(
+    In((device, doing)): In<(Entity, Doing)>,
     mut devices: Query<(&Device, &mut TriggerState, &LevelOwned)>,
     definitions: super::level::OwnedDefinitions,
     mut levels: Query<(&Level, &mut LevelState)>,
     mut effects: MessageWriter<TriggerEffect>,
 ) -> Result {
-    let (device, mut state, owner) = devices.get_mut(fired.device)?;
+    let (device, mut state, owner) = devices.get_mut(device)?;
     let definition = device.authored(owner, &definitions)?;
-    let chosen = fired.doing.slot.get(definition);
+    let chosen = doing.slot.get(definition);
     let (level, mut variables) = levels.get_mut(owner.0)?;
     if let Some((name, change)) = &definition.state_change
         && !matches!(chosen.action, TriggerAction::Dial)
