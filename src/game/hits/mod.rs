@@ -207,16 +207,14 @@ fn arrive(
     bodies: Query<(), With<crate::game::characters::Vitals>>,
 ) -> Result {
     let mut deed = deeds.get_mut(arrival.deed)?;
-    let (due, waiting): (Vec<_>, _) = std::mem::take(&mut deed.arrivals)
-        .into_iter()
-        .partition(|(_, timer)| timer.as_ref().is_none_or(Timer::is_finished));
-    deed.arrivals = waiting;
+    let Deed { arrivals, party_reached, .. } = &mut *deed;
+    let due = arrivals.extract_if(.., |(_, timer)| timer.as_ref().is_none_or(Timer::is_finished));
     // One gone from the world while a missile flew at them is reached by
     // nothing.
-    for (victim, _) in due.into_iter().filter(|&(victim, _)| bodies.contains(victim)) {
+    for (victim, _) in due.filter(|&(victim, _)| bodies.contains(victim)) {
         commands.trigger(effects::Lands { deed: arrival.deed, victim, row: 0 });
-        if members.contains(victim) && !deed.party_reached {
-            deed.party_reached = true;
+        if members.contains(victim) && !*party_reached {
+            *party_reached = true;
             commands.trigger(effects::LandsOnParty { deed: arrival.deed });
         }
     }

@@ -106,12 +106,6 @@ impl Attributes {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Level(pub u32);
 
-/// Senses, Speed, Dexterity and Intelligence together, which weigh for an
-/// actor's blows and against those at it (retail SSDI): a figure written
-/// with its attributes.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Agility(pub i32);
-
 /// What tiredness takes off an actor's aim and armour, by the share of its
 /// stamina spent (retail `FatigueArmorPenalty`): a figure written as its
 /// stamina changes.
@@ -132,20 +126,10 @@ impl Fatigue {
     }
 }
 
-/// How well an actor presses a blow past a guard, or guards against one: its
-/// press less its fatigue, which tells half as much on one whose first
-/// weapon tires little.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Pressing(pub i32);
-
 /// A silence leaves it its Alchemy (retail `IsSpellBlockedForMonster`): a
 /// member with the skill, a monster of a kind that keeps it.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeepsAlchemy;
-
-/// It is blind: its aim past 10 is lost unless it fights blind.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Blinded;
 
 /// The level the strength of an actor's traits grows with: a monster's own
 /// level, written as it is made; the level in the profession followed now

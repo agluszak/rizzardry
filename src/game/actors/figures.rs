@@ -13,7 +13,7 @@ use super::modifiers::Modifiers;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
 use super::time::Mending;
 use super::{
-    Agility, Attributes, CasterLevels, Fatigue, Level, Mastery, MissileShield, Reduction,
+    Attributes, CasterLevels, Fatigue, Level, Mastery, MissileShield, Reduction,
     Resistances, Skills, TrainedMaxima, TrainedReduction, TrainedResistance, UsableSkills,
 };
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
@@ -95,13 +95,6 @@ pub(super) fn usable_skills(
     }
 }
 
-/// Agility follows the attributes.
-pub(super) fn agility(mut actors: Query<(&Attributes, &mut Agility), Changed<Attributes>>) {
-    for (a, mut agility) in &mut actors {
-        agility.set_if_neq(Agility(a.agility()));
-    }
-}
-
 /// Fatigue follows the share of stamina spent: 0 under half, then 5, 10, 20
 /// and 40 from 50, 70, 85 and 95 percent (retail `FatigueArmorPenalty`).
 pub(super) fn fatigue(mut actors: Query<(&Vitals, &mut Fatigue), Changed<Vitals>>) {
@@ -125,49 +118,6 @@ pub(super) fn eyes(
         let blinded = conditions.has(Condition::Blind) && !fights_blind;
         let now = super::Eyes::of(a[Attribute::Senses], nature.keen_sight, can_fight && !blinded);
         eyes.set_if_neq(now);
-    }
-}
-
-/// How well an actor presses a blow past a guard, or guards against one
-/// (retail `GetCharacterProtectionScore`, `GetMonsterProtectionScore`): its
-/// Speed, its first arm's rating and what its spells and conditions add to
-/// its aim, less its fatigue, which tells half as much when that arm is
-/// modern.
-#[allow(clippy::type_complexity)]
-pub(super) fn pressing(
-    mut actors: Query<(
-        &Attributes,
-        &super::AimBonus,
-        &Fatigue,
-        &super::arm::Arms,
-        &mut super::Pressing,
-    )>,
-    arms: Query<(&super::arm::Rating, Has<super::arm::Modern>)>,
-) {
-    for (a, bonus, fatigue, own, mut pressing) in &mut actors {
-        let first = own.entities().first().and_then(|&arm| arms.get(arm).ok());
-        let (rating, modern) = first.map_or((0, false), |(rating, modern)| (rating.0, modern));
-        let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
-        let press = a[Attribute::Speed] as i32 + rating + bonus.0;
-        pressing.set_if_neq(super::Pressing(press - tired));
-    }
-}
-
-/// Being blinded follows what ails it.
-pub(super) fn blind(
-    actors: Query<(Entity, &Conditions, Has<super::Blinded>), Changed<Conditions>>,
-    mut commands: Commands,
-) {
-    for (actor, conditions, was) in &actors {
-        match (conditions.has(Condition::Blind), was) {
-            (true, false) => {
-                commands.entity(actor).insert(super::Blinded);
-            }
-            (false, true) => {
-                commands.entity(actor).remove::<super::Blinded>();
-            }
-            _ => {}
-        }
     }
 }
 

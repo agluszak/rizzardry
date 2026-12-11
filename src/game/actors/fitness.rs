@@ -76,7 +76,7 @@ pub(super) fn plugin(app: &mut App) {
             crate::game::world::hostility::follow_side,
             (figures::follow_calling, figures::caster_levels),
             crate::game::magic::castable::repertoire,
-            (figures::attributes, figures::agility, figures::usable_skills),
+            (figures::attributes, figures::usable_skills),
             (crate::game::characters::draft::reseed, crate::game::characters::draft::give_back),
             (figures::skills, figures::keeps_alchemy).chain(),
             figures::spell_points,
@@ -85,7 +85,7 @@ pub(super) fn plugin(app: &mut App) {
             (figures::resistances, figures::reduction, figures::mending),
             (figures::trained_initiative_of, figures::initiative).chain(),
             figures::trait_arms,
-            (figures::eyes, figures::pressing, figures::blind, figures::aim_bonus),
+            (figures::eyes, figures::aim_bonus),
             (judge, super::time::tend, super::time::let_go),
         )
             .chain()

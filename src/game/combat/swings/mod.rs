@@ -35,9 +35,9 @@ use crate::game::actors::arm::{
     SoundClass, SureThrow, Swings, Sword, Tempo, Tires as TiresToSwing, Trains, Word,
 };
 use crate::game::actors::{
-    Abilities, Against, Agility, AimBonus, Armour, Attributes, Backstab, BlindFighting, Blinded,
+    Abilities, Against, AimBonus, Armour, Attributes, Backstab, BlindFighting,
     Block, CanFight, CanGuard, Fatigue, HitPlaces, KnockOut, Laying, Level, MissileShield,
-    Modifiers, Places, Pressing, Reduction, Skills, Unaware, Unseated, reaches,
+    Modifiers, Places, Reduction, Skills, Unaware, Unseated, reaches,
 };
 use crate::game::characters::{Calling, Condition, Conditions, Practise, Vitals, skill_available};
 use crate::game::data::Catalogs;
@@ -701,12 +701,19 @@ fn fate(
     attackers: Query<(
         &AimBonus,
         &Fatigue,
-        &Agility,
+        &Attributes,
         &Standing,
         Option<&BlindFighting>,
-        Has<Blinded>,
+        &Conditions,
     )>,
-    targets: Query<(&Armour, &Unaware, Has<Unseated>, &Agility, Has<PartyMember>, Has<CombatMove>)>,
+    targets: Query<(
+        &Armour,
+        &Unaware,
+        Has<Unseated>,
+        &Attributes,
+        Has<PartyMember>,
+        Has<CombatMove>,
+    )>,
     round: Single<&Round, With<Battle>>,
     difficulty: Res<Difficulty>,
     vitals: Query<&Vitals>,
@@ -721,7 +728,8 @@ fn fate(
     let (&AttackBy(actor), &AttackAt(target), with, mut caught) = attacks.get_mut(attack)?;
     let (reach, sure_throw, rating, modern) = arms.get(with.arm)?;
     let surprise = caught.0;
-    let (bonus, fatigue, agility, standing, own, blind) = attackers.get(actor)?;
+    let (bonus, fatigue, agility, standing, own, conditions) = attackers.get(actor)?;
+    let blind = conditions.has(Condition::Blind);
     let (armour, unaware, unseated, their_agility, member, walking) = targets.get(target)?;
     let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
     let surprised = 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
@@ -729,8 +737,8 @@ fn fate(
     let in_place = moving(member, walking, &round) && !unseated;
     let past = if surprise.any() { unaware.0 } else { 0 }
         + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
-    let aim =
-        base - 5 * (armour.total - past) + attack::agility_difference(agility.0, their_agility.0);
+    let agility = attack::agility_difference(agility.agility(), their_agility.agility());
+    let aim = base - 5 * (armour.total - past) + agility;
     let capped = |figure| {
         let blinded = attack::blind_cap(figure, blind, own.map(|fights| fights.0));
         difficulty.scale(blinded, standing.stance)
@@ -783,12 +791,14 @@ fn fate(
 /// takes the blow, tired `below(3) + 2` by it. Whom the swing strikes is then
 /// known.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step_in(
     guarding: On<Guarding>,
     mut commands: Commands,
     swings: Query<(&SwingOf, &Fate)>,
     mut attacks: Query<(&AttackBy, &AttackAt, &mut Caught)>,
-    pressing: Query<&Pressing>,
+    presses: Query<(&Attributes, &AimBonus, &Fatigue, Option<&Arms>)>,
+    arms: Query<(&Rating, Has<Modern>)>,
     wards: Query<&Guards>,
     mut guards: Query<(Has<CanGuard>, &GuardReach, &mut Interceptions)>,
     places: Places,
@@ -803,14 +813,23 @@ fn step_in(
         Fate::Reached { .. } => target,
         Fate::Astray { victim, .. } => victim,
     };
-    let pressed = pressing.get(actor)?.0
+    let pressure = |body| -> Result<i32> {
+        let (attributes, aim, fatigue, own) = presses.get(body)?;
+        let first = own.and_then(|arms| arms.entities().first());
+        let (rating, modern) = first
+            .and_then(|&arm| arms.get(arm).ok())
+            .map_or((0, false), |(rating, modern)| (rating.0, modern));
+        let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
+        Ok(attributes[Attribute::Speed] as i32 + rating + aim.0 - tired)
+    };
+    let pressed = pressure(actor)?
         + 10 * i32::from(caught.0.unaware)
         + 10 * i32::from(caught.0.natural);
     let at = places.of(ward);
     let mut stepping = Vec::new();
     for &guard in wards.get(ward).map_or(&[][..], |ward| ward.entities()) {
         let (able, reach, made) = guards.get(guard)?;
-        let chance = (pressing.get(guard)?.0 - pressed + 50).clamp(5, 95) as u32;
+        let chance = (pressure(guard)? - pressed + 50).clamp(5, 95) as u32;
         if able
             && reach.0.is_some_and(|reach| places.of(guard).gap(&at) <= reach.metres())
             && made.taken < made.allowed
@@ -840,10 +859,10 @@ fn land(
     swings: Query<(&SwingOf, &Fate, &Aim, Option<&Strikes>)>,
     attacks: Query<(&AttackBy, &AttackWith, &Caught)>,
     arms: Query<(&Rating, Has<FatiguePierces>, Option<&Loaded>, Option<&LandsOnParty>)>,
-    attackers: Query<(&AimBonus, &Fatigue, &Agility, &Standing)>,
+    attackers: Query<(&AimBonus, &Fatigue, &Attributes, &Standing)>,
     victims: Query<(
         (&HitPlaces, &Armour, &Against, &MissileShield),
-        (&Unaware, Has<Unseated>, &Agility, Has<PartyMember>, Has<CombatMove>),
+        (&Unaware, Has<Unseated>, &Attributes, Has<PartyMember>, Has<CombatMove>),
     )>,
     round: Single<&Round, With<Battle>>,
     difficulty: Res<Difficulty>,
@@ -883,7 +902,7 @@ fn land(
     let tired = if pierces_tired { fatigue.0 } else { 0 };
     let penetration = difficulty.scale(
         rating.0 + bonus.0 + attack::mode_penetration(by) - tired - 5 * at_place
-            + attack::agility_difference(agility.0, their_agility.0),
+            + attack::agility_difference(agility.agility(), their_agility.agility()),
         standing.stance,
     );
     let aside = attack::turned_aside(with.mode, shield.0, rng.below(100));
