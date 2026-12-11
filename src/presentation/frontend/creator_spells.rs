@@ -203,19 +203,18 @@ pub(super) fn refresh(
         Ref<crate::game::characters::Training>,
         Ref<crate::game::characters::Calling>,
         Ref<crate::game::characters::progression::SpellPicks>,
-        Option<Ref<crate::game::magic::castable::Castables>>,
+        Ref<crate::game::characters::draft::Picked>,
     )>,
-    known_spells: Query<&crate::game::magic::castable::CastableSpell>,
     mut commands: Commands,
 ) {
     let Some(draft) = session.mode.draft() else { return };
-    let (points, training, calling, granted, learned) =
+    let (points, training, calling, granted, picked) =
         drafts.get(draft).expect("the draft edited is a character");
     let figures_changed = points.is_changed()
         || training.is_changed()
         || calling.is_changed()
         || granted.is_changed()
-        || learned.as_ref().is_none_or(|learned| learned.is_changed());
+        || picked.is_changed();
     if !session.is_changed()
         && !art.is_changed()
         && !content.is_changed()
@@ -276,11 +275,7 @@ pub(super) fn refresh(
                 if label.value != value {
                     label.value = value;
                 }
-                let palette = known_spells
-                    .iter_many(learned.iter().flat_map(|learned| learned.iter()))
-                    .flatten()
-                    .any(|s| s.0.id == id)
-                    .then(|| art.selected.clone());
+                let palette = picked.contains(id).then(|| art.selected.clone());
                 if label.palette != palette {
                     label.palette = palette;
                 }

@@ -56,6 +56,23 @@ pub struct Allotted {
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picked(pub Vec<SpellId>);
 
+impl Picked {
+    pub fn spells(&self) -> impl Iterator<Item = SpellId> + '_ {
+        let returning = self.0.contains(&SpellId::SET_PORTAL).then_some(SpellId::RETURN_TO_PORTAL);
+        self.0.iter().copied().chain(returning)
+    }
+
+    pub fn contains(&self, spell: SpellId) -> bool {
+        self.0.contains(&pick_key(spell))
+    }
+
+    fn learn(&self, actor: Entity, content: &Catalogs, commands: &mut Commands) {
+        for id in self.spells() {
+            commands.spawn((CastableOf(actor), learned(&content.spells[id])));
+        }
+    }
+}
+
 /// The most an attribute or a skill takes of a pool: a third of it rounded
 /// up, at least 3, never more than the pool (retail `RecomputeAttributeLimits`,
 /// `RecomputeSkillLimits`).
@@ -262,7 +279,6 @@ fn advance(
         )>,
     >,
     battle: Option<Res<crate::game::combat::Battle>>,
-    known: (Query<&Castables>, Query<&CastableSpell, With<Learned>>),
     mut commands: Commands,
 ) -> Result {
     let member = advance.member;
@@ -292,13 +308,6 @@ fn advance(
         .observe(pick_learning)
         .observe(accept)
         .id();
-    // What they know, the draft knows.
-    let (owned, spells) = known;
-    for CastableSpell(spell) in
-        spells.iter_many(owned.get(member).into_iter().flat_map(|o| o.iter())).flatten()
-    {
-        commands.spawn((CastableOf(draft), learned(spell)));
-    }
     commands.trigger(Follow { draft, profession });
     Ok(())
 }
@@ -456,7 +465,7 @@ pub fn may_learn(
 /// A member gaining a level picks a spell they do not know that they may
 /// learn now, judged by what they were before this level's skill points
 /// (retail `CountRemainingSpellPoints`), while picks are left; one picked is
-/// given back. What they know follows ([`picks_known`]).
+/// given back.
 #[allow(clippy::type_complexity)]
 fn pick_learning(
     pick: On<Pick>,
@@ -497,32 +506,6 @@ fn pick_learning(
     Ok(())
 }
 
-/// A spell picked on a draft is known to it while it is picked: Set Portal
-/// brings Return to Portal with it.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct PickedSpell;
-
-/// What a draft knows follows what is picked on it.
-pub fn picks_known(
-    drafts: Query<(Entity, &Picked, Option<&Castables>), Changed<Picked>>,
-    picks: Query<(), With<PickedSpell>>,
-    content: If<Res<Catalogs>>,
-    mut commands: Commands,
-) {
-    for (draft, picked, owned) in &drafts {
-        for castable in owned.into_iter().flat_map(|owned| owned.iter()) {
-            if picks.contains(castable) {
-                commands.entity(castable).despawn();
-            }
-        }
-        let portal = picked.0.contains(&SpellId::SET_PORTAL).then_some(SpellId::RETURN_TO_PORTAL);
-        for id in picked.0.iter().copied().chain(portal) {
-            let spell = &content.spells[id];
-            commands.spawn((CastableOf(draft), learned(spell), PickedSpell));
-        }
-    }
-}
-
 /// A level-up draft is accepted.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Accept {
@@ -561,9 +544,7 @@ fn accept(
         &Becomes,
         (&Points, &Forced, &Allotted, &UsableSkills),
         (&Calling, &Experience, &Abilities, &Training, &SpellPicks, &Picked),
-        Option<&Castables>,
     )>,
-    picked_spells: Query<(), With<PickedSpell>>,
     mut members: Query<
         (&mut Calling, &mut Experience, &mut Abilities, &mut Training, &mut SpellPicks),
         (Without<Drafted>, Without<Becomes>),
@@ -575,7 +556,6 @@ fn accept(
         &Becomes(member),
         (points, forced, allotted, usable),
         (calling, experience, abilities, training, granted, picked),
-        owned,
     ) = drafts.get(accept.draft)?;
     if unfinished((points, forced, allotted), (abilities, training, usable)).is_some() {
         return Ok(());
@@ -587,11 +567,7 @@ fn accept(
     base.set_if_neq(*abilities);
     trained.set_if_neq(training.clone());
     left.set_if_neq(picks);
-    // What was picked, the member knows.
-    let owned = owned.into_iter().flat_map(|owned| owned.iter());
-    for castable in owned.filter(|&castable| picked_spells.contains(castable)) {
-        commands.entity(castable).remove::<PickedSpell>().insert(CastableOf(member));
-    }
+    picked.learn(member, &content, &mut commands);
     commands.trigger(crate::game::inventory::omnigun::Advanced { member });
     commands.entity(accept.draft).despawn();
     Ok(())
@@ -773,7 +749,7 @@ pub fn reseed(
 /// A new character picks one of the first-level spells of their books
 /// (spells the game has, below the original's own), while picks are left;
 /// one picked is given back; with all picks spent, the earliest picked but
-/// the last gives way (retail `SelectSpell`). What they know follows.
+/// the last gives way (retail `SelectSpell`).
 #[allow(clippy::type_complexity)]
 fn pick_first(
     pick: On<Pick>,
@@ -887,7 +863,7 @@ pub struct Join {
 fn join(
     join: On<Join>,
     drafts: Query<
-        (&Identity, &super::Birth, &Calling, &Training, &SpellPicks, &Picked, Option<&Castables>),
+        (&Identity, &super::Birth, &Calling, &Training, &SpellPicks, &Picked),
         With<Drafted>,
     >,
     content: Res<Catalogs>,
@@ -895,13 +871,10 @@ fn join(
     mut commands: Commands,
 ) -> Result {
     let Join { draft, party } = *join;
-    let (identity, birth, calling, training, granted, picked, owned) = drafts.get(draft)?;
-    // What they picked, they know.
-    for castable in owned.into_iter().flat_map(|owned| owned.iter()) {
-        commands.entity(castable).remove::<PickedSpell>();
-    }
+    let (identity, birth, calling, training, granted, picked) = drafts.get(draft)?;
     let picks = picks_left(granted, calling, &picked.0, &content)
         .ok_or("a joined character's picks hold")?;
+    picked.learn(draft, &content, &mut commands);
     let skills = Skills::affected(training, calling, &super::Conditions::default());
     let starting =
         crate::game::party::roster::starting_items(birth.race, calling.profession, &skills);
@@ -1017,7 +990,8 @@ mod tests {
         )>();
         let (identity, spent, sheet) = ready.get(world, draft).unwrap();
         assert_eq!(unready(identity, spent, sheet), None);
-        assert!(knows(world, draft, SpellId(16)));
+        assert!(world.get::<Picked>(draft).unwrap().contains(SpellId(16)));
+        assert!(!knows(world, draft, SpellId(16)), "a pick is not learned before joining");
     }
 
     /// A Priest whose experience has reached the goal gains a level: the

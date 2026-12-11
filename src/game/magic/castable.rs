@@ -17,6 +17,7 @@ use crate::content::spells::SpellDefinition;
 use crate::game::actors::{
     CasterLevels, KeepsAlchemy, Settle, Skills, Traits, UsableSkills, Written,
 };
+use crate::game::characters::draft::{Becomes, Picked};
 use crate::game::characters::{Calling, Condition, Conditions, Training};
 use crate::game::combat::monster::slot::{SlotOf, Slots};
 use crate::game::magic::may;
@@ -107,20 +108,26 @@ pub struct Known {
     pub dearest: u32,
 }
 
-/// What an actor knows follows the spells it has learned; one whose last is
-/// gone knows none.
+/// Count learned spells for actors, and include pending picks in draft previews.
 pub fn repertoire(
-    mut actors: Query<(Option<&Castables>, &mut Repertoire)>,
-    changed: Query<Entity, Changed<Castables>>,
+    mut actors: Query<(&mut Repertoire, Option<&Becomes>, Option<&Picked>)>,
+    owned: Query<&Castables>,
+    changed: Query<Entity, Or<(Changed<Castables>, Changed<Picked>)>>,
     mut emptied: RemovedComponents<Castables>,
     spells: Query<&CastableSpell, With<Learned>>,
+    content: Option<Res<crate::game::data::Catalogs>>,
 ) {
-    let touched: Vec<Entity> = changed.iter().chain(emptied.read()).collect();
-    for actor in touched {
-        let Ok((castables, mut written)) = actors.get_mut(actor) else { continue };
-        let castables = castables.into_iter().flat_map(|owned| owned.iter());
+    for actor in changed.iter().chain(emptied.read()) {
+        let Ok((mut written, draft, picked)) = actors.get_mut(actor) else { continue };
+        let caster = draft.map_or(actor, |draft| draft.0);
+        let castables = owned.get(caster).into_iter().flat_map(|owned| owned.iter());
+        let learned = spells.iter_many(castables).flatten().map(|spell| &spell.0);
+        let pending = picked
+            .into_iter()
+            .flat_map(Picked::spells)
+            .filter_map(|id| content.as_ref()?.spells.get(id));
         let mut known = Repertoire::default();
-        for CastableSpell(spell) in spells.iter_many(castables).flatten() {
+        for spell in learned.chain(pending) {
             if let Some(realm) = spell.realm {
                 let realm = &mut known.0[realm];
                 realm.count += 1;

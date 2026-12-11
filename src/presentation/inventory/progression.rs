@@ -471,7 +471,7 @@ fn refresh(
         &Becomes,
         (Ref<Points>, Ref<Forced>, Ref<Allotted>, Ref<Picked>),
         (Ref<Calling>, Ref<Abilities>, Ref<Training>, Ref<UsableSkills>),
-        (Ref<SpellPicks>, Option<Ref<Castables>>, &Traits, &Identity),
+        (Ref<SpellPicks>, &Traits, &Identity),
         Ref<crate::game::actors::CasterLevels>,
     )>,
     members: Query<(Option<&Castables>, &Skills)>,
@@ -490,7 +490,7 @@ fn refresh(
     };
     let (points, forced, allotted, picked) = spent;
     let (calling, abilities, training, usable) = sheet;
-    let (granted, learned, traits, identity) = learning;
+    let (granted, traits, identity) = learning;
     let draft_changed = points.is_changed()
         || forced.is_changed()
         || allotted.is_changed()
@@ -500,7 +500,6 @@ fn refresh(
         || training.is_changed()
         || usable.is_changed()
         || granted.is_changed()
-        || learned.as_ref().is_none_or(|learned| learned.is_changed())
         || levels.is_changed();
     let changed = draft_changed
         || editor.is_changed()
@@ -515,7 +514,7 @@ fn refresh(
         let owned = owned.into_iter().flat_map(|owned| owned.iter());
         known_spells.iter_many(owned).flatten().map(|spell| spell.0.id).collect()
     };
-    let (known, learned) = (ids(owned), ids(learned.as_deref()));
+    let known = ids(owned);
     let spells = &content.spells;
     let picks =
         picks_left(&granted, &calling, &picked.0, &content).map_or(0, |p| p.available(&calling));
@@ -554,7 +553,7 @@ fn refresh(
                 allotted.skills[s]
             ),
             Caption::Spell(s) => {
-                if learned.contains(&s) && !known.contains(&s) {
+                if picked.contains(s) {
                     "  Selected".into()
                 } else {
                     String::new()
@@ -581,7 +580,7 @@ fn refresh(
             }
             Action::Skill(s, false) => allotted.skills[s] > 0,
             Action::Spell(s) => {
-                (learned.contains(&s) && !known.contains(&s))
+                picked.contains(s)
                     || (picks > 0
                         && spells.get(s).is_some_and(|spell| {
                             let caster = (levels.followed, levels.caster_level(spell));
