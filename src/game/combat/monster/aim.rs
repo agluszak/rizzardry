@@ -44,13 +44,13 @@ impl Views {
 }
 
 #[derive(SystemParam)]
-pub(super) struct Perception<'w, 's> {
+pub(crate) struct Perception<'w, 's> {
     eyesight: super::sight::Eyesight<'w, 's>,
     standings: Query<'w, 's, &'static Standing>,
 }
 
 impl Perception<'_, '_> {
-    pub(super) fn view(&self, monster: Entity, bodies: impl Iterator<Item = Entity>) -> Views {
+    pub(crate) fn view(&self, monster: Entity, bodies: impl Iterator<Item = Entity>) -> Views {
         let Some(mine) = self.standings.get(monster).ok() else { return Views(Vec::new()) };
         Views(
             bodies
