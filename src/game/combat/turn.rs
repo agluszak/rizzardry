@@ -15,7 +15,7 @@ use super::{ACTION_SECONDS, Battle, Combatant, PartyMove, Pause, Round};
 use crate::content::characters::Trait;
 use crate::content::spells::SpellId;
 use crate::game::actors::Initiative;
-use crate::game::actors::arm::{Arms, AttacksARound, Hand, Reaches, Sword, Tempo, Wielding};
+use crate::game::actors::arm::{Arms, AttacksARound, Grip, Hand, Reaches, Sword, Tempo};
 use crate::game::characters::{Calling, Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::inventory::WeaponSlot;
@@ -300,15 +300,20 @@ fn member_takes_up(
 fn take_up_attacks(
     takes: On<TakesUpAttacks>,
     mut commands: Commands,
-    actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Wielding)>,
+    actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Arms)>,
+    hands: Query<(&Hand, &Grip)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let actor = takes.actor;
-    let (can_fight, own, tempo, wielding) = actors.get(actor)?;
+    let (can_fight, own, tempo, arms) = actors.get(actor)?;
     let Some(slot) = tempo.opening().filter(|_| can_fight) else { return Ok(()) };
+    let mut accepted = EnumMap::default();
+    for (&Hand(slot), grip) in hands.iter_many(arms.entities()).flatten() {
+        accepted[slot] = grip.weapon();
+    }
     commands.entity(actor).insert((
         AttacksLeft { left: tempo.attacks, due: slot },
-        AcceptedWith(wielding.0),
+        AcceptedWith(accepted),
         NextMoment(phase(&mut rng, own.0 + tempo.initiative[slot])),
     ));
     Ok(())
@@ -365,17 +370,18 @@ pub struct Decides {
 fn revalidate(
     moment: On<Moment>,
     mut commands: Commands,
-    actors: Query<(Has<crate::game::actors::CanFight>, &Wielding, Option<&AcceptedWith>)>,
+    actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AcceptedWith>)>,
+    hands: Query<(&Hand, &Grip)>,
 ) -> Result {
     let actor = moment.actor;
-    let (can_fight, wielding, accepted) = actors.get(actor)?;
+    let (can_fight, arms, accepted) = actors.get(actor)?;
     // The weapons accepted, or nothing where one was used up.
-    let weapons_hold = match accepted {
-        Some(accepted) => {
-            wielding.0.iter().all(|(slot, &now)| now.is_none() || now == accepted.0[slot])
-        }
-        None => true,
-    };
+    let weapons_hold = accepted.is_none_or(|accepted| {
+        let equipped = arms.into_iter().flat_map(|arms| arms.entities());
+        hands.iter_many(equipped).flatten().all(|(&Hand(slot), grip)| {
+            grip.weapon().is_none_or(|now| Some(now) == accepted.0[slot])
+        })
+    });
     if can_fight && weapons_hold {
         commands.trigger(Decides { actor });
     } else {

@@ -32,7 +32,7 @@ pub struct ArmOf(pub Entity);
 /// What an actor strikes with, in the order its arms were made.
 #[derive(Component, Debug, Default)]
 #[relationship_target(relationship = ArmOf, linked_spawn)]
-#[require(Wielding, Tempo, Furthest, GuardReach)]
+#[require(Tempo, Furthest, GuardReach)]
 pub struct Arms(Vec<Entity>);
 
 impl Arms {
@@ -775,11 +775,6 @@ fn kind_of_hand(
     Ok(())
 }
 
-/// The weapon each of an actor's hands strikes with, which its attacks are
-/// accepted with.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Wielding(pub EnumMap<WeaponSlot, Option<Entity>>);
-
 /// Each hand's attacks a round and initiative: the most of its arms'.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tempo {
@@ -819,24 +814,6 @@ impl Furthest {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GuardReach(pub Option<Reach>);
 
-/// What an actor's hands wield follows their grips.
-/// A monster's natural attacks grip nothing.
-fn wielding(
-    mut bearers: Query<(&Arms, &mut Wielding)>,
-    hands: Query<(&Hand, Option<&Grip>)>,
-) -> Result {
-    for (arms, mut wielding) in &mut bearers {
-        let mut now = EnumMap::default();
-        for &arm in arms.entities() {
-            if let (&Hand(slot), Some(grip)) = hands.get(arm)? {
-                now[slot] = grip.weapon();
-            }
-        }
-        wielding.set_if_neq(Wielding(now));
-    }
-    Ok(())
-}
-
 /// An actor's tempo follows its arms'.
 fn tempo_of_hands(
     mut bearers: Query<(&Arms, &mut Tempo)>,
@@ -860,15 +837,13 @@ fn furthest(
     arms: Query<(&Reaches, &AttacksARound)>,
 ) -> Result {
     for (own, mut furthest, mut guard) in &mut bearers {
-        let mut striking = Vec::new();
-        for &arm in own.entities() {
-            let (reaches, attacks) = arms.get(arm)?;
-            if attacks.0 > 0 {
-                striking.push(reaches.0);
-            }
-        }
-        furthest.set_if_neq(Furthest(striking.iter().copied().max()));
-        guard.set_if_neq(GuardReach(striking.first().copied()));
+        let mut striking = arms
+            .iter_many(own.entities())
+            .flatten()
+            .filter_map(|(reach, attacks)| (attacks.0 > 0).then_some(reach.0));
+        let first = striking.next();
+        furthest.set_if_neq(Furthest(first.into_iter().chain(striking).max()));
+        guard.set_if_neq(GuardReach(first));
     }
     Ok(())
 }
@@ -882,7 +857,7 @@ pub fn plugin(app: &mut App) {
             grip,
             (reach, modes, rolls, effects, handling, damage_percent),
             (to_hit, (rating, tempo, kind_of_hand, critical)).chain(),
-            (wielding, tempo_of_hands, furthest),
+            (tempo_of_hands, furthest),
         )
             .chain()
             .in_set(super::Written)
