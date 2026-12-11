@@ -66,7 +66,7 @@ pub struct EncounterGenerator {
     pub timer: Timer,
     interval: f32,
     chance: i32,
-    pub(crate) table: EncounterTable,
+    pub(crate) table: usize,
     harasses: bool,
 }
 
@@ -96,7 +96,7 @@ pub fn spawn_generators(
     commands.entity(level).insert((budget, Arrival::First));
     let generators = if encounters.held { &[][..] } else { &encounters.generators[..] };
     for definition in generators {
-        let Some(table) = &definition.table else { continue };
+        let Some(table) = definition.table else { continue };
         let (interval, chance) = if definition.uses_defaults {
             (f32::from(encounters.default_interval.max(0)), i32::from(encounters.default_chance))
         } else {
@@ -114,7 +114,7 @@ pub fn spawn_generators(
                 timer,
                 interval,
                 chance,
-                table: table.clone(),
+                table,
                 harasses: definition.harasses,
             },
             Transform::from_translation(definition.position),
@@ -305,22 +305,15 @@ pub struct Encounter {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_observer(admit_and_retire.run_if(not(resource_exists::<crate::game::combat::Battle>)))
-        .add_systems(
-            FixedPostUpdate,
-            (write_off_wiped_out, poll_generators)
-                .chain()
-                .after(avian3d::prelude::PhysicsSystems::Writeback)
-                .after(crate::game::time::pass_time)
-                .run_if(super::level::level_active)
-                .run_if(resource_exists::<crate::game::data::Catalogs>),
-        );
-}
-
-#[derive(Event)]
-struct EncounterDue {
-    generator: Entity,
-    forced: bool,
+    app.add_systems(
+        FixedPostUpdate,
+        (write_off_wiped_out, poll_generators)
+            .chain()
+            .after(avian3d::prelude::PhysicsSystems::Writeback)
+            .after(crate::game::time::pass_time)
+            .run_if(super::level::level_active)
+            .run_if(resource_exists::<crate::game::data::Catalogs>),
+    );
 }
 
 /// An encounter leaves the level: its group, its escorts ([`Escorts`]) and
@@ -416,7 +409,7 @@ fn poll_generators(
             generator.timer =
                 Timer::from_seconds(jittered(generator.interval, &mut rng), TimerMode::Once);
         }
-        commands.trigger(EncounterDue { generator: entity, forced });
+        commands.run_system_cached_with(admit_and_retire, (entity, forced));
     }
 }
 
@@ -463,23 +456,24 @@ impl Population<'_, '_> {
 /// forced, its spot is 70 to 400 m from the party and out of its sight; and
 /// at the limit, the overdue far from the party are retired first.
 fn admit_and_retire(
-    attempt: On<EncounterDue>,
+    In((entity, forced)): In<(Entity, bool)>,
     mut commands: Commands,
     generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
     budgets: Query<&EncounterBudget>,
     position: Single<&Position, With<PartyBody>>,
     talking: Query<(), With<crate::game::npcs::conversation::Conversation>>,
+    battle: Option<Res<crate::game::combat::Battle>>,
     population: Population,
     obstacles: WorldObstacles,
     clock: Res<GameClock>,
 ) -> Result {
-    let (generator, at, owner) = generators.get(attempt.generator)?;
+    let (generator, at, owner) = generators.get(entity)?;
     let budget = budgets.get(owner.0)?;
-    if !talking.is_empty() || !generator.enabled {
+    if battle.is_some() || !talking.is_empty() || !generator.enabled {
         return Ok(());
     }
     let eye = PartyBody::eye(*position);
-    if !attempt.forced
+    if !forced
         && (!(NEAREST..=FARTHEST).contains(&eye.distance(at.translation))
             || obstacles.clear(eye, at.translation + Vec3::Y * STEP_HEIGHT))
     {
@@ -501,7 +495,7 @@ fn admit_and_retire(
             }
         }
     }
-    commands.run_system_cached_with(spawn_encounter, (attempt.generator, attempt.forced));
+    commands.run_system_cached_with(spawn_encounter, (entity, forced));
     Ok(())
 }
 
@@ -521,6 +515,7 @@ fn spawn_encounter(
     characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::Npc>)>,
     obstacles: WorldObstacles,
     definitions: Res<Assets<MonsterBody>>,
+    level_data: super::level::OwnedDefinitions,
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
     clock: Res<GameClock>,
     difficulty: Res<Difficulty>,
@@ -547,7 +542,9 @@ fn spawn_encounter(
             (calling.level(), companion)
         }),
     ));
-    let Some(chosen) = choose_entry(&generator.table, party_level, night(&clock), &mut rng) else {
+    let Some(level) = level_data.of(owner) else { return Ok(()) };
+    let table = &level.encounters.tables[generator.table];
+    let Some(chosen) = choose_entry(table, party_level, night(&clock), &mut rng) else {
         return Ok(());
     };
     let species = &content.species;

@@ -204,7 +204,7 @@ pub struct Generator {
     pub position: Vec3,
     /// How far its timer had run, as a share of its interval.
     pub progress: f32,
-    pub table: Option<EncounterTable>,
+    pub table: Option<usize>,
 }
 
 /// What a generator may call up (retail `EncounterTables.dbs`).

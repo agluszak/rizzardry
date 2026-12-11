@@ -694,17 +694,21 @@ async fn level_encounters(
         .await
         .map_err(LoadError::from)
         .and_then(|bytes| Ok(super::encounters::read_tables(&bytes)?));
-    let generators = match &tables {
-        Ok(tables) => super::encounters::read_generators(state, tables)?,
-        // Without the tables, a level whose state has no generators needs
-        // none.
-        Err(_) => super::encounters::read_generators(state, &[])?,
+    let mut encounters = match tables {
+        Ok(tables) => super::encounters::read_generators(state, tables)?.unwrap_or_default(),
+        // Without the tables, a level whose state has no generators needs none.
+        Err(error) => {
+            if super::encounters::read_generators(state, Vec::new())?
+                .is_some_and(|encounters| !encounters.generators.is_empty())
+            {
+                return Err(error);
+            }
+            return Ok(default());
+        }
     };
-    let Some(mut encounters) = generators else { return Ok(default()) };
     if encounters.generators.is_empty() {
         return Ok(encounters);
     }
-    tables?;
     let levels =
         context.read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS)).await?;
     encounters.limits = super::encounters::read_limits(&levels, level)?

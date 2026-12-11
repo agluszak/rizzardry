@@ -19,8 +19,8 @@ use bevy::prelude::*;
 use super::interaction::{Confront, Guarded};
 use super::level::{Level, LevelOwned};
 use super::props::{PropMotion, PropPart};
-use crate::content::items::{Dice, ItemId};
-use crate::content::level::{Arrival, TriggerAction, TriggerSound, TriggerUse, VariableName};
+use crate::content::items::Dice;
+use crate::content::level::{Arrival, TriggerAction, TriggerUse, VariableName};
 use crate::game::characters::Vitals;
 use crate::game::hits::Damaged;
 use crate::game::items::Items;
@@ -80,24 +80,9 @@ pub enum Slot {
 #[derive(Component, Debug)]
 pub struct Recipients(pub Vec<Entity>);
 
-/// How near the party must stand to use it, from its prop's centre.
+/// The prop's centre, used when there is no solid part to measure to.
 #[derive(Component, Debug)]
-pub struct Reach {
-    range: (f32, f32),
-    centre: Vec3,
-}
-
-/// What it sounds like, and where; some sound as their act is done.
-#[derive(Component, Debug)]
-pub struct DeviceSound {
-    sound: TriggerSound,
-    at: Option<Vec3>,
-    on_commit: bool,
-}
-
-/// The item that unlocks its door.
-#[derive(Component, Debug)]
-pub struct Key(ItemId);
+pub struct Reach(Vec3);
 
 /// Only level-wide variables and visit state live on the level.
 #[derive(Component, Debug, Default)]
@@ -175,12 +160,10 @@ pub struct DoorState {
     pub locked: bool,
 }
 
-/// A dial: where it stands, and the level variable whose numbered copies
-/// say so.
+/// Where a dial stands.
 #[derive(Component, Clone, Debug, Default)]
 pub struct DialState {
     pub position: usize,
-    variable: Option<VariableName>,
 }
 
 /// On a level: its devices by their names. A name several share is the
@@ -376,7 +359,7 @@ fn activate(
         (Option<&Reach>, Option<&Children>),
         Has<NpcSpeaker>,
     )>,
-    mut doors: Query<(&mut DoorState, Option<&Key>)>,
+    mut doors: Query<&mut DoorState>,
     definitions: super::level::OwnedDefinitions,
     (recipients, motions): (Query<&Recipients>, Query<&PropMotion>),
     (levels, moving): (Query<&LevelState>, Query<(), With<PendingPartyMove>>),
@@ -406,8 +389,11 @@ fn activate(
             let distance = solid
                 .map(|(at, shape)| shape.distance_to_point(at.translation, at.rotation, eye, true))
                 .min_by(f32::total_cmp)
-                .unwrap_or_else(|| eye.distance(reach.centre));
-            if !freedom.free() || !ready || !(reach.range.0..=reach.range.1).contains(&distance) {
+                .unwrap_or_else(|| eye.distance(reach.0));
+            if !freedom.free()
+                || !ready
+                || !(named_definition.range.0..=named_definition.range.1).contains(&distance)
+            {
                 return Ok(());
             }
         }
@@ -449,10 +435,11 @@ fn activate(
         fallback()
     } else {
         let offered = items.held(party).and_then(|held| items.id(held));
-        let keyed = match &door {
-            Some((door, Some(Key(key)))) if door.locked => Some(offered == Some(*key)),
-            _ => None,
-        };
+        let keyed = door
+            .as_ref()
+            .filter(|door| door.locked)
+            .and(named_definition.door.and_then(|lock| lock.key))
+            .map(|key| offered == Some(key));
         match keyed {
             Some(false) => fallback(),
             None if guarded => Some(Selected::Guarded),
@@ -477,7 +464,7 @@ fn activate(
                 effects.write(TriggerEffect::Unsupported { device: named.name.clone(), code });
                 return Ok(());
             }
-            if keyed && let Some((door, _)) = &mut door {
+            if keyed && let Some(door) = &mut door {
                 door.locked = false;
                 commands.entity(device).remove::<Guarded>();
             }
@@ -573,17 +560,19 @@ fn perform(
 /// linked to before it settles.
 fn committed(
     committed: On<Committed>,
-    devices: Query<(&Device, &LevelOwned, Option<&DeviceSound>, Option<&Recipients>)>,
+    devices: Query<(&Device, &LevelOwned, Option<&Reach>, Option<&Recipients>)>,
     definitions: super::level::OwnedDefinitions,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
     let (device, doing) = (committed.device, committed.doing);
-    let (definition, owner, sound, recipients) = devices.get(device)?;
+    let (definition, owner, reach, recipients) = devices.get(device)?;
     let definition = definition.authored(owner, &definitions)?;
-    if let Some(DeviceSound { sound, at, on_commit: true }) = sound {
-        let (path, volume) = (sound.path.clone(), sound.volume);
-        effects.write(TriggerEffect::Sound { path, volume, at: *at });
+    if definition.sound_on_commit
+        && let Some(sound) = &definition.sound
+    {
+        let at = definition.place.or(reach.map(|reach| reach.0));
+        effects.write(TriggerEffect::Sound { path: sound.path.clone(), volume: sound.volume, at });
     }
     if definition.fire_linked {
         for &recipient in recipients.into_iter().flat_map(|r| &r.0) {

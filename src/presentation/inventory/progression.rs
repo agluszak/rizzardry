@@ -4,17 +4,14 @@
 use super::{InventoryArt, InventoryScreen};
 use crate::content::characters::{Attribute, Profession, Skill};
 use crate::content::spells::SpellId;
-use crate::game::actors::{Abilities, Skills, Traits, UsableSkills};
+use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::draft::{
-    Accept, Advance, Allot, Allotment, Allotted, Becomes, Follow, Forced, Pick, Picked, Points,
-    attributes_left, may_advance, may_follow, may_raise_attribute, may_raise_skill, picks_left,
+    Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Forced, Learning,
+    Pick, Picked, Points, Study, attributes_left, may_follow, may_raise_attribute, may_raise_skill,
     skills_left, unfinished,
 };
-use crate::game::characters::progression::SpellPicks;
-use crate::game::characters::{Birth, Calling, Experience, Identity, Training, Vitals};
+use crate::game::characters::{Birth, Calling, Identity, Training};
 use crate::game::data::Catalogs;
-use crate::game::magic::castable::{CastableSpell, Castables, Learned};
-use crate::game::party::roster::PartyMember;
 use crate::presentation::retail_controls::{ControlSkin, FocusRing, set_enabled};
 use crate::presentation::screen_art::{BitmapText, Picture, absolute};
 use bevy::input_focus::{
@@ -58,8 +55,7 @@ struct Cancel;
 enum Action {
     Profession,
     Page(Page),
-    Attribute(Attribute, bool),
-    Skill(Skill, bool),
+    Allocate(Allotment, bool),
     Spell(SpellId),
     Accept,
     Cancel,
@@ -69,8 +65,7 @@ enum Caption {
     Header,
     Remaining,
     Message,
-    Attribute(Attribute),
-    Skill(Skill),
+    Allocation(Allotment),
     Spell(SpellId),
 }
 #[derive(Component)]
@@ -150,26 +145,11 @@ fn offer(
     mut commands: Commands,
     screen: Option<Single<&InventoryScreen>>,
     mut buttons: Query<(Entity, Has<InteractionDisabled>, &mut Node), With<Open>>,
-    members: Query<(&Calling, &Experience, &Vitals, Has<PartyMember>)>,
-    busy: Query<
-        (),
-        Or<(
-            With<crate::game::world::level::Destination>,
-            With<crate::game::npcs::conversation::Conversation>,
-            With<crate::game::world::level::TravelQuestion>,
-        )>,
-    >,
-    battle: Option<Res<crate::game::combat::Battle>>,
+    advancement: Advancement,
     editors: Query<(), With<Editor>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    let busy = battle.is_some() || !busy.is_empty();
-    let ready = |member| {
-        members.get(member).is_ok_and(|(calling, experience, vitals, seated)| {
-            may_advance(busy, seated, (calling, experience, vitals)).is_ok()
-        })
-    };
-    let enabled = editors.is_empty() && screen.is_some_and(|s| ready(s.member));
+    let enabled = editors.is_empty() && screen.is_some_and(|s| advancement.ready(s.member));
     for (id, disabled, mut node) in &mut buttons {
         set_enabled(&mut commands, id, enabled, disabled);
         // Retail hides the offer altogether when advancement is unavailable.
@@ -258,8 +238,13 @@ fn open(
             ))
             .id();
         match page {
-            Page::Attributes => {
-                for a in EnumSet::<Attribute>::all() {
+            Page::Attributes | Page::Skills => {
+                let attributes = EnumSet::<Attribute>::all().into_iter().map(Allotment::Attribute);
+                let skills = EnumSet::<Skill>::all().into_iter().map(Allotment::Skill);
+                let entries = attributes
+                    .filter(|_| page == Page::Attributes)
+                    .chain(skills.filter(|_| page == Page::Skills));
+                for what in entries {
                     let row = commands
                         .spawn((
                             Node {
@@ -274,30 +259,10 @@ fn open(
                     let cell =
                         commands.spawn((Node { width: px(330), ..default() }, ChildOf(row))).id();
                     let text = label(&mut commands, cell, &art.font, "");
-                    commands.entity(text).insert(Caption::Attribute(a));
-                    button(&mut commands, row, &art, "-", Action::Attribute(a, false));
-                    button(&mut commands, row, &art, "+", Action::Attribute(a, true));
-                }
-            }
-            Page::Skills => {
-                for s in EnumSet::<Skill>::all() {
-                    let row = commands
-                        .spawn((
-                            Node {
-                                align_items: AlignItems::Center,
-                                column_gap: px(8),
-                                min_height: px(27),
-                                ..default()
-                            },
-                            ChildOf(list),
-                        ))
-                        .id();
-                    let cell =
-                        commands.spawn((Node { width: px(330), ..default() }, ChildOf(row))).id();
-                    let text = label(&mut commands, cell, &art.font, "");
-                    commands.entity(text).insert(Caption::Skill(s));
-                    button(&mut commands, row, &art, "-", Action::Skill(s, false));
-                    button(&mut commands, row, &art, "+", Action::Skill(s, true));
+                    commands.entity(text).insert(Caption::Allocation(what));
+                    for (up, sign) in [(false, "-"), (true, "+")] {
+                        button(&mut commands, row, &art, sign, Action::Allocate(what, up));
+                    }
                 }
             }
             Page::Spells => {
@@ -322,15 +287,11 @@ fn open(
     button(&mut commands, actions, &art, "Cancel", Action::Cancel);
     focus.set(profession, bevy::input_focus::FocusCause::Navigated);
 }
-/// The draft of the member the screen is over, if there is one.
-fn draft_of(drafts: &Query<(Entity, &Becomes)>, member: Entity) -> Option<Entity> {
-    drafts.iter().find(|(_, becomes)| becomes.0 == member).map(|(draft, _)| draft)
-}
 fn cancel(
     event: On<Start<Cancel>>,
     mut commands: Commands,
     editors: Query<&Editor>,
-    drafts: Query<(Entity, &Becomes)>,
+    drafts: Query<&Becoming>,
     mut focus: ResMut<InputFocus>,
     offer: Option<Single<Entity, With<Open>>>,
 ) {
@@ -338,7 +299,7 @@ fn cancel(
         focus.set(button, bevy::input_focus::FocusCause::Navigated);
     }
     if let Ok(editor) = editors.get(event.context)
-        && let Some(draft) = draft_of(&drafts, editor.member)
+        && let Ok(draft) = drafts.get(editor.member).map(Becoming::draft)
     {
         commands.entity(draft).despawn();
     }
@@ -350,7 +311,7 @@ fn press(
     mut commands: Commands,
     actions: Query<&Action>,
     editor: Single<(Entity, &mut Editor)>,
-    drafts: Query<(Entity, &Becomes)>,
+    drafts: Query<&Becoming>,
     sheets: Query<(
         (&Points, &Forced, &Allotted),
         (&Abilities, &Training, &UsableSkills),
@@ -363,7 +324,7 @@ fn press(
     let action = actions.get(event.entity)?;
     let (id, mut editor) = editor.into_inner();
     editor.message.clear();
-    let Some(draft) = draft_of(&drafts, editor.member) else { return Ok(()) };
+    let Ok(draft) = drafts.get(editor.member).map(Becoming::draft) else { return Ok(()) };
     match *action {
         Action::Cancel => {
             if let Some(button) = offer.map(Single::into_inner) {
@@ -395,12 +356,7 @@ fn press(
                 commands.trigger(Follow { draft, profession });
             }
         }
-        Action::Attribute(a, up) => {
-            commands.trigger(Allot { draft, what: Allotment::Attribute(a), up });
-        }
-        Action::Skill(s, up) => {
-            commands.trigger(Allot { draft, what: Allotment::Skill(s), up });
-        }
+        Action::Allocate(what, up) => commands.trigger(Allot { draft, what, up }),
         Action::Spell(spell) => commands.trigger(Pick { draft, spell }),
     }
     Ok(())
@@ -413,30 +369,17 @@ fn press(
 fn follow_draft(
     mut commands: Commands,
     mut editors: Query<(Entity, &mut Editor)>,
-    drafts: Query<(Entity, &Becomes)>,
-    members: Query<(&Calling, &Experience, &Vitals, Has<PartyMember>)>,
-    busy: Query<
-        (),
-        Or<(
-            With<crate::game::world::level::Destination>,
-            With<crate::game::npcs::conversation::Conversation>,
-            With<crate::game::world::level::TravelQuestion>,
-        )>,
-    >,
-    battle: Option<Res<crate::game::combat::Battle>>,
+    drafts: Query<&Becoming>,
+    advancement: Advancement,
     mut focus: ResMut<InputFocus>,
     offer: Option<Single<Entity, With<Open>>>,
 ) {
-    let busy = battle.is_some() || !busy.is_empty();
     for (id, mut editor) in &mut editors {
-        if draft_of(&drafts, editor.member).is_some() {
+        if drafts.contains(editor.member) {
             continue;
         }
         let member = editor.member;
-        let ready = members.get(member).is_ok_and(|(calling, experience, vitals, seated)| {
-            may_advance(busy, seated, (calling, experience, vitals)).is_ok()
-        });
-        if std::mem::take(&mut editor.again) && ready {
+        if std::mem::take(&mut editor.again) && advancement.ready(member) {
             commands.trigger(Advance { member });
             continue;
         }
@@ -467,15 +410,17 @@ fn scroll_to_focus(
 fn refresh(
     mut commands: Commands,
     editor: Single<Ref<Editor>>,
+    planning: Query<&Becoming>,
     drafts: Query<(
-        &Becomes,
-        (Ref<Points>, Ref<Forced>, Ref<Allotted>, Ref<Picked>),
-        (Ref<Calling>, Ref<Abilities>, Ref<Training>, Ref<UsableSkills>),
-        (Ref<SpellPicks>, &Traits, &Identity),
-        Ref<crate::game::actors::CasterLevels>,
+        Learning,
+        Ref<Points>,
+        Ref<Forced>,
+        Ref<Picked>,
+        Ref<Abilities>,
+        Ref<UsableSkills>,
+        Ref<Identity>,
     )>,
-    members: Query<(Option<&Castables>, &Skills)>,
-    known_spells: Query<&CastableSpell, With<Learned>>,
+    study: Study,
     content: If<Res<Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
     mut captions: Query<(&Caption, &mut BitmapText)>,
@@ -483,25 +428,18 @@ fn refresh(
     mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
 ) {
-    let Some((_, spent, sheet, learning, levels)) =
-        drafts.iter().find(|(becomes, ..)| becomes.0 == editor.member)
+    let Ok((plan, points, forced, picked, abilities, usable, identity)) =
+        planning.get(editor.member).and_then(|draft| drafts.get(draft.draft()))
     else {
         return;
     };
-    let (points, forced, allotted, picked) = spent;
-    let (calling, abilities, training, usable) = sheet;
-    let (granted, traits, identity) = learning;
-    let draft_changed = points.is_changed()
+    let changed = plan.changed()
+        || points.is_changed()
         || forced.is_changed()
-        || allotted.is_changed()
         || picked.is_changed()
-        || calling.is_changed()
         || abilities.is_changed()
-        || training.is_changed()
         || usable.is_changed()
-        || granted.is_changed()
-        || levels.is_changed();
-    let changed = draft_changed
+        || identity.is_changed()
         || editor.is_changed()
         || content.is_changed()
         || strings.is_changed()
@@ -509,17 +447,9 @@ fn refresh(
     if !changed {
         return;
     }
-    let (owned, standing) = members.get(editor.member).expect("the one edited is a member");
-    let ids = |owned: Option<&Castables>| -> Vec<crate::content::spells::SpellId> {
-        let owned = owned.into_iter().flat_map(|owned| owned.iter());
-        known_spells.iter_many(owned).flatten().map(|spell| spell.0.id).collect()
-    };
-    let known = ids(owned);
-    let spells = &content.spells;
-    let picks =
-        picks_left(&granted, &calling, &picked.0, &content).map_or(0, |p| p.available(&calling));
-    // Spells are judged by the skills as they were before this level's
-    // points (retail `CountRemainingSpellPoints`).
+    let (calling, training, allotted) = (&plan.calling, &plan.training, &plan.allotted);
+    let budget = study.budget(&plan, &picked);
+    let picks = budget.as_ref().map_or(0, |budget| budget.available(calling));
     let name = |index, fallback: String| {
         strings.table().and_then(|t| t.get(index)).map_or(fallback, str::to_owned)
     };
@@ -537,15 +467,15 @@ fn refresh(
             ),
             Caption::Remaining => format!(
                 "Remaining: {} attributes, {} skills, {} spell picks",
-                attributes_left(&points, &forced, &allotted),
-                skills_left(&points, &allotted),
+                attributes_left(&points, &forced, allotted),
+                skills_left(&points, allotted),
                 picks
             ),
             Caption::Message => editor.message.clone(),
-            Caption::Attribute(a) => {
+            Caption::Allocation(Allotment::Attribute(a)) => {
                 format!("{a:?}: {} (+{})", abilities.0[a], forced.0[a] + allotted.attributes[a])
             }
-            Caption::Skill(s) => format!(
+            Caption::Allocation(Allotment::Skill(s)) => format!(
                 "{}: {} (+{})",
                 name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
                 training.0[s],
@@ -570,29 +500,17 @@ fn refresh(
     }
     for (id, action, disabled, mut color) in &mut actions {
         let enabled = match *action {
-            Action::Attribute(a, true) => {
-                may_raise_attribute((&points, &forced, &allotted), &abilities, a)
+            Action::Allocate(Allotment::Attribute(a), true) => {
+                may_raise_attribute((&points, &forced, allotted), &abilities, a)
             }
-            Action::Attribute(a, false) => allotted.attributes[a] > 0,
-            Action::Skill(s, true) => {
-                may_raise_skill((&points, &allotted), (&training, &usable), s)
+            Action::Allocate(Allotment::Attribute(a), false) => allotted.attributes[a] > 0,
+            Action::Allocate(Allotment::Skill(s), true) => {
+                may_raise_skill((&points, allotted), (training, &usable), s)
             }
-            Action::Skill(s, false) => allotted.skills[s] > 0,
+            Action::Allocate(Allotment::Skill(s), false) => allotted.skills[s] > 0,
             Action::Spell(s) => {
                 picked.contains(s)
-                    || (picks > 0
-                        && spells.get(s).is_some_and(|spell| {
-                            let caster = (levels.followed, levels.caster_level(spell));
-                            !known.contains(&s)
-                                && crate::game::magic::can_learn(
-                                    (&calling, traits.0, |skill| {
-                                        training.0[skill] - allotted.skills[skill]
-                                    }),
-                                    standing,
-                                    caster,
-                                    spell,
-                                )
-                        }))
+                    || budget.as_ref().is_some_and(|budget| study.may_pick(&plan, budget, s))
             }
             _ => true,
         };

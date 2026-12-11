@@ -165,22 +165,18 @@ impl MonsterBodies {
         species: &MonsterCatalog,
         assets: &AssetServer,
     ) -> Self {
-        let encountered: Vec<u32> = geometry
+        let encountered = geometry
             .encounters
             .generators
             .iter()
-            .flat_map(|generator| generator.table.iter().flat_map(|table| &table.entries))
-            .map(|entry| entry.species)
-            .collect();
-        let companions: Vec<u32> = encountered
-            .iter()
-            .map(|&id| &species[id])
-            .flat_map(|kind| kind.companions.iter().flatten().map(|&(id, _)| id))
-            .collect();
-        let mut spawnable: Vec<u32> =
-            geometry.monsters.iter().map(|placed| placed.species).collect();
-        spawnable.extend(encountered);
-        spawnable.extend(companions);
+            .filter_map(|generator| generator.table)
+            .flat_map(|table| &geometry.encounters.tables[table].entries)
+            .flat_map(|entry| {
+                std::iter::once(entry.species)
+                    .chain(species[entry.species].companions.iter().flatten().map(|&(id, _)| id))
+            });
+        let mut spawnable: Vec<_> =
+            geometry.monsters.iter().map(|placed| placed.species).chain(encountered).collect();
         spawnable.extend(crate::game::magic::workings::ELEMENTALS);
         let mut next = 0;
         while let Some(&id) = spawnable.get(next) {

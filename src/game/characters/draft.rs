@@ -32,6 +32,12 @@ pub struct Becomes(pub Entity);
 #[relationship_target(relationship = Becomes, linked_spawn)]
 pub struct Becoming(Entity);
 
+impl Becoming {
+    pub fn draft(&self) -> Entity {
+        self.0
+    }
+}
+
 /// The points granted to spend: 60 less what the profession's minimums cost
 /// and 15 to make a character, 6 and 9 for a level.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,36 +245,18 @@ pub struct Advance {
     pub member: Entity,
 }
 
-/// What may keep a member from gaining a level now: a fight, a conversation,
-/// travel, not being in the party, or not being ready.
-pub fn may_advance(
-    busy: bool,
-    seated: bool,
-    (calling, experience, vitals): (&Calling, &Experience, &Vitals),
-) -> Result<(), &'static str> {
-    if busy {
-        return Err("Finish the current encounter or journey first.");
-    }
-    if !seated {
-        return Err("This character is no longer in the party.");
-    }
-    if !super::progression::ready(calling, experience, vitals) {
-        return Err("This character is not ready to gain a level.");
-    }
-    Ok(())
-}
-
-/// The draft of a member gaining a level: a copy of what they are, made to
-/// follow their profession.
-#[allow(clippy::type_complexity)]
-fn advance(
-    advance: On<Advance>,
-    members: Query<(
-        (&Identity, &Birth, &Calling, &Abilities, &Training, &SpellPicks, &Experience, &Vitals),
-        Has<crate::game::party::roster::PartyMember>,
-        Has<Becoming>,
-    )>,
+/// The same live eligibility drives opening a draft and offering the player a level.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Advancement<'w, 's> {
+    members: Query<
+        'w,
+        's,
+        (&'static Calling, &'static Experience, &'static Vitals),
+        (With<crate::game::party::roster::PartyMember>, Without<Becoming>),
+    >,
     busy: Query<
+        'w,
+        's,
         (),
         Or<(
             With<crate::game::world::level::Destination>,
@@ -276,19 +264,43 @@ fn advance(
             With<crate::game::world::level::TravelQuestion>,
         )>,
     >,
-    battle: Option<Res<crate::game::combat::Battle>>,
+    battle: Option<Res<'w, crate::game::combat::Battle>>,
+}
+
+impl Advancement<'_, '_> {
+    pub fn ready(&self, member: Entity) -> bool {
+        self.battle.is_none()
+            && self.busy.is_empty()
+            && self.members.get(member).is_ok_and(|(calling, experience, vitals)| {
+                super::progression::ready(calling, experience, vitals)
+            })
+    }
+}
+
+/// The draft of a member gaining a level: a copy of what they are, made to
+/// follow their profession.
+#[allow(clippy::type_complexity)]
+fn advance(
+    advance: On<Advance>,
+    eligibility: Advancement,
+    members: Query<(
+        &Identity,
+        &Birth,
+        &Calling,
+        &Abilities,
+        &Training,
+        &SpellPicks,
+        &Experience,
+        &Vitals,
+    )>,
     mut commands: Commands,
 ) -> Result {
     let member = advance.member;
-    let (
-        (identity, birth, calling, abilities, training, picks, experience, vitals),
-        seated,
-        choosing,
-    ) = members.get(member)?;
-    let busy = battle.is_some() || !busy.is_empty();
-    if choosing || may_advance(busy, seated, (calling, experience, vitals)).is_err() {
+    if !eligibility.ready(member) {
         return Ok(());
     }
+    let (identity, birth, calling, abilities, training, picks, experience, vitals) =
+        members.get(member)?;
     commands
         .spawn((
             identity.clone(),
@@ -443,50 +455,74 @@ pub fn picks_left(
     Some(picks)
 }
 
-/// A member gaining a level picks a spell they do not know that they may
-/// learn now, judged by what they were before this level's skill points
-/// (retail `CountRemainingSpellPoints`), while picks are left; one picked is
-/// given back.
-#[allow(clippy::type_complexity)]
+#[derive(bevy::ecs::query::QueryData)]
+pub struct Learning {
+    pub member: &'static Becomes,
+    pub calling: Ref<'static, Calling>,
+    pub traits: Ref<'static, crate::game::actors::Traits>,
+    pub levels: Ref<'static, crate::game::actors::CasterLevels>,
+    pub training: Ref<'static, Training>,
+    pub allotted: Ref<'static, Allotted>,
+    pub granted: Ref<'static, SpellPicks>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Study<'w, 's> {
+    members: Query<'w, 's, (Option<&'static Castables>, &'static Skills), Without<Becomes>>,
+    known: Query<'w, 's, &'static CastableSpell, With<Learned>>,
+    content: Res<'w, Catalogs>,
+}
+
+impl LearningItem<'_, '_> {
+    pub fn changed(&self) -> bool {
+        self.calling.is_changed()
+            || self.traits.is_changed()
+            || self.levels.is_changed()
+            || self.training.is_changed()
+            || self.allotted.is_changed()
+            || self.granted.is_changed()
+    }
+}
+
+impl Study<'_, '_> {
+    /// Level-up spells use skills from before this level's allocation.
+    pub fn may_pick(&self, plan: &LearningItem<'_, '_>, left: &SpellPicks, id: SpellId) -> bool {
+        let id = pick_key(id);
+        let Some(spell) = self.content.spells.get(id) else { return false };
+        let Ok((owned, standing)) = self.members.get(plan.member.0) else { return false };
+        let owned = owned.into_iter().flat_map(Castables::iter);
+        if self.known.iter_many(owned).flatten().any(|known| known.0.id == id) {
+            return false;
+        }
+        let caster = (plan.levels.followed, plan.levels.caster_level(spell));
+        magic::can_learn(
+            (&plan.calling, plan.traits.0, |skill| {
+                plan.training.0[skill] - plan.allotted.skills[skill]
+            }),
+            standing,
+            caster,
+            spell,
+        ) && left.clone().spend(&plan.calling, spell.books)
+    }
+
+    pub fn budget(&self, plan: &LearningItem<'_, '_>, picked: &Picked) -> Option<SpellPicks> {
+        picks_left(&plan.granted, &plan.calling, &picked.0, &self.content)
+    }
+}
+
+/// Pick a spell the member may learn now, or give one back.
 fn pick_learning(
     pick: On<Pick>,
-    mut drafts: Query<(
-        &Becomes,
-        &Calling,
-        (&crate::game::actors::Traits, &crate::game::actors::CasterLevels),
-        &Training,
-        &Allotted,
-        &SpellPicks,
-        &mut Picked,
-    )>,
-    members: Query<(Option<&Castables>, &Skills), Without<Becomes>>,
-    known: Query<&CastableSpell, With<Learned>>,
-    content: Res<Catalogs>,
+    mut drafts: Query<(Learning, &mut Picked)>,
+    study: Study,
 ) -> Result {
-    let (&Becomes(member), calling, (traits, levels), training, allotted, granted, mut picked) =
-        drafts.get_mut(pick.draft)?;
-    let (owned, standing) = members.get(member)?;
+    let (plan, mut picked) = drafts.get_mut(pick.draft)?;
     let id = pick_key(pick.spell);
     if let Some(at) = picked.0.iter().position(|&spell| spell == id) {
         picked.0.remove(at);
-        return Ok(());
-    }
-    let owned = owned.into_iter().flat_map(|owned| owned.iter());
-    let knows = known.iter_many(owned).flatten().any(|spell| spell.0.id == id);
-    let learnable = !knows
-        && content.spells.get(id).is_some_and(|spell| {
-            let caster = (levels.followed, levels.caster_level(spell));
-            magic::can_learn(
-                (calling, traits.0, |skill| training.0[skill] - allotted.skills[skill]),
-                standing,
-                caster,
-                spell,
-            )
-        });
-    let mut more = picked.0.clone();
-    more.push(id);
-    if learnable && picks_left(granted, calling, &more, &content).is_some() {
-        picked.0 = more;
+    } else if study.budget(&plan, &picked).is_some_and(|budget| study.may_pick(&plan, &budget, id))
+    {
+        picked.0.push(id);
     }
     Ok(())
 }

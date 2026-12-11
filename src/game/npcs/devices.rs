@@ -200,11 +200,12 @@ pub(super) fn befalls_at_a_device(
         DeviceAct::Breeds { from, to } => {
             if let Some((level, _, bodies)) = played.as_deref_mut()
                 && let Some(definition) = definitions.get(&level.definition)
-                && let Some(other) = definition
+                && let Some((to, other)) = definition
                     .encounters
                     .tables
                     .iter()
-                    .find(|table| table.name.eq_ignore_ascii_case(to))
+                    .enumerate()
+                    .find(|(_, table)| table.name.eq_ignore_ascii_case(to))
             {
                 for entry in &other.entries {
                     let kinds = std::iter::once(entry.species).chain(
@@ -219,8 +220,9 @@ pub(super) fn befalls_at_a_device(
                     }
                 }
                 for (_, mut generator, _) in &mut generators {
-                    if generator.table.name.eq_ignore_ascii_case(from) {
-                        generator.table = other.clone();
+                    if definition.encounters.tables[generator.table].name.eq_ignore_ascii_case(from)
+                    {
+                        generator.table = to;
                     }
                 }
             }

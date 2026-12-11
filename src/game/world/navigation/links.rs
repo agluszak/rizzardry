@@ -10,7 +10,7 @@ use super::LevelNavigation;
 use super::bake::SIZE_CLASSES;
 use crate::content::level::{LevelDefinition, LevelLink, LinkKind};
 
-use crate::game::world::props::{PropAnimation, PropMotion};
+use crate::game::world::props::{Prop, PropMotion};
 
 /// A short edge across `at`, perpendicular to `direction`: Landmass links
 /// join edges, not points.
@@ -87,14 +87,23 @@ impl DoorLink {
 pub fn sync_door_links(
     mut commands: Commands,
     doors: Query<
-        (Entity, &PropAnimation, &PropMotion, &DoorLink, Option<&Children>),
+        (
+            Entity,
+            &Prop,
+            &crate::game::world::level::LevelOwned,
+            &PropMotion,
+            &DoorLink,
+            Option<&Children>,
+        ),
         Or<(Changed<PropMotion>, Added<DoorLink>)>,
     >,
     links: Query<(), With<AnimationLink3d>>,
+    definitions: crate::game::world::level::OwnedDefinitions,
     navigation: Single<&LevelNavigation>,
 ) {
-    for (entity, animation, motion, door, children) in &doors {
-        let last = animation.last_frame;
+    for (entity, prop, owner, motion, door, children) in &doors {
+        let Some(model) = prop.model(owner, &definitions) else { continue };
+        let last = model.last_frame() as f32;
         let open = last > 0.0 && motion.frame >= last * 0.5;
         let existing =
             children.into_iter().flatten().copied().filter(|&child| links.contains(child));

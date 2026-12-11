@@ -10,20 +10,12 @@ use super::navigation::links::DoorLink;
 use crate::content::level::{Animation, CollisionMesh, PropModel};
 
 /// A placed prop. Its parts are children carrying [`PropPart`]; what it is
-/// is read at spawn; playback reads [`PropAnimation`] and [`PropMotion`].
+/// comes from its level; only the moving frame and target are state.
 #[derive(Component, Debug)]
 pub struct Prop {
     /// Its place among the level's props (`LevelDefinition::props`), which
     /// identifies it within the level.
     pub definition: usize,
-}
-
-/// Playback settings belong to the moving prop, not its level's asset.
-#[derive(Component, Debug)]
-pub struct PropAnimation {
-    pub last_frame: f32,
-    pub wraps: bool,
-    pub slots: Vec<u16>,
 }
 
 /// One rigid part of a placed prop.
@@ -74,11 +66,6 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
         Name::new(prop.name.clone()),
         Prop { definition: index },
         PropMotion::default(),
-        PropAnimation {
-            last_frame: prop.last_frame() as f32,
-            wraps: prop.wraps,
-            slots: prop.slots.clone(),
-        },
         Transform::default(),
     ));
     if let Some(doorway) = doorway {
@@ -124,9 +111,9 @@ pub struct PropMotion {
 }
 
 impl PropMotion {
-    pub fn activate(mut motion: Mut<Self>, prop: &PropAnimation, animation: Animation) {
+    pub fn activate(mut motion: Mut<Self>, prop: &PropModel, animation: Animation) {
         let playing = motion.frame != motion.target;
-        let last = prop.last_frame;
+        let last = prop.last_frame() as f32;
         match animation {
             Animation::Toggle if playing => motion.target = motion.frame,
             Animation::Toggle | Animation::Start if !playing => {

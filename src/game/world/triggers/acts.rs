@@ -6,26 +6,29 @@ use bevy::prelude::*;
 
 use super::walk::{ActiveDamageZone, WalkVolume};
 use super::{
-    Activate, Committed, DeviceSound, DialState, Doing, DoorState, LevelState, LightActivation,
-    PartyMove, PendingPartyMove, Recipients, TriggerEffect, TriggerState,
+    Activate, Committed, Device, DialState, Doing, DoorState, LevelState, LightActivation,
+    PartyMove, PendingPartyMove, Reach, Recipients, TriggerEffect, TriggerState,
 };
 use crate::content::level::{Animation, Arrival, StateChange};
 use crate::game::rng::GameRng;
 use crate::game::world::level::LevelOwned;
+use crate::game::world::level::OwnedDefinitions;
 use crate::game::world::particles::Emitter;
-use crate::game::world::props::{PropAnimation, PropMotion};
+use crate::game::world::props::{Prop, PropMotion};
 
 pub(super) fn idle(
     In((device, doing, play_sound)): In<(Entity, Doing, bool)>,
-    sounds: Query<&DeviceSound>,
+    devices: Query<(&Device, &LevelOwned, Option<&Reach>)>,
+    definitions: OwnedDefinitions,
     mut effects: MessageWriter<TriggerEffect>,
 ) {
-    if play_sound && let Ok(DeviceSound { sound, at, .. }) = sounds.get(device) {
-        effects.write(TriggerEffect::Sound {
-            path: sound.path.clone(),
-            volume: sound.volume,
-            at: *at,
-        });
+    if play_sound
+        && let Ok((device, owner, reach)) = devices.get(device)
+        && let Ok(definition) = device.authored(owner, &definitions)
+        && let Some(sound) = &definition.sound
+    {
+        let at = definition.place.or(reach.map(|reach| reach.0));
+        effects.write(TriggerEffect::Sound { path: sound.path.clone(), volume: sound.volume, at });
     }
     doing.decline(&mut effects);
 }
@@ -59,12 +62,16 @@ pub(super) fn zone(
 /// set.
 pub(super) fn dial(
     In((device, doing)): In<(Entity, Doing)>,
-    mut dials: Query<(&PropAnimation, &mut DialState, &mut PropMotion, &LevelOwned)>,
+    mut dials: Query<(&Device, &Prop, &mut DialState, &mut PropMotion, &LevelOwned)>,
+    definitions: OwnedDefinitions,
     mut levels: Query<&mut LevelState>,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) {
-    let Ok((model, mut dial, mut motion, owner)) = dials.get_mut(device) else {
+    let Ok((device_def, prop, mut dial, mut motion, owner)) = dials.get_mut(device) else {
+        return doing.decline(&mut effects);
+    };
+    let Some(model) = prop.model(owner, &definitions) else {
         return doing.decline(&mut effects);
     };
     let old = dial.position;
@@ -80,7 +87,8 @@ pub(super) fn dial(
     if old != next {
         dial.position = next;
     }
-    if let Some(name) = &dial.variable
+    if let Ok(definition) = device_def.authored(owner, &definitions)
+        && let Some((name, _)) = &definition.state_change
         && let Ok(mut level) = levels.get_mut(owner.0)
     {
         level.set_variable(&name.numbered(old), false);
@@ -92,11 +100,12 @@ pub(super) fn dial(
 /// A locked door says so; one moving, or already as asked, does nothing.
 pub(super) fn door(
     In((device, doing, open_only)): In<(Entity, Doing, bool)>,
-    mut doors: Query<(&PropAnimation, &mut DoorState, &mut PropMotion, &mut TriggerState)>,
+    mut doors: Query<(&Prop, &LevelOwned, &mut DoorState, &mut PropMotion, &mut TriggerState)>,
+    definitions: OwnedDefinitions,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) {
-    let Ok((model, mut door, mut motion, mut state)) = doors.get_mut(device) else {
+    let Ok((prop, owner, mut door, mut motion, mut state)) = doors.get_mut(device) else {
         return doing.decline(&mut effects);
     };
     if door.locked {
@@ -108,7 +117,11 @@ pub(super) fn door(
         return doing.decline(&mut effects);
     }
     door.open = open;
-    motion.target = if open { model.last_frame } else { 0.0 };
+    motion.target = if open {
+        prop.model(owner, &definitions).map_or(0.0, |p| p.last_frame() as f32)
+    } else {
+        0.0
+    };
     state.awaits_animation = true;
     commands.trigger(Committed { device, doing });
 }
@@ -116,11 +129,21 @@ pub(super) fn door(
 /// The prop plays; a door's prop playing opens or shuts it.
 pub(in crate::game::world) fn animate(
     In((device, doing, animation)): In<(Entity, Doing, Animation)>,
-    mut props: Query<(&PropAnimation, &mut PropMotion, &mut TriggerState, Option<&mut DoorState>)>,
+    mut props: Query<(
+        &Prop,
+        &LevelOwned,
+        &mut PropMotion,
+        &mut TriggerState,
+        Option<&mut DoorState>,
+    )>,
+    definitions: OwnedDefinitions,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) {
-    let Ok((model, motion, mut state, door)) = props.get_mut(device) else {
+    let Ok((prop, owner, motion, mut state, door)) = props.get_mut(device) else {
+        return doing.decline(&mut effects);
+    };
+    let Some(model) = prop.model(owner, &definitions) else {
         return doing.decline(&mut effects);
     };
     PropMotion::activate(motion, model, animation);

@@ -5,8 +5,7 @@ use bevy::prelude::*;
 
 use super::walk::WalkVolume;
 use super::{
-    Device, DeviceNames, DeviceSound, DialState, DoorState, Key, LevelState, LightActivation,
-    Reach, Recipients,
+    Device, DeviceNames, DialState, DoorState, LevelState, LightActivation, Reach, Recipients,
 };
 use crate::content::items::LootTables;
 use crate::content::level::{LevelDefinition, TriggerAction};
@@ -51,14 +50,7 @@ pub fn spawn_devices(
         }
         let prop = attached[index].map(|(_, prop)| prop);
         if let Some(prop) = prop {
-            device.insert(Reach { range: definition.range, centre: prop.centre() });
-        }
-        if let Some(sound) = &definition.sound {
-            device.insert(DeviceSound {
-                sound: sound.clone(),
-                at: definition.place.or(prop.map(|prop| prop.centre())),
-                on_commit: definition.sound_on_commit,
-            });
+            device.insert(Reach(prop.centre()));
         }
         let actions = std::iter::once(&definition.initial)
             .chain(definition.alternate.iter())
@@ -71,20 +63,17 @@ pub fn spawn_devices(
             let locked = definition.door.is_some_and(|d| d.locked);
             device.insert(DoorState { open: false, locked });
         }
-        if let Some(key) = definition.door.and_then(|door| door.key) {
-            device.insert(Key(key));
-        }
         if has(|a| matches!(a, TriggerAction::Dial)) {
-            let variable = definition.state_change.as_ref().map(|(name, _)| name.clone());
+            let variable = definition.state_change.as_ref().map(|(name, _)| name);
             // A dial's slots each have a variable of their own, the first
             // set.
-            if let (Some(name), Some(prop)) = (&variable, prop) {
+            if let (Some(name), Some(prop)) = (variable, prop) {
                 for position in 0..prop.slots.len() {
                     let made = state.variables.entry(name.numbered(position));
                     made.or_insert(i32::from(position == 0));
                 }
             }
-            device.insert(DialState { position: 0, variable });
+            device.insert(DialState::default());
         }
         if has(|a| matches!(a, TriggerAction::Fountain(_))) {
             device.insert(Supply::at(definition.place.or(prop.map(|prop| prop.centre()))));

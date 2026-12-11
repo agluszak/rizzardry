@@ -21,7 +21,7 @@ const LEVEL_LIMITS_AT: usize = 0x3c;
 /// chunk.
 pub fn read_generators(
     state: &[u8],
-    tables: &[EncounterTable],
+    tables: Vec<EncounterTable>,
 ) -> Result<Option<Encounters>, DecodeError> {
     let Some(data) = super::population::level_chunk(state, b"MONG")? else { return Ok(None) };
     let mut bytes = Bytes::new(data);
@@ -56,7 +56,7 @@ pub fn read_generators(
             let interval = bytes.u16()?;
             bytes.u16()?; // unknown
             let position = retail_position(bytes.f32s::<3>()?);
-            let table = usize::try_from(bytes.i32()?).ok().and_then(|i| tables.get(i)).cloned();
+            let table = usize::try_from(bytes.i32()?).ok().filter(|&i| i < tables.len());
             let progress = if version > 1 {
                 let progress = bytes.f32()?;
                 bytes.f32()?; // duration scale, reset on arrival
@@ -71,8 +71,8 @@ pub fn read_generators(
                 uses_defaults: flags & 8 != 0,
                 // `SetEncounterTable` marks harassment tables so.
                 harasses: flags & 0x20 != 0
-                    || table.as_ref().is_some_and(|t: &EncounterTable| {
-                        t.name.to_ascii_uppercase().starts_with("HARASSMENT")
+                    || table.is_some_and(|i| {
+                        tables[i].name.to_ascii_uppercase().starts_with("HARASSMENT")
                     }),
                 chance,
                 interval,
@@ -89,7 +89,7 @@ pub fn read_generators(
         default_chance,
         default_interval,
         generators,
-        tables: tables.to_vec(),
+        tables,
     }))
 }
 
@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(tables[0].entries[0].time, EncounterTime::Night);
         assert_eq!(tables[0].entries[0].script, "Patrol.MSF");
         let state = crate::retail::population::tests::level_state(b"MONG", &mong());
-        let encounters = read_generators(&state, &tables).unwrap().unwrap();
+        let encounters = read_generators(&state, tables).unwrap().unwrap();
         assert_eq!(encounters.budget, 14);
         assert_eq!((encounters.default_chance, encounters.default_interval), (60, 25));
         let generator = &encounters.generators[0];
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!((generator.chance, generator.interval), (40, 90));
         assert_eq!(generator.position, Vec3::new(1.0, 0.0, -2.0));
         assert!((generator.progress - 0.3).abs() < 1e-6);
-        assert_eq!(generator.table.as_ref().unwrap().name, "HARASSMENT Rattkin");
+        assert_eq!(encounters.tables[generator.table.unwrap()].name, "HARASSMENT Rattkin");
 
         let mut levels = 3u32.to_le_bytes().to_vec();
         for level in 0..3i32 {
