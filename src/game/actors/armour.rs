@@ -21,7 +21,7 @@ use crate::content::items::AttackMode;
 use crate::game::characters::{Calling, Condition, Conditions, Vitals, skill_available};
 use crate::game::combat::turn::Waited;
 use crate::game::inventory::EquipSlot;
-use crate::game::items::{Burden, Items, Redressed};
+use crate::game::items::{Burden, Items};
 
 /// A part of an actor's armour, as the character screen lists them.
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,18 +40,9 @@ pub enum ArmourPart {
     Reflextion,
 }
 
-/// The parts of an actor's armour. Each is written by what it comes from.
+/// The breakdown shown on the character sheet.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct ArmourParts(pub EnumMap<ArmourPart, i32>);
-
-impl ArmourParts {
-    /// The part is this now; nothing is touched if it already was.
-    fn set(parts: &mut Mut<ArmourParts>, part: ArmourPart, value: i32) {
-        if parts.0[part] != value {
-            parts.0[part] = value;
-        }
-    }
-}
 
 /// A place of a body where a blow can land.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,54 +87,6 @@ pub struct Unseated;
 pub struct Block {
     pub aware: i32,
     pub unaware: i32,
-}
-
-/// What being caught unaware costs follows the armour's speed and shield.
-fn unaware(
-    mut actors: Query<
-        (&ArmourParts, Has<VulnerableFromBehind>, &mut Unaware),
-        Changed<ArmourParts>,
-    >,
-) {
-    for (parts, vulnerable, mut unaware) in &mut actors {
-        let (speed, shield) = (parts.0[ArmourPart::Speed], parts.0[ArmourPart::Shield]);
-        unaware.set_if_neq(Unaware(speed.max(0) + shield.max(0) + 2 * i32::from(vulnerable)));
-    }
-}
-
-/// The block follows the shield.
-fn block(
-    mut actors: Query<(&ArmourParts, Has<VulnerableFromBehind>, &mut Block), Changed<ArmourParts>>,
-) {
-    for (parts, vulnerable, mut block) in &mut actors {
-        let shield = parts.0[ArmourPart::Shield];
-        block.set_if_neq(if vulnerable {
-            Block { aware: 10, unaware: 10 }
-        } else {
-            Block { aware: 5 * shield, unaware: 0 }
-        });
-    }
-}
-
-/// Being unseated follows what ails it, and the traits that ease it.
-fn unseat(
-    actors: Query<
-        (Entity, &Conditions, &Traits, Has<Unseated>),
-        Or<(Changed<Conditions>, Changed<Traits>)>,
-    >,
-    mut commands: Commands,
-) {
-    for (actor, conditions, traits, was) in &actors {
-        match (conditions.unseats(traits.0), was) {
-            (true, false) => {
-                commands.entity(actor).insert(Unseated);
-            }
-            (false, true) => {
-                commands.entity(actor).remove::<Unseated>();
-            }
-            _ => {}
-        }
-    }
 }
 
 /// A monster caught unaware is 2 worse guarded, and it blocks what misses
@@ -211,39 +154,6 @@ pub fn of_species(kind: &crate::content::species::Species) -> impl Bundle {
     (parts, HitPlaces { places, trunk: kind.trunk }, Against(kind.against))
 }
 
-/// One who trained is guarded by their quickness: 1 from Speed 80 and 2
-/// from 90; 1 worse under 20 and 2 worse under 10 (retail
-/// `CalcArmorClasses`).
-fn speed(mut actors: Query<(&Attributes, &mut ArmourParts), (Changed<Attributes>, With<Calling>)>) {
-    for (attributes, mut parts) in &mut actors {
-        let speed = attributes[Attribute::Speed];
-        let part = i32::from(speed > 79) + i32::from(speed > 89)
-            - i32::from(speed < 20)
-            - i32::from(speed < 10);
-        ArmourParts::set(&mut parts, ArmourPart::Speed, part);
-    }
-}
-
-/// A tenth of Stealth, and a twentieth of Reflextion and one for one who
-/// can use it (retail `CalcArmorClasses`).
-#[allow(clippy::type_complexity)]
-fn skills(
-    mut actors: Query<
-        (&Skills, &Calling, &Abilities, &mut ArmourParts),
-        Or<(Changed<Skills>, Changed<Calling>, Changed<Abilities>)>,
-    >,
-) {
-    for (skills, calling, abilities, mut parts) in &mut actors {
-        ArmourParts::set(&mut parts, ArmourPart::Stealth, skills[Skill::Stealth] as i32 / 10);
-        let reflextion = if skill_available(calling, abilities, Skill::Reflextion) {
-            skills[Skill::Reflextion] as i32 / 20 + 1
-        } else {
-            0
-        };
-        ArmourParts::set(&mut parts, ArmourPart::Reflextion, reflextion);
-    }
-}
-
 /// Where what guards the whole body is worn: the two accessory places, as
 /// a cloak, and in the hands in use. The stored weapon set counts for
 /// nothing.
@@ -255,101 +165,6 @@ const GUARDING: [EquipSlot; 5] = [
     EquipSlot::Secondary,
 ];
 
-/// What is worn: the shields' worth, the worth of the other things that
-/// guard the whole body, and what covers each part of it. One alive and
-/// about, whose shields are worth anything, adds a 25th of Shield skill up
-/// to their worth; defending, a 15th up to one and a half times it (retail
-/// `CalcArmorClasses`).
-#[allow(clippy::type_complexity)]
-fn worn(
-    mut actors: Query<(Entity, &Skills, &Vitals, &Conditions, &mut ArmourParts, &mut HitPlaces)>,
-    changed: Query<(), Or<(Changed<Skills>, Changed<Vitals>, Changed<Conditions>)>>,
-    (items, mut redressed): (Items, Redressed),
-) {
-    let dressed = redressed.wearers();
-    for (actor, skills, vitals, conditions, mut parts, mut places) in &mut actors {
-        if !changed.contains(actor) && !parts.is_changed() && !dressed.contains(&actor) {
-            continue;
-        }
-        let (mut shield, mut others) = (0, 0);
-        for (protection, is_shield) in
-            GUARDING.into_iter().filter_map(|slot| items.protection(actor, slot))
-        {
-            *(if is_shield { &mut shield } else { &mut others }) += protection.armour;
-        }
-        if shield > 0 && about(vitals, conditions) {
-            let skill = skills[Skill::Shield] as i32;
-            shield += if parts.0[ArmourPart::DefensiveAction] > 0 {
-                (skill / 15).min(shield * 3 / 2)
-            } else {
-                (skill / 25).min(shield)
-            };
-        }
-        ArmourParts::set(&mut parts, ArmourPart::Shield, shield);
-        ArmourParts::set(&mut parts, ArmourPart::MagicItems, others);
-        for place in 0..places.places.len() {
-            let Some(part) = places.places[place].part else { continue };
-            let cover = BODY
-                .iter()
-                .find(|row| row.part == part)
-                .and_then(|row| items.protection(actor, row.slot))
-                .map_or(0, |(protection, _)| protection.armour);
-            if places.places[place].cover != cover {
-                places.places[place].cover = cover;
-            }
-        }
-    }
-}
-
-/// What the spells laid on it, and on its party, add: against being struck
-/// at all, and against being pierced where struck.
-fn spells(mut actors: Query<(&Modifiers, &mut ArmourParts), Changed<Modifiers>>) {
-    for (modifiers, mut parts) in &mut actors {
-        ArmourParts::set(&mut parts, ArmourPart::MagicSpells, modifiers.laid.armour);
-        ArmourParts::set(&mut parts, ArmourPart::VsPenetration, modifiers.laid.penetration);
-    }
-}
-
-/// What ails it takes from its armour.
-fn conditions(mut actors: Query<(&Conditions, &mut ArmourParts), Changed<Conditions>>) {
-    for (conditions, mut parts) in &mut actors {
-        ArmourParts::set(&mut parts, ArmourPart::Conditions, conditions.armour());
-    }
-}
-
-/// A medium, heavy or extreme load costs 1, 2 or 4.
-fn load(mut actors: Query<(&Burden, &mut ArmourParts), Changed<Burden>>) {
-    for (burden, mut parts) in &mut actors {
-        ArmourParts::set(&mut parts, ArmourPart::Encumbrance, -burden.load.armour_penalty());
-    }
-}
-
-/// A tenth of what tiredness takes from an aim: 0, 0, 1, 2 or 4 by the
-/// share of stamina spent. It is lost, but for one whose tiredness guards
-/// it, who gains it (retail `CalcArmorClasses` takes it from a character;
-/// `GetTargetArmorClassModifier` adds it to a monster).
-fn fatigue(mut actors: Query<(&Fatigue, &Nature, &mut ArmourParts), Changed<Fatigue>>) {
-    for (fatigue, nature, mut parts) in &mut actors {
-        let tenth = fatigue.0 / 10;
-        let part = if nature.fatigue_guards { tenth } else { -tenth };
-        ArmourParts::set(&mut parts, ArmourPart::Fatigue, part);
-    }
-}
-
-/// One that holds back on guard this round (a member defending, a monster
-/// that waits) is 2 better guarded (retail `CalcArmorClasses`,
-/// `GetTargetArmorClassModifier`).
-fn braced(event: On<Add<Waited>>, mut actors: Query<&mut ArmourParts>) -> Result {
-    ArmourParts::set(&mut actors.get_mut(event.entity)?, ArmourPart::DefensiveAction, 2);
-    Ok(())
-}
-
-/// Holding back is over, and what it added with it.
-fn unbraced(event: On<Remove<Waited>>, mut actors: Query<&mut ArmourParts>) -> Result {
-    ArmourParts::set(&mut actors.get_mut(event.entity)?, ArmourPart::DefensiveAction, 0);
-    Ok(())
-}
-
 /// Alive and not taken away: no worse than unconscious.
 fn about(vitals: &Vitals, conditions: &Conditions) -> bool {
     !vitals.is_dead() && conditions.below(Condition::Missing)
@@ -358,62 +173,120 @@ fn about(vitals: &Vitals, conditions: &Conditions) -> bool {
 /// The parts worn, which still guard one who is dead or away.
 const WORN: [ArmourPart; 2] = [ArmourPart::Shield, ArmourPart::MagicItems];
 
-/// What the parts come to (retail `CalcArmorClasses`). Overall: every part
-/// but what it has against being pierced; one kept from its place in the
-/// formation is guarded no better than -5. At a place: that, what it has
-/// against being pierced, and what covers the place. Only what is worn
-/// guards one who is dead or away. The average weighs each place by how
-/// often a blow lands there, rounded to the nearest.
+/// Build the sheet breakdown and the combat totals from the same inputs.
 #[allow(clippy::type_complexity)]
-fn armour(
-    mut actors: Query<
-        (&ArmourParts, &HitPlaces, &Vitals, &Conditions, &Traits, &mut Armour),
-        Or<(
-            Changed<ArmourParts>,
-            Changed<HitPlaces>,
-            Changed<Vitals>,
-            Changed<Conditions>,
-            Changed<Traits>,
-        )>,
-    >,
+fn protection(
+    mut actors: Query<(
+        Entity,
+        (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, &Fatigue, Option<&Burden>),
+        (&Vitals, &Conditions, &Traits, &Modifiers),
+        (Has<Waited>, Has<VulnerableFromBehind>, Has<Unseated>),
+        (&mut ArmourParts, &mut HitPlaces, &mut Armour, &mut Unaware, &mut Block),
+    )>,
+    items: Items,
+    mut commands: Commands,
 ) {
-    for (parts, places, vitals, conditions, traits, mut written) in &mut actors {
+    for (
+        actor,
+        (attributes, skills, trained, nature, fatigue, burden),
+        (vitals, conditions, traits, modifiers),
+        (waited, vulnerable, was_unseated),
+        (mut parts, mut places, mut armour, mut unaware, mut block),
+    ) in &mut actors
+    {
+        let mut now = ArmourParts::default();
+        now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
+        if let Some((calling, abilities)) = trained {
+            let speed = attributes[Attribute::Speed];
+            now.0[ArmourPart::Speed] = i32::from(speed >= 80) + i32::from(speed >= 90)
+                - i32::from(speed < 20)
+                - i32::from(speed < 10);
+            now.0[ArmourPart::Stealth] = skills[Skill::Stealth] as i32 / 10;
+            if skill_available(calling, abilities, Skill::Reflextion) {
+                now.0[ArmourPart::Reflextion] = skills[Skill::Reflextion] as i32 / 20 + 1;
+            }
+        }
         let about = about(vitals, conditions);
-        let counted = |part: ArmourPart| about || WORN.contains(&part);
-        let sum: i32 = parts
+        let mut shield = 0;
+        for (protection, is_shield) in
+            GUARDING.into_iter().filter_map(|slot| items.protection(actor, slot))
+        {
+            if is_shield {
+                shield += protection.armour;
+            } else {
+                now.0[ArmourPart::MagicItems] += protection.armour;
+            }
+        }
+        if shield > 0 && about {
+            let skill = skills[Skill::Shield] as i32;
+            let limit = if waited { shield * 3 / 2 } else { shield };
+            shield += (skill / if waited { 15 } else { 25 }).min(limit);
+        }
+        now.0[ArmourPart::Shield] = shield;
+        now.0[ArmourPart::MagicSpells] = modifiers.laid.armour;
+        now.0[ArmourPart::VsPenetration] = modifiers.laid.penetration;
+        now.0[ArmourPart::Conditions] = conditions.armour();
+        now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
+        let tired = fatigue.0 / 10;
+        now.0[ArmourPart::Fatigue] = if nature.fatigue_guards { tired } else { -tired };
+        now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
+
+        let counts = |part| part != ArmourPart::VsPenetration && (about || WORN.contains(&part));
+        let sum: i32 = now
             .0
             .iter()
-            .filter(|&(part, _)| part != ArmourPart::VsPenetration && counted(part))
+            .filter(|&(part, _)| counts(part))
             .map(|(_, value)| value)
             .sum();
-        let total = if conditions.unseats(traits.0) { sum.min(-5) } else { sum };
-        let pierced = if about { parts.0[ArmourPart::VsPenetration] } else { 0 };
-        let mut armour = Armour { total, pierced, average: 0 };
-        let weighed: i32 =
-            places.places.iter().map(|place| place.chance as i32 * armour.at(place)).sum();
-        armour.average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
-        written.set_if_neq(armour);
+        let unseated = conditions.unseats(traits.0);
+        let total = if unseated { sum.min(-5) } else { sum };
+        let pierced = if about { modifiers.laid.penetration } else { 0 };
+        let mut weighed = 0;
+        for i in 0..places.places.len() {
+            let place = places.places[i];
+            let cover = if let Some(part) = place.part {
+                BODY.iter()
+                    .find(|row| row.part == part)
+                    .and_then(|row| items.protection(actor, row.slot))
+                    .map_or(0, |(protection, _)| protection.armour)
+            } else {
+                place.cover
+            };
+            if cover != place.cover {
+                places.places[i].cover = cover;
+            }
+            weighed += place.chance as i32 * (total + pierced + cover);
+        }
+        let average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
+        armour.set_if_neq(Armour { total, pierced, average });
+        unaware.set_if_neq(Unaware(
+            now.0[ArmourPart::Speed].max(0) + shield.max(0) + 2 * i32::from(vulnerable),
+        ));
+        block.set_if_neq(if vulnerable {
+            Block { aware: 10, unaware: 10 }
+        } else {
+            Block { aware: 5 * shield, unaware: 0 }
+        });
+        if unseated != was_unseated {
+            if unseated {
+                commands.entity(actor).insert(Unseated);
+            } else {
+                commands.entity(actor).remove::<Unseated>();
+            }
+        }
+        parts.set_if_neq(now);
     }
 }
 
 pub(super) fn plugin(app: &mut App) {
-    // The parts, then what they come to, once the figures they are made
-    // from are written.
     app.add_systems(
         super::Settle,
-        (
-            (speed, skills, spells, conditions, load, fatigue),
-            worn,
-            (armour, unaware, block, unseat),
-        )
-            .chain()
+        protection
             .in_set(super::Written)
             .after(super::figures::skills)
             .after(super::figures::fatigue)
             .before(super::figures::mending),
-    )
-    .add_observer(braced)
-    .add_observer(unbraced);
+    );
 }
 
 #[cfg(test)]
