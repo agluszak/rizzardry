@@ -4,8 +4,7 @@
 //! ([`Strikes`], [`Retreats`], [`Holds`], [`Protects`], [`Breathes`],
 //! [`Casts`]), and each kind's doer is set on it as it is made. Before it is
 //! done its ailments weigh it, in retail's order (`GetConditionInterrupt`,
-//! `Combat.cpp:2940`), one event and one observer each; one may take it, or
-//! it goes on, [`Unhindered`], to be done.
+//! `Combat.cpp:2940`), before it goes on, [`Unhindered`], to be done.
 
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
@@ -183,58 +182,6 @@ impl Interrupt {
     }
 }
 
-// The steps of weighing an action against its actor's ailments, in
-// retail's order, and what comes of them.
-
-/// A web weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsWeb {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// Blindness weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsBlindness {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// Insanity weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsInsanity {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// Fear weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsFear {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// Panic weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsPanic {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// A lure weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsLure {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// Turncoat weighs it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WeighsTurncoat {
-    #[event_target]
-    pub action: Entity,
-}
-
 /// No ailment took it: it is done.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Unhindered {
@@ -245,13 +192,6 @@ pub struct Unhindered {
 /// An ailment took it and it is lost.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Loses {
-    #[event_target]
-    pub action: Entity,
-}
-
-/// It broke out of a web.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct BrokeFree {
     #[event_target]
     pub action: Entity,
 }
@@ -277,202 +217,73 @@ pub struct TurnsOnFriends {
     pub action: Entity,
 }
 
-/// What took an action is told (retail `g_condition_interrupt_notices`).
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Interrupted {
-    #[event_target]
-    pub action: Entity,
-    pub interrupt: Interrupt,
-}
-
-/// Nauseated: 25 percent, it loses the action.
-fn nausea(
-    weighs: On<Acts>,
+/// Ailments can replace or cancel an action before its effects begin.
+/// Each roll is made only if the corresponding condition applies.
+#[allow(clippy::type_complexity)]
+fn interrupt(
+    acts: On<Acts>,
     mut commands: Commands,
-    actions: Query<&ActionOf>,
-    actors: Query<&Conditions>,
+    actions: Query<(&ActionOf, Option<&Retreats>, Has<AtFoes>)>,
+    mut actors: Query<(
+        &mut Conditions,
+        &Attributes,
+        Has<ActsThoughBlind>,
+        Has<Berserk>,
+        Has<Temper>,
+        Has<PartyMember>,
+        Option<&LureInfluence>,
+    )>,
     mut rng: ResMut<GameRng>,
-) -> Result {
-    let action = weighs.action;
-    let &ActionOf(actor) = actions.get(action)?;
-    if actors.get(actor)?.has(Condition::Nauseated) && rng.below(100) < 25 {
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Nauseated });
-        commands.trigger(Loses { action });
-    } else {
-        commands.trigger(WeighsWeb { action });
-    }
-    Ok(())
-}
-
-/// Webbed: it breaks free with chance `Strength / 3` percent, else the web
-/// holds it; either way the action is lost.
-fn web(
-    weighs: On<WeighsWeb>,
-    mut commands: Commands,
-    actions: Query<&ActionOf>,
-    actors: Query<(&Conditions, &Attributes)>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let action = weighs.action;
-    let &ActionOf(actor) = actions.get(action)?;
-    let (conditions, attributes) = actors.get(actor)?;
-    if !conditions.has(Condition::Webbed) {
-        commands.trigger(WeighsBlindness { action });
-        return Ok(());
-    }
-    if rng.below(100) < attributes[Attribute::Strength] / 3 {
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Freed });
-        commands.trigger(BrokeFree { action });
-    } else {
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Webbed });
-    }
-    commands.trigger(Loses { action });
-    Ok(())
-}
-
-/// Blind, and not unhindered by it: 20 percent, it loses the action
-/// (retail `Combat.cpp:3002`).
-fn blindness(
-    weighs: On<WeighsBlindness>,
-    mut commands: Commands,
-    actions: Query<&ActionOf>,
-    actors: Query<(&Conditions, Has<ActsThoughBlind>)>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let action = weighs.action;
-    let &ActionOf(actor) = actions.get(action)?;
-    let (conditions, fights_blind) = actors.get(actor)?;
-    if conditions.has(Condition::Blind) && !fights_blind && rng.below(100) < 20 {
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Blinded });
-        commands.trigger(Loses { action });
-    } else {
-        commands.trigger(WeighsInsanity { action });
-    }
-    Ok(())
-}
-
-/// Insane: 80 percent. If it is not berserk yet, 40 percent it turns on its
-/// friends if it can strike one ([`turn_on_friends`]); otherwise it loses
-/// the action in one of three fits.
-fn insanity(
-    weighs: On<WeighsInsanity>,
-    mut commands: Commands,
-    actions: Query<&ActionOf>,
-    actors: Query<(&Conditions, Has<Berserk>)>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let action = weighs.action;
-    let &ActionOf(actor) = actions.get(action)?;
-    let (conditions, berserk) = actors.get(actor)?;
-    if !conditions.has(Condition::Insane) || rng.below(100) >= 80 {
-        commands.trigger(WeighsFear { action });
-        return Ok(());
-    }
-    if !berserk && rng.below(100) < 40 {
-        commands.trigger(TurnsOnFriends { action });
-    } else {
-        let fit = rng.below(3) as u8;
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Insane { fit } });
-        commands.trigger(Loses { action });
-    }
-    Ok(())
-}
-
-/// Afraid: 25 percent, unless the action is a run for its life, it loses
-/// the action.
-fn fear(
-    weighs: On<WeighsFear>,
-    mut commands: Commands,
-    actions: Query<(&ActionOf, Option<&Retreats>)>,
-    actors: Query<&Conditions>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let action = weighs.action;
-    let (&ActionOf(actor), retreats) = actions.get(action)?;
-    let running = retreats.is_some_and(|retreats| retreats.conduct == Conduct::Flee);
-    if actors.get(actor)?.has(Condition::Afraid) && !running && rng.below(100) < 25 {
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Afraid });
-        commands.trigger(Loses { action });
-    } else {
-        commands.trigger(WeighsPanic { action });
-    }
-    Ok(())
-}
-
-/// Afraid, a monster (one that decides for itself): 40 percent it runs for
-/// its life. Retail's notice for it is past the end of its table: it is
-/// told by nothing.
-fn panic(
-    weighs: On<WeighsPanic>,
-    mut commands: Commands,
-    actions: Query<&ActionOf>,
-    actors: Query<(&Conditions, Has<Temper>)>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    let action = weighs.action;
-    let &ActionOf(actor) = actions.get(action)?;
-    let (conditions, own_will) = actors.get(actor)?;
-    if own_will && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
-        commands.trigger(Panics { action });
-    } else {
-        commands.trigger(WeighsLure { action });
-    }
-    Ok(())
-}
-
-/// A lure that controls it draws it instead.
-fn lure(
-    weighs: On<WeighsLure>,
-    mut commands: Commands,
-    actions: Query<&ActionOf>,
-    actors: Query<Option<&LureInfluence>>,
-) -> Result {
-    let action = weighs.action;
-    let &ActionOf(actor) = actions.get(action)?;
-    if actors.get(actor)?.is_some_and(|hold| hold.response == Response::Controlled) {
-        commands.trigger(Interrupted { action, interrupt: Interrupt::Lured });
-        commands.trigger(Lured { action });
-    } else {
-        commands.trigger(WeighsTurncoat { action });
-    }
-    Ok(())
-}
-
-/// Turncoat: a monster's action against its new foes stands, and is told.
-/// A member's action, whatever it was, becomes a strike at their fellow
-/// members (retail `Combat.cpp:2207`), told by what it finds
-/// ([`super::other_set`]).
-fn turncoat(
-    weighs: On<WeighsTurncoat>,
-    mut commands: Commands,
-    actions: Query<(&ActionOf, Has<AtFoes>)>,
-    actors: Query<(&Conditions, Has<PartyMember>)>,
-) -> Result {
-    let action = weighs.action;
-    let (&ActionOf(actor), at_foes) = actions.get(action)?;
-    let (conditions, member) = actors.get(actor)?;
-    if !conditions.has(Condition::Turncoat) {
-        commands.trigger(Unhindered { action });
-    } else if member {
-        commands.trigger(Strike { actor, fights: Fights { waits: false, berserk: false } });
-        commands.entity(action).despawn();
-    } else {
-        if at_foes {
-            commands.trigger(Interrupted { action, interrupt: Interrupt::Turncoat });
-        }
-        commands.trigger(Unhindered { action });
-    }
-    Ok(())
-}
-
-/// What took an action is told.
-fn tell(
-    interrupted: On<Interrupted>,
-    actions: Query<&ActionOf>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let &ActionOf(actor) = actions.get(interrupted.action)?;
-    news.write(CombatNews::Interrupted { actor, interrupt: interrupted.interrupt });
+    let action = acts.action;
+    let (&ActionOf(actor), retreats, at_foes) = actions.get(action)?;
+    let (mut conditions, attributes, fights_blind, berserk, monster, member, lure) =
+        actors.get_mut(actor)?;
+    let mut tell = |interrupt| {
+        news.write(CombatNews::Interrupted { actor, interrupt });
+    };
+    let stopped = if conditions.has(Condition::Nauseated) && rng.below(100) < 25 {
+        Interrupt::Nauseated
+    } else if conditions.has(Condition::Webbed) {
+        if rng.below(100) < attributes[Attribute::Strength] / 3 {
+            conditions.lift(Condition::Webbed);
+            Interrupt::Freed
+        } else {
+            Interrupt::Webbed
+        }
+    } else if conditions.has(Condition::Blind) && !fights_blind && rng.below(100) < 20 {
+        Interrupt::Blinded
+    } else if conditions.has(Condition::Insane) && rng.below(100) < 80 {
+        if !berserk && rng.below(100) < 40 {
+            commands.trigger(TurnsOnFriends { action });
+            return Ok(());
+        }
+        Interrupt::Insane { fit: rng.below(3) as u8 }
+    } else if conditions.has(Condition::Afraid)
+        && !retreats.is_some_and(|retreat| retreat.conduct == Conduct::Flee)
+        && rng.below(100) < 25
+    {
+        Interrupt::Afraid
+    } else {
+        if monster && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
+            commands.trigger(Panics { action });
+        } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
+            tell(Interrupt::Lured);
+            commands.trigger(Lured { action });
+        } else if conditions.has(Condition::Turncoat) && member {
+            commands.trigger(Strike { actor, fights: Fights { waits: false, berserk: false } });
+            commands.entity(action).despawn();
+        } else {
+            if conditions.has(Condition::Turncoat) && at_foes {
+                tell(Interrupt::Turncoat);
+            }
+            commands.trigger(Unhindered { action });
+        }
+        return Ok(());
+    };
+    tell(stopped);
+    commands.trigger(Loses { action });
     Ok(())
 }
 
@@ -496,17 +307,6 @@ fn lose(
         commands.trigger(Shown { actor });
     }
     commands.entity(action).despawn();
-    Ok(())
-}
-
-/// Breaking out lifts the web.
-fn break_free(
-    broke: On<BrokeFree>,
-    actions: Query<&ActionOf>,
-    mut actors: Query<&mut Conditions>,
-) -> Result {
-    let &ActionOf(actor) = actions.get(broke.action)?;
-    actors.get_mut(actor)?.lift(Condition::Webbed);
     Ok(())
 }
 
@@ -824,17 +624,8 @@ pub(super) fn defend_instead(
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(nausea)
-        .add_observer(web)
-        .add_observer(blindness)
-        .add_observer(insanity)
-        .add_observer(fear)
-        .add_observer(panic)
-        .add_observer(lure)
-        .add_observer(turncoat)
-        .add_observer(tell)
+    app.add_observer(interrupt)
         .add_observer(lose)
-        .add_observer(break_free)
         .add_observer(turn_on_friends)
         .add_observer(run_in_panic)
         .add_observer(follow_lure)
