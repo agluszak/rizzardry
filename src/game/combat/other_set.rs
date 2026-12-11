@@ -14,8 +14,8 @@ use super::turn::{Berserk, Done, Shown, TakesUpAttacks};
 use super::{Battle, CombatNews, CombatSettings};
 use crate::game::characters::{Condition, Conditions, Identity, Vitals};
 use crate::game::inventory::EquipSlot;
-use crate::game::inventory::weapon_sets::{SwapNews, SwapsWeaponSets, WeaponsHeld};
-use crate::game::items::{ItemNews, Items};
+use crate::game::inventory::weapon_sets::{SwapNews, SwapsWeaponSets, held};
+use crate::game::items::{Cursed, ItemNews, Items};
 use crate::game::world::hostility::Stance;
 
 /// A member waiting for their arms to follow the weapon set they swapped
@@ -102,7 +102,8 @@ fn nobody(
     nobody: On<Nobody>,
     mut commands: Commands,
     attacks: Query<(&AttackBy, &Choosing)>,
-    members: Query<(&Conditions, Has<WithOtherSet>, Has<WeaponsHeld>)>,
+    members: Query<(&Conditions, Has<WithOtherSet>, &Vitals)>,
+    curses: Query<&Cursed>,
     settings: Res<CombatSettings>,
     items: Items,
     mut news: MessageWriter<CombatNews>,
@@ -110,7 +111,7 @@ fn nobody(
     let attack = nobody.attack;
     let (&AttackBy(actor), &Choosing(fights)) = attacks.get(attack)?;
     commands.entity(attack).despawn();
-    let (conditions, with_other, held) = members.get(actor)?;
+    let (conditions, with_other, vitals) = members.get(actor)?;
     let turned = conditions.has(Condition::Turncoat);
     let hands = [
         EquipSlot::Primary,
@@ -122,7 +123,11 @@ fn nobody(
     if with_other {
         commands.entity(actor).remove::<WithOtherSet>();
         commands.trigger(SwapsWeaponSets { member: actor, told: false });
-    } else if !nobody.evaded && (turned || settings.autoswap_weapons) && has_weapons && !held {
+    } else if !nobody.evaded
+        && (turned || settings.autoswap_weapons)
+        && has_weapons
+        && !held(&items, &curses, actor, vitals)
+    {
         commands.trigger(SwapsWeaponSets { member: actor, told: false });
         commands.entity(actor).insert(OtherSet(fights));
         return Ok(());

@@ -103,24 +103,6 @@ pub(super) fn fatigue(mut actors: Query<(&Vitals, &mut Fatigue), Changed<Vitals>
     }
 }
 
-/// What the eyes are worth follows the Senses, what the kind adds, and
-/// whether it can fight and see: shut when it cannot fight, or is blind and
-/// does not fight blind.
-#[allow(clippy::type_complexity)]
-pub(super) fn eyes(
-    mut actors: Query<(
-        (&Conditions, Has<super::CanFight>, Has<super::ActsThoughBlind>),
-        (&Attributes, &Nature),
-        &mut super::Eyes,
-    )>,
-) {
-    for ((conditions, can_fight, fights_blind), (a, nature), mut eyes) in &mut actors {
-        let blinded = conditions.has(Condition::Blind) && !fights_blind;
-        let now = super::Eyes::of(a[Attribute::Senses], nature.keen_sight, can_fight && !blinded);
-        eyes.set_if_neq(now);
-    }
-}
-
 /// A member keeps their Alchemy under a silence while they have the skill.
 pub(super) fn keeps_alchemy(
     actors: Query<(Entity, &Skills, Has<super::KeepsAlchemy>), (With<Calling>, Changed<Skills>)>,

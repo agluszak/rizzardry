@@ -55,6 +55,30 @@ impl Place {
         self.gap(other) <= far && obstacles.clear(self.eye, other.eye)
     }
 
+    /// Whether a watcher at this place can see the target.
+    pub fn sees(
+        &self,
+        (senses, bonus, open): (i32, u32, bool),
+        (to, hidden): (&Place, Hidden),
+        far: f32,
+        obstacles: &WorldObstacles,
+    ) -> bool {
+        let gap = self.gap(to);
+        let forward = self.forward().with_y(0.0);
+        notices(&Noticing {
+            open: open,
+            line: open && gap <= far && obstacles.clear(self.eye, to.eye),
+            senses: senses,
+            bonus: bonus,
+            angle: forward.angle_between((to.eye - self.eye).with_y(0.0)),
+            gap,
+            hider_level: hidden.level,
+            concealment: hidden.concealment,
+            far,
+            searching: false,
+        })
+    }
+
     /// The party's, its eye at `position` facing `yaw`.
     fn of_party(position: &Position, body: &PartyBody) -> Self {
         let eye = PartyBody::eye(position);
@@ -106,47 +130,6 @@ impl Places<'_, '_> {
     /// How far two actors are apart, body to body.
     pub fn gap(&self, a: Entity, b: Entity) -> f32 {
         self.of(a).gap(&self.of(b))
-    }
-}
-
-/// What an actor's eyes are worth (retail `CanMonsterSeeMonster`,
-/// `UpdateMonsterSight`): its Senses and what its kind adds to them; shut
-/// when it cannot fight, or is blind and does not fight blind.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub struct Eyes {
-    senses: i32,
-    bonus: u32,
-    open: bool,
-}
-
-impl Eyes {
-    pub(super) fn of(senses: u32, keen_sight: u32, open: bool) -> Self {
-        Eyes { senses: senses as i32, bonus: keen_sight, open }
-    }
-
-    /// Whether these eyes, at `from`, make out someone at `to`
-    /// ([`notices`]).
-    pub fn see(
-        &self,
-        from: &Place,
-        (to, hidden): (&Place, Hidden),
-        far: f32,
-        obstacles: &WorldObstacles,
-    ) -> bool {
-        let gap = from.gap(to);
-        let forward = from.forward().with_y(0.0);
-        notices(&Noticing {
-            open: self.open,
-            line: self.open && gap <= far && obstacles.clear(from.eye, to.eye),
-            senses: self.senses,
-            bonus: self.bonus,
-            angle: forward.angle_between((to.eye - from.eye).with_y(0.0)),
-            gap,
-            hider_level: hidden.level,
-            concealment: hidden.concealment,
-            far,
-            searching: false,
-        })
     }
 }
 

@@ -5,9 +5,11 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::game::actors::{CanFight, Laid, Level};
-use crate::game::actors::{Eyes, Hidden, Places};
-use crate::game::characters::Vitals;
+use crate::content::characters::Attribute;
+use crate::game::actors::{
+    ActsThoughBlind, Attributes, CanFight, Hidden, Laid, Level, Nature, Places,
+};
+use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::party::roster::{Party, PartyRoster};
 use crate::game::world::hostility::{Side, Stance};
 use crate::game::world::level::PlayedLevel;
@@ -21,41 +23,26 @@ pub const ENGAGEMENT_RANGE: f32 = 50.0;
 /// from the party to a hostile.
 const REINFORCEMENT_SLACK: f32 = 1.15;
 
-/// How hard the party is to make out: by the lowest level among its members
-/// who can fight, and by what Chameleon adds.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PartyHides(pub Hidden);
-
-/// How hard the party is to make out follows its members and Chameleon.
-pub fn hiding(
-    party: Single<(Entity, &PartyRoster, &PartyHides), With<Party>>,
-    members: Query<(&Level, Has<CanFight>)>,
-    laid: Laid,
-    mut commands: Commands,
-) -> Result {
-    let (party, roster, &was) = *party;
-    let mut able = Vec::new();
-    for member in roster.iter() {
-        let (level, fit) = members.get(member)?;
-        if fit {
-            able.push(level);
-        }
-    }
-    let now = PartyHides(Hidden::party(able, laid.bonus(party).concealment));
-    if was != now {
-        commands.entity(party).insert(now);
-    }
-    Ok(())
-}
-
 /// Who sees whom in the played level: a watcher's eyes, where both stand,
 /// how hard the watched is to make out, the far clip and what stands
 /// between.
 #[derive(SystemParam)]
 pub struct Eyesight<'w, 's> {
-    eyes: Query<'w, 's, &'static Eyes>,
+    eyes: Query<
+        'w,
+        's,
+        (
+            &'static Attributes,
+            &'static Nature,
+            &'static Conditions,
+            Has<CanFight>,
+            Has<ActsThoughBlind>,
+        ),
+    >,
+    member_levels: Query<'w, 's, &'static Level, With<CanFight>>,
+    laid: Laid<'w, 's>,
     levels: Query<'w, 's, &'static Level>,
-    party: Single<'w, 's, (Entity, &'static PartyHides), With<Party>>,
+    party: Single<'w, 's, (Entity, &'static PartyRoster), With<Party>>,
     places: Places<'w, 's>,
     obstacles: WorldObstacles<'w, 's>,
     level: PlayedLevel<'w, 's>,
@@ -85,20 +72,30 @@ impl Eyesight<'_, '_> {
         party.in_view(&self.places.of(body), self.far(), &self.obstacles)
     }
 
-    /// Whether a body's eyes make out the party.
-    pub fn sees_party(&self, watcher: Entity) -> bool {
-        let eyes = self.eyes.get(watcher).expect("a body has eyes");
-        let (party, hides) = *self.party;
-        let party = (&self.places.of(party), hides.0);
-        eyes.see(&self.places.of(watcher), party, self.far(), &self.obstacles)
+    fn party_hidden(&self) -> Hidden {
+        let (party, roster) = *self.party;
+        Hidden::party(
+            self.member_levels.iter_many(roster.iter()).flatten(),
+            self.laid.bonus(party).concealment,
+        )
+    }
+
+    fn sees_hidden(&self, watcher: Entity, watched: Entity, hidden: Hidden) -> bool {
+        let (a, nature, conditions, can_fight, fights_blind) =
+            self.eyes.get(watcher).expect("a body has eyes");
+        let open = can_fight && (!conditions.has(Condition::Blind) || fights_blind);
+        self.places.of(watcher).sees(
+            (a[Attribute::Senses] as i32, nature.keen_sight, open),
+            (&self.places.of(watched), hidden),
+            self.far(),
+            &self.obstacles,
+        )
     }
 
     /// Whether a body's eyes make out a monster, which hides by its level.
     pub fn sees(&self, watcher: Entity, watched: Entity) -> bool {
-        let eyes = self.eyes.get(watcher).expect("a body has eyes");
         let level = self.levels.get(watched).expect("a body has a level");
-        let watched = (&self.places.of(watched), Hidden::alone(*level));
-        eyes.see(&self.places.of(watcher), watched, self.far(), &self.obstacles)
+        self.sees_hidden(watcher, watched, Hidden::alone(*level))
     }
 }
 
@@ -139,9 +136,10 @@ pub fn look(
     eyesight: Eyesight,
     mut commands: Commands,
 ) {
+    let hidden = eyesight.party_hidden();
     for (monster, vitals, made_out, in_view) in &monsters {
         let alive = !vitals.is_dead();
-        let now = alive && eyesight.sees_party(monster);
+        let now = alive && eyesight.sees_hidden(monster, eyesight.party.0, hidden);
         mark::<MakesOutParty>(&mut commands, monster, (now, made_out));
         let now = alive && eyesight.in_party_view(monster);
         mark::<InPartyView>(&mut commands, monster, (now, in_view));

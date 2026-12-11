@@ -199,31 +199,20 @@ pub(super) fn tend(
 /// A stretch of time to go through: its ticks, the party's pace, and, for
 /// time a level is owed, the level whose actors it passes for.
 #[derive(Clone, Copy, Debug)]
-pub struct Span {
+struct Span {
     pub ticks: Ticks,
     pub pace: Pace,
     pub level: Option<Entity>,
 }
 
-/// Poison bites, and what wastes its bearer wastes it.
-#[derive(Event, Clone, Copy, Debug)]
-pub(crate) struct Bites(Span);
-/// Disease wears a sheet down.
-#[derive(Event, Clone, Copy, Debug)]
-pub(crate) struct Ails(Span);
-/// Bodies mend and spell points come back.
-#[derive(Event, Clone, Copy, Debug)]
-pub(crate) struct Mends(Span);
-/// What ails runs its course.
-#[derive(Event, Clone, Copy, Debug)]
-pub(crate) struct Courses(Span);
-
-/// The steps of a span, in the order the original takes them.
 fn go_through(span: Span, commands: &mut Commands) {
-    commands.trigger(Bites(span));
-    commands.trigger(Ails(span));
-    commands.trigger(Mends(span));
-    commands.trigger(Courses(span));
+    commands.queue(move |world: &mut World| -> Result {
+        world.run_system_cached_with(bite, span)?;
+        world.run_system_cached_with(sicken, span)?;
+        world.run_system_cached_with(mend, span)?;
+        world.run_system_cached_with(run_course, span)?;
+        Ok(())
+    });
 }
 
 /// Time passes for everyone.
@@ -247,7 +236,7 @@ fn owe(woke: On<Woke>, mut commands: Commands) {
 /// is not being away), and somewhere in the game: a member of the party or
 /// an actor of a level.
 #[derive(bevy::ecs::query::QueryFilter)]
-pub(crate) struct InTime {
+struct InTime {
     alive: Without<Dead>,
     here: Or<(With<Present>, With<Swallowed>)>,
     placed: super::fitness::Placed,
@@ -255,7 +244,7 @@ pub(crate) struct InTime {
 
 /// How an actor spends a span.
 #[derive(bevy::ecs::query::QueryData)]
-pub(crate) struct Timed {
+struct Timed {
     member: Option<&'static PartyMember>,
     fights: Has<Combatant>,
     owner: Option<&'static LevelOwned>,
@@ -283,7 +272,7 @@ impl TimedItem<'_, '_> {
 /// swallowed takes: one and half the swallower's level. All past any
 /// Guardian Angel, with nobody behind them.
 fn bite(
-    bites: On<Bites>,
+    In(span): In<Span>,
     mut actors: Query<
         (Entity, &mut Vitals, &Conditions, &Mending, Option<&Swallowed>, Timed),
         InTime,
@@ -292,7 +281,6 @@ fn bite(
     mut laying: Laying,
     mut damaged: MessageWriter<Damaged>,
 ) {
-    let span = bites.0;
     let minutes = span.ticks.aging;
     for (entity, mut vitals, conditions, mending, swallowed, timed) in &mut actors {
         let Some(pace) = timed.pace(&span) else { continue };
@@ -316,7 +304,7 @@ fn bite(
 /// stamina. A slowing without end ends Haste.
 #[allow(clippy::type_complexity)]
 fn sicken(
-    ails: On<Ails>,
+    In(span): In<Span>,
     mut trained: Query<
         (Entity, &mut Vitals, &mut Conditions, &mut Abilities, &mut Drained, &Attributes, Timed),
         (InTime, With<Calling>),
@@ -324,7 +312,6 @@ fn sicken(
     mut laying: Laying,
     mut rng: ResMut<GameRng>,
 ) {
-    let span = ails.0;
     for (entity, mut vitals, mut conditions, mut abilities, mut drained, attributes, timed) in
         &mut trained
     {
@@ -351,91 +338,73 @@ fn sicken(
 /// recovery of health by the minute and of stamina by the breath or the
 /// minute, by its pace.
 fn mend(
-    mends: On<Mends>,
-    mut bodies: Query<(&mut Vitals, &mut Recovering, &Conditions, &Mending, Timed), InTime>,
+    In(span): In<Span>,
+    mut bodies: Query<
+        (&mut Vitals, &mut Recovering, &Conditions, &Mending, Timed, Option<&mut SpellPoints>),
+        InTime,
+    >,
     tended: Query<(), With<Tended>>,
 ) {
-    let span = mends.0;
     let Ticks { stamina: breaths, aging: minutes } = span.ticks;
-    for (mut vitals, mut parts, conditions, mending, timed) in &mut bodies {
+    for (mut vitals, mut parts, conditions, mending, timed, pool) in &mut bodies {
         let Some(pace) = timed.pace(&span) else { continue };
         let whole = vitals.health.current >= vitals.health.max
             && vitals.stamina.current >= vitals.stamina.max
             && *parts == Recovering::default();
-        if whole && mending.stamina >= 0 {
-            continue;
-        }
-        let fighting = pace == Pace::Fighting;
-        let beats = if mending.breathes && !fighting { breaths + minutes } else { minutes };
-        if mending.health > 0 {
-            vitals.heal(mending.health as u32 * minutes);
-        }
-        if mending.stamina > 0 {
-            vitals.rest(mending.stamina as u32 * beats);
-        } else {
-            vitals.tire((-mending.stamina) as u32 * beats);
-        }
         let boost =
             if timed.member.is_some_and(|member| tended.contains(member.0)) { TENDED } else { 1.0 };
         let ill = if conditions.has(Condition::Diseased) { DISEASED } else { 1.0 };
-        let (winds, wind) = if fighting {
-            (minutes, mending.tireless.unwrap_or(0.0))
-        } else if mending.breathes {
-            let quick = if mending.tireless.is_some() { 1.5 } else { 1.0 };
-            (breaths, pace.wind() * ill * quick)
-        } else {
-            (minutes, pace.mending() * ill)
-        };
-        if winds > 0 {
-            vitals.recover_stamina(&mut parts, winds, wind * boost);
-        }
-        if minutes > 0 {
-            let share = pace.mending() * ill;
-            let share = match mending.hale {
-                Some(hale) => hale * if share == 0.0 { 0.5 } else { share },
-                None => share,
+        if !whole || mending.stamina < 0 {
+            let fighting = pace == Pace::Fighting;
+            let beats = if mending.breathes && !fighting { breaths + minutes } else { minutes };
+            if mending.health > 0 {
+                vitals.heal(mending.health as u32 * minutes);
+            }
+            if mending.stamina > 0 {
+                vitals.rest(mending.stamina as u32 * beats);
+            } else {
+                vitals.tire((-mending.stamina) as u32 * beats);
+            }
+            let (winds, wind) = if fighting {
+                (minutes, mending.tireless.unwrap_or(0.0))
+            } else if mending.breathes {
+                let quick = if mending.tireless.is_some() { 1.5 } else { 1.0 };
+                (breaths, pace.wind() * ill * quick)
+            } else {
+                (minutes, pace.mending() * ill)
             };
-            vitals.recover_health(&mut parts, minutes, share * boost);
+            if winds > 0 {
+                vitals.recover_stamina(&mut parts, winds, wind * boost);
+            }
+            if minutes > 0 {
+                let share = pace.mending() * ill;
+                let share = match mending.hale {
+                    Some(hale) => hale * if share == 0.0 { 0.5 } else { share },
+                    None => share,
+                };
+                vitals.recover_health(&mut parts, minutes, share * boost);
+            }
         }
-    }
-}
-
-/// Spell points come back by the minute: what is worn gives or takes
-/// outright; then each realm's own recovery, which follows health's share
-/// of the pace, never under a half.
-fn replenish(
-    mends: On<Mends>,
-    mut casters: Query<(&mut SpellPoints, (&Conditions, &Mending), Timed), InTime>,
-    tended: Query<(), With<Tended>>,
-) {
-    let span = mends.0;
-    let minutes = span.ticks.aging;
-    if minutes == 0 {
-        return;
-    }
-    for (mut pool, (conditions, mending), timed) in &mut casters {
-        let Some(pace) = timed.pace(&span) else { continue };
-        if mending.magic == 0 && !pool.needs_recovery() {
-            continue;
+        // Spell recovery follows health's share of the pace, never below a half.
+        if minutes > 0
+            && let Some(mut pool) = pool
+            && (mending.magic != 0 || pool.needs_recovery())
+        {
+            if mending.magic != 0 {
+                pool.adjust(mending.magic * minutes as i32);
+            }
+            let share = (pace.mending() * ill).max(0.5) * mending.magic_rate * boost;
+            pool.recover(minutes, share);
         }
-        if mending.magic != 0 {
-            pool.adjust(mending.magic * minutes as i32);
-        }
-        let boost =
-            if timed.member.is_some_and(|member| tended.contains(member.0)) { TENDED } else { 1.0 };
-        let ill = if conditions.has(Condition::Diseased) { DISEASED } else { 1.0 };
-        let share = (pace.mending() * ill).max(0.5) * mending.magic_rate * boost;
-        pool.recover(minutes, share);
     }
 }
 
 /// What ails runs its course by the minutes.
 fn run_course(
-    courses: On<Courses>,
+    In(span): In<Span>,
     mut ailing: Query<(&mut Conditions, Timed), InTime>,
     mut rng: ResMut<GameRng>,
 ) {
-    let span = courses.0;
     for (mut conditions, timed) in &mut ailing {
         if span.ticks.aging > 0 && timed.pace(&span).is_some() && conditions.any_timed() {
             conditions.age(span.ticks.aging, &mut rng);
@@ -444,14 +413,7 @@ fn run_course(
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_observer(pass)
-        .add_observer(owe)
-        .add_observer(bite)
-        .add_observer(sicken)
-        .add_observer(mend)
-        .add_observer(replenish)
-        .add_observer(run_course)
-        .add_observer(let_out);
+    app.add_observer(pass).add_observer(owe).add_observer(let_out);
 }
 
 #[cfg(test)]

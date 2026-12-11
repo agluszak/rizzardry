@@ -56,9 +56,12 @@ pub(super) fn end_the_round(
     let fight = ends.fight;
     let ticks = clock.advance(AGING_TICK_MS);
     commands.trigger(Elapsed { ticks, pace: Pace::Fighting });
-    commands.trigger(GroupsLeave { fight });
-    commands.trigger(Rests { fight });
-    commands.trigger(CloudsPulse { fight });
+    commands.queue(move |world: &mut World| -> Result {
+        let () = world.run_system_cached_with(leave_fight, fight)?;
+        let () = world.run_system_cached_with(rest_and_cool, fight)?;
+        let () = world.run_system_cached_with(pulse_clouds, fight)?;
+        Ok(())
+    });
     commands.trigger(Aged { ticks: ticks.aging });
     commands.entity(fight).insert(Closing);
 }
@@ -74,53 +77,13 @@ pub struct Closing;
 pub(super) fn close_round(fights: Query<Entity, With<Closing>>, mut commands: Commands) {
     for fight in &fights {
         commands.entity(fight).remove::<Closing>();
-        commands.trigger(FightJudged { fight });
-        commands.trigger(PartyLooksAgain { fight });
-        commands.trigger(RoundEnded { fight });
+        commands.queue(move |world: &mut World| -> Result {
+            let () = world.run_system_cached_with(judge_victory, fight)?;
+            let () = world.run_system_cached_with(look_again, fight)?;
+            let () = world.run_system_cached_with(end_round, fight)?;
+            Ok(())
+        });
     }
-}
-
-/// Groups with nothing left to fight for leave, as the round ends.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct GroupsLeave {
-    #[event_target]
-    pub fight: Entity,
-}
-
-/// Those who held back get their breath, and special attacks cool.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Rests {
-    #[event_target]
-    pub fight: Entity,
-}
-
-/// What burns or hangs over someone pulses on them.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct CloudsPulse {
-    #[event_target]
-    pub fight: Entity,
-}
-
-/// Whether the fight is over is judged.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct FightJudged {
-    #[event_target]
-    pub fight: Entity,
-}
-
-/// The party looks again at who it fights.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct PartyLooksAgain {
-    #[event_target]
-    pub fight: Entity,
-}
-
-/// The round is over: those leaving have left, and a fight that is over
-/// goes.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct RoundEnded {
-    #[event_target]
-    pub fight: Entity,
 }
 
 /// Groups with nothing left to fight leave it (retail
@@ -133,8 +96,8 @@ pub struct RoundEnded {
 /// monster against it that its eyes make out, or the party, if a member
 /// stands against it and its eyes make the party out.
 #[allow(clippy::type_complexity)]
-pub(super) fn leave_fight(
-    leave: On<GroupsLeave>,
+fn leave_fight(
+    In(fight): In<Entity>,
     mut fights: Query<(Option<&Combatants>, &mut Round)>,
     groups: Query<&GroupMembers>,
     grouped: Query<&crate::game::world::identify::GroupMember>,
@@ -147,7 +110,7 @@ pub(super) fn leave_fight(
     )>,
     eyesight: super::monster::sight::Eyesight,
 ) -> Result {
-    let (combatants, mut round) = fights.get_mut(leave.fight)?;
+    let (combatants, mut round) = fights.get_mut(fight)?;
     let combatants = combatants.map_or(&[][..], Combatants::entities);
     let body = |actor: Entity| bodies.get(actor).expect("a combatant has a body");
     let alive = |actor: Entity| !body(actor).0.is_dead();
@@ -205,15 +168,28 @@ pub(super) fn leave_fight(
 /// defended), or lies asleep or knocked out, gets its breath back (retail
 /// `AdvanceCombatRound`): two dice of a twentieth of its most, less one,
 /// from one to 255 sides, which one who gets their wind back fast scales.
-pub(super) fn rest_the_idle(
-    rests: On<Rests>,
+fn rest_and_cool(
+    In(fight): In<Entity>,
     fights: Query<Option<&Combatants>>,
-    mut bodies: Query<((&mut Vitals, &crate::game::characters::Conditions), Has<Waited>, &Mending)>,
+    mut bodies: Query<(
+        &mut Vitals,
+        &crate::game::characters::Conditions,
+        Has<Waited>,
+        &Mending,
+        Option<&mut SpecialCooldown>,
+        Has<MadeSpecial>,
+    )>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let combatants = fights.get(rests.fight)?;
-    for &body in combatants.map_or(&[][..], Combatants::entities) {
-        let ((mut vitals, conditions), waited, mending) = bodies.get_mut(body)?;
+    for &body in fights.get(fight)?.map_or(&[][..], Combatants::entities) {
+        let (mut vitals, conditions, waited, mending, cooldown, made_special) =
+            bodies.get_mut(body)?;
+        if let Some(mut cooldown) = cooldown
+            && cooldown.0 > 0
+            && !made_special
+        {
+            cooldown.0 -= 1;
+        }
         let resting = waited
             || matches!(conditions.worst(), Some(Condition::Asleep | Condition::Unconscious));
         if vitals.is_dead() || !resting {
@@ -230,34 +206,14 @@ pub(super) fn rest_the_idle(
     Ok(())
 }
 
-/// A special attack cools down over the rounds the monster does not make
-/// one (retail `AdvanceCombatRound`).
-pub(super) fn cool_specials(
-    rests: On<Rests>,
-    fights: Query<Option<&Combatants>>,
-    mut monsters: Query<(Option<&mut SpecialCooldown>, Has<MadeSpecial>)>,
-) -> Result {
-    let combatants = fights.get(rests.fight)?;
-    for &monster in combatants.map_or(&[][..], Combatants::entities) {
-        // Only one with a special attack has a cooldown.
-        if let (Some(mut cooldown), made_special) = monsters.get_mut(monster)?
-            && cooldown.0 > 0
-            && !made_special
-        {
-            cooldown.0 -= 1;
-        }
-    }
-    Ok(())
-}
-
 /// Each pulsing spell laid pulses on whoever it hangs over (retail
 /// `AdvanceTimedEffects`; a spell's last turn still pulses): one on the
 /// party on its living members, one on a monster on it, and Ring of Fire
 /// on the monsters close around the party, sampled anew each pulse: a
 /// blast at the party's centre, against those who oppose it. A pulse is a
 /// deed with no caster.
-pub(super) fn pulse_clouds(
-    pulse: On<CloudsPulse>,
+fn pulse_clouds(
+    In(fight): In<Entity>,
     mut commands: Commands,
     fights: Query<Option<&Combatants>>,
     pulsing: Query<(&LaidOn, &Pulses)>,
@@ -266,7 +222,7 @@ pub(super) fn pulse_clouds(
     reaching: Reaching,
 ) -> Result {
     let (party, position, roster) = *party;
-    let combatants = fights.get(pulse.fight)?.map_or(&[][..], Combatants::entities);
+    let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
     let alive = |body: Entity| vitals.get(body).is_ok_and(|vitals| !vitals.is_dead());
     // The party's first, then each monster's, in the order clouds pulse.
     let mut order: Vec<_> = pulsing.iter().collect();
@@ -314,8 +270,8 @@ fn count_pulse(landed: On<Landed>, round: Option<Single<&mut Round, With<Battle>
 /// its experience. Poison may have killed the last of the party as the
 /// round passed: that is their defeat, not a victory.
 #[allow(clippy::type_complexity)]
-pub(super) fn judge_victory(
-    judged: On<FightJudged>,
+fn judge_victory(
+    In(fight): In<Entity>,
     mut fights: Query<(&mut Battle, &mut Round, &Spoils, &mut Pause, Option<&Combatants>)>,
     mut members: Query<(&mut crate::game::characters::Experience, &Vitals)>,
     monsters: Query<(
@@ -328,7 +284,7 @@ pub(super) fn judge_victory(
     roster: Single<&PartyRoster>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (mut battle, mut round, spoils, mut pause, combatants) = fights.get_mut(judged.fight)?;
+    let (mut battle, mut round, spoils, mut pause, combatants) = fights.get_mut(fight)?;
     // A fight nobody is in is not judged.
     let Some(combatants) = combatants else { return Ok(()) };
     let living: Vec<Entity> =
@@ -376,8 +332,8 @@ pub(super) fn judge_victory(
 /// Recognition is part of each round's end, before the next accepted action
 /// or the fight's end can change its meaning: the party looks again at who
 /// it fights.
-pub(super) fn look_again(
-    looks: On<PartyLooksAgain>,
+fn look_again(
+    In(fight): In<Entity>,
     fights: Query<Option<&Combatants>>,
     party: Single<(Entity, &Position, &PartyBody)>,
     laid: Laid,
@@ -385,7 +341,7 @@ pub(super) fn look_again(
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let (party, position, body) = *party;
-    let combatants = fights.get(looks.fight)?.map_or(&[][..], Combatants::entities);
+    let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
     recognition.detect(
         PartyBody::eye(position),
         body.forward(),
@@ -400,12 +356,12 @@ pub(super) fn look_again(
 /// The round has ended: those leaving leave, the next round waits to be
 /// accepted, and a fight that is over goes; what lasted only the fight is
 /// lifted as it does.
-pub fn end_round(
-    ended: On<RoundEnded>,
+fn end_round(
+    In(fight): In<Entity>,
     mut commands: Commands,
     mut fights: Query<&mut Round>,
 ) -> Result {
-    let mut round = fights.get_mut(ended.fight)?;
+    let mut round = fights.get_mut(fight)?;
     for monster in round.leaving.drain(..) {
         commands.entity(monster).remove::<Combatant>();
     }

@@ -709,7 +709,6 @@ impl Pool {
     crate::game::actors::Level,
     crate::game::actors::Mastery,
     crate::game::actors::Fatigue,
-    crate::game::actors::Eyes,
     crate::game::actors::AimBonus,
     crate::game::actors::Unaware,
     crate::game::actors::Block,

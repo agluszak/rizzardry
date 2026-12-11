@@ -1,10 +1,7 @@
 //! Casting a learned spell, using an item's spell, or a monster's slot
 //! (`docs/rules/casting.md`, "How this is built"). A spell that ends in a
-//! deed is cast in one moment by one observer ([`deed::cast`]). A utility
-//! spell is an entity of its caster's (`CastBy`) while its working finds what
-//! it is cast at ([`Allowed`], [`marked`]); then [`work`] settles its
-//! power, rolls and pays for it, and its working does what it is for
-//! ([`Worked`]).
+//! deed is cast by one observer ([`deed::cast`]). A utility spell finds
+//! its target, pays and rolls, and carries out its working immediately.
 //!
 //! Choosing never spends anything. A refused cast spends nothing; one that is
 //! rolled pays even when it fizzles or backfires. Its deed keeps its own copy
@@ -141,97 +138,14 @@ fn spend_points(
     pool.spend(realm, spell.cost * pays.power);
 }
 
-/// A utility spell has been paid for and rolled: it now does what it is for
-/// (`docs/rules/casting.md` section 8). Its working's own observer, set on
-/// the cast as it is made, answers.
-#[derive(EntityEvent, Clone, Debug)]
-pub struct Worked {
-    #[event_target]
-    pub cast: Entity,
+/// A utility cast after payment, passed to its gameplay rule.
+pub(crate) struct Worked {
     pub caster: Entity,
     pub report: Report,
     pub strength: Strength,
     pub marked: Marked,
 }
 
-/// A utility spell's working has found what it is cast at, or found nothing
-/// it may be: the cast goes on to its power, or is refused.
-pub fn marked(
-    commands: &mut Commands,
-    (cast, caster): (Entity, Entity),
-    mark: Result<Marked, Refusal>,
-) {
-    match mark {
-        Ok(marked) => {
-            commands.entity(cast).insert(Mark(marked));
-            commands.trigger(Aimed { cast });
-        }
-        Err(refusal) => refuse_cast(commands, (cast, caster), refusal),
-    }
-}
-
-/// A working's observers: what it may be cast at, and what it does.
-fn works(made: &mut EntityCommands, working: Working) {
-    use super::{dialogue, pointcasts, portals, utilities};
-    use crate::game::world::interaction;
-    match working {
-        Working::Identify => made.observe(utilities::mark).observe(utilities::identify),
-        Working::SetPortal => made.observe(portals::mark_here).observe(portals::set),
-        Working::ReturnToPortal => made.observe(portals::mark_saved).observe(portals::go_back),
-        Working::Charm | Working::Mindread => made.observe(dialogue::mark).observe(dialogue::cast),
-        Working::Lure => made.observe(pointcasts::mark_lure).observe(pointcasts::lure),
-        Working::Summon => made.observe(pointcasts::mark_summon).observe(pointcasts::summon),
-        Working::Knock | Working::DivineTrap => {
-            made.observe(interaction::mark).observe(interaction::cast_at)
-        }
-    };
-}
-
-/// The caster of a utility spell under way.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = Casting)]
-pub struct CastBy(pub Entity);
-
-/// The utility spells an actor has under way; they go with it.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = CastBy, linked_spawn)]
-pub struct Casting(Vec<Entity>);
-
-/// The spell cast, as content defines it.
-#[derive(Component, Clone, Debug)]
-pub struct CastSpell(pub SpellDefinition);
-
-/// What the caster chose: what it is cast with and what it is aimed at.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Chosen(pub MagicChoice);
-
-/// What a utility spell is aimed at.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Mark(pub Marked);
-
-/// A utility spell may be cast: its working finds what it is cast at.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Allowed {
-    #[event_target]
-    pub cast: Entity,
-}
-
-/// A utility spell has what it is cast at: it goes off ([`work`]).
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Aimed {
-    #[event_target]
-    pub cast: Entity,
-}
-
-/// A cast is refused: the caster is told, and it is gone.
-fn refuse_cast(commands: &mut Commands, (cast, caster): (Entity, Entity), refusal: Refusal) {
-    commands.trigger(Refused { caster, refusal });
-    commands.entity(cast).despawn();
-}
-
-/// A utility spell asked for, if it may be cast (section 2), becomes an
-/// entity of its caster's, with the spell and what the caster chose, and
-/// its working's observers; its working finds what it is cast at.
 fn begin(
     cast: On<Cast>,
     spells: Query<&super::castable::CastableSpell>,
@@ -245,18 +159,73 @@ fn begin(
         commands.trigger(Refused { caster, refusal });
         return;
     }
-    let mut made = commands.spawn((CastBy(caster), Chosen(choice), CastSpell(spell.clone())));
-    works(&mut made, working);
-    let cast = made.id();
-    commands.trigger(Allowed { cast });
+    let spell = spell.clone();
+    commands.queue(move |world: &mut World| utility(world, caster, choice, spell, working));
+}
+
+fn utility(
+    world: &mut World,
+    caster: Entity,
+    choice: MagicChoice,
+    spell: SpellDefinition,
+    working: Working,
+) -> Result {
+    use super::{dialogue, pointcasts, portals, utilities};
+    use crate::game::world::interaction;
+    let marked = match working {
+        Working::Identify => world.run_system_cached_with(utilities::mark, choice)?,
+        Working::SetPortal => Ok(Marked::Nothing),
+        Working::ReturnToPortal => {
+            world.get::<portals::Portal>(caster).map(|_| Marked::Nothing).ok_or(Refusal::NoTarget)
+        }
+        Working::Charm | Working::Mindread => {
+            world.run_system_cached_with(dialogue::mark, choice.aim)?
+        }
+        Working::Lure | Working::Summon => world.run_system_cached_with(
+            pointcasts::mark,
+            (caster, choice.aim, spell.reach.metres(), working == Working::Summon),
+        )?,
+        Working::Knock | Working::DivineTrap => {
+            world.run_system_cached_with(interaction::mark, choice.aim)?
+        }
+    };
+    let marked = match marked {
+        Ok(marked) => marked,
+        Err(refusal) => {
+            world.trigger(Refused { caster, refusal });
+            return Ok(());
+        }
+    };
+    let Some((worked, item)) =
+        world.run_system_cached_with(work, (caster, choice, spell, marked))?
+    else {
+        return Ok(());
+    };
+    match working {
+        Working::Identify => world.run_system_cached_with(utilities::identify, worked)?,
+        Working::SetPortal => world.run_system_cached_with(portals::set, worked)?,
+        Working::ReturnToPortal => world.run_system_cached_with(portals::go_back, worked)?,
+        Working::Charm | Working::Mindread => {
+            world.run_system_cached_with(dialogue::cast, (worked, working == Working::Mindread))?
+        }
+        Working::Lure => world.run_system_cached_with(pointcasts::lure, worked)?,
+        Working::Summon => world.run_system_cached_with(pointcasts::summon, worked)?,
+        Working::Knock | Working::DivineTrap => world.run_system_cached_with(
+            interaction::cast_at,
+            (worked, working == Working::DivineTrap),
+        )?,
+    };
+    if let Some(item) = item {
+        world.trigger(crate::game::items::Spend { item, amount: 1 });
+    }
+    Ok(())
 }
 
 /// A utility spell that has what it is cast at goes off (sections 3, 4 and
 /// 7): its power, the roll, whatever came of it paid for and practised;
 /// then its working does what it is for, whatever the roll.
 fn work(
-    aimed: On<Aimed>,
-    casts: Query<(&CastBy, &CastSpell, &Chosen, &Mark)>,
+    In((caster, choice, spell, marked)): In<(Entity, MagicChoice, SpellDefinition, Marked)>,
     means: means::Means,
     held: crate::game::items::Items,
     content: Res<crate::game::data::Catalogs>,
@@ -265,10 +234,8 @@ fn work(
     >,
     mut rng: ResMut<crate::game::rng::GameRng>,
     mut commands: Commands,
-) -> Result {
-    let cast = aimed.cast;
-    let (&CastBy(caster), CastSpell(spell), &Chosen(choice), &Mark(marked)) = casts.get(cast)?;
-    let powered = match means.power(caster, choice, spell, &mut rng) {
+) -> Option<(Worked, Option<Entity>)> {
+    let powered = match means.power(caster, choice, &spell, &mut rng) {
         Ok(powered) => powered,
         Err(means::PlayedBadly { stamina, trains }) => {
             commands.trigger(Pays { caster, castable: choice.castable, power: 0, stamina });
@@ -279,8 +246,8 @@ fn work(
                     usage: 1,
                 });
             }
-            refuse_cast(&mut commands, (cast, caster), Refusal::PlayedBadly);
-            return Ok(());
+            commands.trigger(Refused { caster, refusal: Refusal::PlayedBadly });
+            return None;
         }
     };
     let power = powered.power;
@@ -294,27 +261,21 @@ fn work(
         quenched,
         spell.can_backfire(),
     );
-    let stamina = means.toll(caster, choice, spell, power, &mut rng);
+    let stamina = means.toll(caster, choice, &spell, power, &mut rng);
     commands.trigger(Pays { caster, castable: choice.castable, power, stamina });
-    for (skill, usage) in means.practice(caster, choice, spell, power) {
+    for (skill, usage) in means.practice(caster, choice, &spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
     let item = means.item(choice.castable).map(|_| choice.castable);
     let name = item.and_then(|item| held.id(item)).map(|id| content.items[id].name.clone());
     let report =
         Report { caster, spell: spell.id, power, item: name, outcome: came, effects: vec![] };
-    commands.trigger(Worked { cast, caster, report, strength: powered.strength, marked });
-    if let Some(item) = item {
-        commands.trigger(crate::game::items::Spend { item, amount: 1 });
-    }
-    commands.entity(cast).despawn();
-    Ok(())
+    Some((Worked { caster, report, strength: powered.strength, marked }, item))
 }
 
 pub fn plugin(app: &mut App) {
     app.add_observer(begin)
         .add_observer(deed::cast)
-        .add_observer(work)
         .add_observer(super::landed::practise)
         .add_observer(super::landed::follow_spell)
         .add_observer(super::landed::recast)

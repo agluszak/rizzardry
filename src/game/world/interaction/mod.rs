@@ -26,14 +26,13 @@ use bevy::prelude::*;
 use super::triggers::DoorState;
 use crate::content::characters::{Attribute, Skill};
 use crate::content::level::{Lock, TRAP_TYPES};
-use crate::content::spells::Working;
 use crate::game::actors::{Abilities, Attributes, CanAct, Skills};
 use crate::game::characters::{Calling, Practise, Vitals, skill_available};
 use crate::game::combat::Battle;
 use crate::game::data::Catalogs;
 use crate::game::difficulty::Difficulty;
 use crate::game::magic::Outcome;
-use crate::game::magic::casting::{Allowed, CastBy, CastSpell, Chosen, MagicNews, Worked, marked};
+use crate::game::magic::casting::{MagicNews, Worked};
 use crate::game::magic::may::Refusal;
 use crate::game::magic::reach::Aim;
 use crate::game::magic::reach::Marked;
@@ -698,30 +697,22 @@ fn leave(leave: On<Leave>, mut commands: Commands) {
 
 /// Knock-Knock and Divine Trap are cast at the attempt under way, on a
 /// device still guarded: a lock being picked, or a trap the game resolves.
-pub fn mark(
-    allowed: On<Allowed>,
-    casts: Query<(&CastBy, &Chosen)>,
+pub(crate) fn mark(
+    In(aim): In<Aim>,
     attempts: Query<(&DeviceInteraction, &AttemptOn)>,
     guarded: Query<(), With<Guarded>>,
     content: Res<Catalogs>,
-    mut commands: Commands,
-) -> Result {
-    let (&CastBy(caster), &Chosen(choice)) = casts.get(allowed.cast)?;
-    let at = match choice.aim {
-        Aim::Device(on) => attempts.get(on).ok().filter(|(_, on)| guarded.contains(on.0)).map_or(
-            Err(Refusal::NoTarget),
-            |(attempt, _)| match &attempt.work {
-                Work::Picking(_) => Ok(Marked::Attempt(on)),
-                Work::Disarming(trap) => crate::game::magic::traps::validate(trap.trap, &content)
-                    .map(|()| Marked::Attempt(on))
-                    .map_err(|_| Refusal::Unsupported),
-                Work::Looting => Err(Refusal::NoTarget),
-            },
-        ),
-        _ => Err(Refusal::NoTarget),
-    };
-    marked(&mut commands, (allowed.cast, caster), at);
-    Ok(())
+) -> Result<Marked, Refusal> {
+    let Aim::Device(on) = aim else { return Err(Refusal::NoTarget) };
+    let (attempt, _) =
+        attempts.get(on).ok().filter(|(_, on)| guarded.contains(on.0)).ok_or(Refusal::NoTarget)?;
+    match &attempt.work {
+        Work::Picking(_) => Ok(Marked::Attempt(on)),
+        Work::Disarming(trap) => crate::game::magic::traps::validate(trap.trap, &content)
+            .map(|()| Marked::Attempt(on))
+            .map_err(|_| Refusal::Unsupported),
+        Work::Looting => Err(Refusal::NoTarget),
+    }
 }
 
 /// A cast aimed at the attempt under way, paid for and rolled as any other,
@@ -730,20 +721,17 @@ pub fn mark(
 /// [`workings::knock`]); Divine Trap helps those who look the trap over; any
 /// other disarms the trap or sets it off on its caster. A fizzle does
 /// nothing.
-pub fn cast_at(
-    worked: On<Worked>,
-    casts: Query<&CastSpell>,
+pub(crate) fn cast_at(
+    In((worked, divine)): In<(Worked, bool)>,
     mut attempts: Query<&mut DeviceInteraction>,
     mut rng: ResMut<GameRng>,
     (mut news, mut told): (MessageWriter<LockNews>, MessageWriter<MagicNews>),
     mut commands: Commands,
 ) -> Result {
-    let Worked { cast, caster, report, strength, marked } = worked.event();
-    let CastSpell(spell) = casts.get(*cast)?;
-    let divine = spell.facts.working == Some(Working::DivineTrap);
-    let Marked::Attempt(attempt) = *marked else { return Ok(()) };
-    let (outcome, level) = (report.outcome, workings::level(*strength));
-    told.write(MagicNews::Done(report.clone()));
+    let Worked { caster, report, strength, marked } = worked;
+    let Marked::Attempt(attempt) = marked else { return Ok(()) };
+    let (outcome, level) = (report.outcome, workings::level(strength));
+    told.write(MagicNews::Done(report));
     let mut interaction = attempts.get_mut(attempt)?;
     if outcome == Outcome::Fizzled {
         return Ok(());
@@ -759,7 +747,7 @@ pub fn cast_at(
                         dropped |= pin.raised();
                         *pin = Tumbler::Down;
                     } else {
-                        *pin = Tumbler::Sealed(*caster);
+                        *pin = Tumbler::Sealed(caster);
                     }
                 }
             }
@@ -774,7 +762,7 @@ pub fn cast_at(
                 news.write(LockNews::Disarmed { trap: trap.trap });
                 commands.trigger(Overcome { attempt });
             } else {
-                commands.trigger(Sprung { attempt, by: Some(*caster) });
+                commands.trigger(Sprung { attempt, by: Some(caster) });
             }
         }
         Work::Looting => {}

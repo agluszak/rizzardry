@@ -22,7 +22,7 @@ mod tests;
 use crate::game::GameplaySet;
 pub use action::Interrupt;
 pub use orders::*;
-pub use round_end::{RoundEnds, end_round};
+pub use round_end::RoundEnds;
 pub use turn::{Action, Ordered};
 
 use crate::game::world::level::LevelOwned;
@@ -59,14 +59,7 @@ impl Plugin for CombatPlugin {
         .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
         .add_observer(round_end::end_the_round)
         .add_observer(orders::end_party_move)
-        .add_observer(round_end::leave_fight)
-        .add_observer(round_end::rest_the_idle)
-        .add_observer(round_end::cool_specials)
-        .add_observer(round_end::pulse_clouds)
         .add_observer(count_cast)
-        .add_observer(round_end::judge_victory)
-        .add_observer(round_end::look_again)
-        .add_observer(round_end::end_round)
         .add_observer(join_party)
         .add_observer(approach::end_move)
         .add_observer(approach::stop_walking)
@@ -152,14 +145,14 @@ impl Plugin for CombatPlugin {
         // frame's engagement and the fixed step's fighting and charging.
         .add_systems(
             Update,
-            (monster::sight::hiding, monster::sight::look, monster::sight::reinforce)
+            (monster::sight::look, monster::sight::reinforce)
                 .chain()
                 .in_set(GameplaySet::Bodies)
                 .run_if(crate::game::world::level::level_active),
         )
         .add_systems(
             FixedPreUpdate,
-            (monster::sight::hiding, monster::sight::look, monster::sight::reinforce)
+            (monster::sight::look, monster::sight::reinforce)
                 .chain()
                 .run_if(crate::game::world::level::level_active),
         )

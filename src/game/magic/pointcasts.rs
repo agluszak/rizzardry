@@ -4,7 +4,7 @@
 //! for and rolled as any other ([`super::casting`]); the arithmetic of what it
 //! then does is [`super::workings`].
 use super::Outcome;
-use super::casting::{Allowed, CastBy, CastSpell, Chosen, MagicNews, Worked, marked};
+use super::casting::{MagicNews, Worked};
 use super::may::Refusal;
 use super::reach::Aim;
 use super::reach::Marked;
@@ -87,47 +87,29 @@ fn spot(aim: Aim, eye: Vec3, reach: f32, obstacles: &WorldObstacles) -> Result<M
     }
 }
 
-/// Hypnotic Lure is cast at a spot the caster sees.
-pub fn mark_lure(
-    allowed: On<Allowed>,
-    casts: Query<(&CastBy, &CastSpell, &Chosen)>,
-    places: crate::game::actors::Places,
-    obstacles: WorldObstacles,
-    mut commands: Commands,
-) -> Result {
-    let (&CastBy(caster), CastSpell(spell), &Chosen(choice)) = casts.get(allowed.cast)?;
-    let at = spot(choice.aim, places.of(caster).eye, spell.reach.metres(), &obstacles);
-    marked(&mut commands, (allowed.cast, caster), at);
-    Ok(())
-}
-
-/// Summon Elemental is cast at a spot the caster sees, while no elemental the
-/// caster summoned still stands.
-pub fn mark_summon(
-    allowed: On<Allowed>,
-    casts: Query<(&CastBy, &CastSpell, &Chosen)>,
+/// Point spells need a visible spot. Summoning also requires that the
+/// caster's previous elemental is gone.
+pub(super) fn mark(
+    In((caster, aim, reach, summoning)): In<(Entity, Aim, f32, bool)>,
     elementals: Query<&Elementals>,
     alive: Query<&Vitals>,
     places: crate::game::actors::Places,
     obstacles: WorldObstacles,
-    mut commands: Commands,
-) -> Result {
-    let (&CastBy(caster), CastSpell(spell), &Chosen(choice)) = casts.get(allowed.cast)?;
-    let standing = elementals.get(caster).is_ok_and(|summoned| {
-        summoned.iter().any(|elemental| alive.get(elemental).is_ok_and(|v| !v.is_dead()))
-    });
-    let at = match standing {
-        true => Err(Refusal::NoTarget),
-        false => spot(choice.aim, places.of(caster).eye, spell.reach.metres(), &obstacles),
-    };
-    marked(&mut commands, (allowed.cast, caster), at);
-    Ok(())
+) -> Result<Marked, Refusal> {
+    if summoning
+        && elementals.get(caster).is_ok_and(|summoned| {
+            summoned.iter().any(|elemental| alive.get(elemental).is_ok_and(|v| !v.is_dead()))
+        })
+    {
+        return Err(Refusal::NoTarget);
+    }
+    spot(aim, places.of(caster).eye, reach, &obstacles)
 }
 
 /// A Hypnotic Lure, once paid for and rolled, short of a fizzle, stands at
 /// its spot for the turns the spell lasts.
-pub fn lure(
-    worked: On<Worked>,
+pub(super) fn lure(
+    In(worked): In<Worked>,
     mut commands: Commands,
     level: Single<Entity, With<InPlay>>,
     spells: Res<Catalogs>,
@@ -135,7 +117,7 @@ pub fn lure(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, strength, marked, .. } = worked.event().clone();
+    let Worked { report, strength, marked, .. } = worked;
     let Marked::Spot(at) = marked else { return };
     let (outcome, spell) = (report.outcome, &spells.spells[report.spell]);
     news.write(MagicNews::Done(report));
@@ -258,15 +240,15 @@ pub fn tempted(
 /// elemental answers the summoner at the spot ([`Answers`]), its element
 /// weighted by the summoner's realm skills (none of fire under water), its
 /// tier by the power, friendly unless the summoning backfired.
-pub fn summon(
-    worked: On<Worked>,
+pub(super) fn summon(
+    In(worked): In<Worked>,
     mut commands: Commands,
     realm_skills: Query<&Skills, With<Calling>>,
     level: Single<&LevelState, With<InPlay>>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { caster, report, strength, marked, .. } = worked.event().clone();
+    let Worked { caster, report, strength, marked, .. } = worked;
     let Marked::Spot(at) = marked else { return };
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));

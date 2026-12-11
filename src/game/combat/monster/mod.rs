@@ -37,7 +37,7 @@ pub struct Deliberates {
 
 /// Resolve conduct, special attacks, spells and ordinary actions in order.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn deliberate(
+fn deliberate(
     deliberates: On<Deliberates>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     bodies: Query<&Vitals>,
@@ -82,7 +82,8 @@ pub(super) fn deliberate(
             let chosen = if closes {
                 None
             } else {
-                special.choose(monster, gap, &views, &aiming, &mut rng)
+                special
+                    .choose(monster, gap, &views, &aiming, &mut rng)
                     .or_else(|| spells.choose(monster, gap, &views, &aiming, &mut rng))
             };
             match chosen {
@@ -100,10 +101,9 @@ pub(super) fn deliberate(
 pub fn plugin(app: &mut App) {
     // A monster's spell slots are set aside with it.
     crate::game::world::aside::follows::<slot::SlotOf>(app);
-    app.add_observer(deliberate)
-        .add_systems(
-            crate::game::actors::Settle,
-            (special::ready, super::breath::ready, close::moves, close::charging)
-                .in_set(crate::game::actors::Written),
-        );
+    app.add_observer(deliberate).add_systems(
+        crate::game::actors::Settle,
+        (special::ready, super::breath::ready, close::moves, close::charging)
+            .in_set(crate::game::actors::Written),
+    );
 }

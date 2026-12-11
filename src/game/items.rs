@@ -1149,14 +1149,13 @@ pub struct Give {
     pub told: bool,
 }
 
-/// Put as much of `item` onto the stacks alike to it among `onto`, in order,
-/// as they have room for; `left` is how many of it are yet to place. Whether
-/// any went.
-fn join(
+/// Fill matching stacks in order, then move the remainder if there is a slot.
+fn receive(
     items: &Items,
     commands: &mut Commands,
     item: Entity,
     onto: impl IntoIterator<Item = Entity>,
+    vacant: Option<Place>,
     left: &mut u16,
 ) -> bool {
     let before = *left;
@@ -1165,7 +1164,16 @@ fn join(
         if moved > 0 {
             commands.trigger(Stack { onto, from: item });
             *left -= moved;
+            if *left == 0 {
+                break;
+            }
         }
+    }
+    if *left > 0
+        && let Some(at) = vacant
+    {
+        commands.trigger(Put { item, at });
+        *left = 0;
     }
     *left < before
 }
@@ -1185,16 +1193,28 @@ fn give(
     let (&Item(id), known) = shown.get(item)?;
     let mut left = items.units(item) as u16;
     let mut taker = None;
-    if pool_first && take_into_pool(&items, &mut commands, (item, party), &mut left) {
-        taker = Some(None);
-    }
-    if let Some(member) = to.filter(|_| left > 0)
-        && take_into_pack(&items, &mut commands, (item, member), &mut left)
-    {
-        taker = Some(Some(member));
-    }
-    if !pool_first && left > 0 && take_into_pool(&items, &mut commands, (item, party), &mut left) {
-        taker = Some(None);
+    let destinations =
+        if pool_first { [Some(None), to.map(Some)] } else { [to.map(Some), Some(None)] };
+    for member in destinations.into_iter().flatten() {
+        if left == 0 {
+            break;
+        }
+        let took = if let Some(member) = member {
+            receive_in_pack(&items, &mut commands, item, member, &mut left)
+        } else {
+            let rows = items.pool(party);
+            receive(
+                &items,
+                &mut commands,
+                item,
+                rows.iter().copied(),
+                (rows.len() < POOL_LIMIT).then_some(Place::Pool { row: 0 }),
+                &mut left,
+            )
+        };
+        if took {
+            taker = Some(member);
+        }
     }
     if !told {
         return Ok(());
@@ -1211,39 +1231,22 @@ fn give(
     Ok(())
 }
 
-/// A member takes what they can of an item: into what they carry alike,
-/// then their first free pack slot. Whether any went.
-fn take_into_pack(
+fn receive_in_pack(
     items: &Items,
     commands: &mut Commands,
-    (item, member): (Entity, Entity),
+    item: Entity,
+    member: Entity,
     left: &mut u16,
 ) -> bool {
-    let carried = items.carried(member).filter(|&other| other != item);
-    let mut took = join(items, commands, item, carried, left);
     let free = items.pack(member).iter().position(Option::is_none);
-    if let Some(slot) = free.filter(|_| *left > 0) {
-        commands.trigger(Put { item, at: Place::Pack { member, slot } });
-        (*left, took) = (0, true);
-    }
-    took
-}
-
-/// The party's pool takes what it can of an item: into the rows alike, then
-/// a new row at its top. Whether any went.
-fn take_into_pool(
-    items: &Items,
-    commands: &mut Commands,
-    (item, party): (Entity, Entity),
-    left: &mut u16,
-) -> bool {
-    let rows = items.pool(party);
-    let mut took = join(items, commands, item, rows.iter().copied(), left);
-    if *left > 0 && rows.len() < POOL_LIMIT {
-        commands.trigger(Put { item, at: Place::Pool { row: 0 } });
-        (*left, took) = (0, true);
-    }
-    took
+    receive(
+        items,
+        commands,
+        item,
+        items.carried(member),
+        free.map(|slot| Place::Pack { member, slot }),
+        left,
+    )
 }
 
 /// The party's hand meets a place: what is held goes there and what was
@@ -1286,16 +1289,20 @@ fn swap(
                 // The row it is dropped on fills first, then the rest, then
                 // it takes a row of its own there.
                 (Some(held), there) => {
-                    let mut left = items.units(held) as u16;
-                    let before = left;
                     let others = rows.iter().copied().filter(|&other| Some(other) != there);
-                    join(&items, &mut commands, held, there.into_iter().chain(others), &mut left);
-                    if left > 0 && rows.len() < POOL_LIMIT {
-                        let row = row.min(rows.len());
-                        commands.trigger(Put { item: held, at: Place::Pool { row } });
-                        left = 0;
+                    if receive(
+                        &items,
+                        &mut commands,
+                        held,
+                        there.into_iter().chain(others),
+                        (rows.len() < POOL_LIMIT)
+                            .then_some(Place::Pool { row: row.min(rows.len()) }),
+                        &mut (items.units(held) as u16),
+                    ) {
+                        Ok(())
+                    } else {
+                        Err(Refusal::NoRoom)
                     }
-                    if left < before { Ok(()) } else { Err(Refusal::NoRoom) }
                 }
             }
         }
@@ -1383,7 +1390,7 @@ fn carry(
         commands.trigger(Load { into: gun, from: held });
         return Ok(());
     }
-    if let Some(slot) = slot {
+    let displaced = if let Some(slot) = slot {
         let coming = fit.get(held).ok().filter(|coming| admits(&coming.wear.users));
         let coming = coming.ok_or(Refusal::DoesNotFit)?;
         let worn = |slot| items.worn(member, slot).and_then(|worn| fit.get(worn).ok());
@@ -1414,23 +1421,16 @@ fn carry(
                 return Err(Refusal::NoRoom);
             }
         }
-        commands.trigger(Put { item: held, at });
-        if let Some(there) = there {
-            commands.trigger(Put { item: there, at: Place::Hand });
-        }
-        if let Some((_, leaving)) = displaced {
-            commands.trigger(Give {
-                item: leaving,
-                to: Some(member),
-                pool_first: false,
-                told: false,
-            });
-        }
-        return Ok(());
-    }
+        displaced.map(|(_, item)| item)
+    } else {
+        None
+    };
     commands.trigger(Put { item: held, at });
     if let Some(there) = there {
         commands.trigger(Put { item: there, at: Place::Hand });
+    }
+    if let Some(item) = displaced {
+        commands.trigger(Give { item, to: Some(member), pool_first: false, told: false });
     }
     Ok(())
 }
@@ -1775,14 +1775,14 @@ fn outfit(
                 return Ok(());
             }
             Some(there) => {
-                join(&items, &mut commands, item, [there], &mut left);
+                receive(&items, &mut commands, item, [there], None, &mut left);
                 if left == 0 {
                     return Ok(());
                 }
             }
         }
     }
-    if !take_into_pack(&items, &mut commands, (item, member), &mut left) {
+    if !receive_in_pack(&items, &mut commands, item, member, &mut left) {
         warn!("no room for {:?} in their pack", coming.item.0);
     }
     Ok(())

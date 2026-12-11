@@ -19,7 +19,7 @@ pub use armour::{
 };
 pub use fitness::{CanAct, CanFight, CanGuard, Lucid, Settle, Written, settle};
 pub use modifiers::Modifiers;
-pub use place::{Eyes, Hidden, Place, Places};
+pub use place::{Hidden, Place, Places};
 pub use sources::*;
 pub use spells::{Enchantment, Laid, Laying};
 pub use stats::*;

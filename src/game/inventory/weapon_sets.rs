@@ -11,34 +11,19 @@ use crate::game::characters::{Identity, Vitals};
 use crate::game::items::{Cursed, Fit, ItemNews, Items, Known, Place, Put, hold_together};
 use crate::game::party::roster::{Party, PartyRoster};
 
-/// A curse holds a weapon it has in use (retail `CanUnequipSlotItem`): the
-/// sets cannot be swapped while its wearer lives.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct WeaponsHeld;
-
-/// Whether a curse holds a weapon in use follows what is worn there.
-pub fn held(
-    members: Query<
-        (Entity, &Vitals, Has<WeaponsHeld>),
-        With<crate::game::party::roster::PartyMember>,
-    >,
-    items: Items,
-    curses: Query<&Cursed>,
-    mut commands: Commands,
-) {
-    for (member, vitals, was) in &members {
-        let cursed = |slot| {
+/// A curse holds a weapon it has in use while its wearer lives.
+pub(crate) fn held(
+    items: &Items,
+    curses: &Query<&Cursed>,
+    member: Entity,
+    vitals: &Vitals,
+) -> bool {
+    !vitals.is_dead()
+        && [EquipSlot::Primary, EquipSlot::Secondary].into_iter().any(|slot| {
             items
                 .worn(member, slot)
                 .is_some_and(|item| curses.get(item).is_ok_and(|curse| !curse.released))
-        };
-        let now = !vitals.is_dead() && (cursed(EquipSlot::Primary) || cursed(EquipSlot::Secondary));
-        if now && !was {
-            commands.entity(member).insert(WeaponsHeld);
-        } else if !now && was {
-            commands.entity(member).remove::<WeaponsHeld>();
-        }
-    }
+        })
 }
 
 /// What the player hears of a swap of weapon sets.
@@ -74,14 +59,15 @@ pub struct SwapsWeaponSets {
 #[allow(clippy::type_complexity)]
 fn swap(
     swaps: On<SwapsWeaponSets>,
-    members: Query<(&Identity, Has<WeaponsHeld>)>,
+    members: Query<(&Identity, &Vitals)>,
+    curses: Query<&Cursed>,
     items: Items,
     fit: Query<Fit>,
     mut commands: Commands,
     mut news: MessageWriter<ItemNews>,
 ) -> Result {
     let SwapsWeaponSets { member, told } = *swaps;
-    let (identity, held) = members.get(member)?;
+    let (identity, vitals) = members.get(member)?;
     let tell = |what| ItemNews::WeaponSets { member: identity.name.clone(), what };
     let worn = |slot| items.worn(member, slot);
     let [primary, secondary, stored_primary, stored_secondary] = [
@@ -97,7 +83,7 @@ fn swap(
         }
         return Ok(());
     }
-    if held {
+    if held(&items, &curses, member, vitals) {
         for item in [primary, secondary].into_iter().flatten() {
             commands.entity(item).entry::<Known>().and_modify(|mut known| known.curse = true);
         }
@@ -204,6 +190,5 @@ pub fn plugin(app: &mut App) {
     app.add_message::<SwapWeapons>()
         .add_message::<SwapAllWeapons>()
         .add_observer(swap)
-        .add_systems(Update, swap_as_asked)
-        .add_systems(crate::game::actors::Settle, held.in_set(crate::game::actors::Written));
+        .add_systems(Update, swap_as_asked);
 }

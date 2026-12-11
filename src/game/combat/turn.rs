@@ -182,15 +182,6 @@ pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
 #[derive(Event, Clone, Copy, Debug)]
 pub struct Accepts;
 
-/// A combatant takes up its turn for the round, by its kind: a member by
-/// their order, a monster to fight.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct TakesUp {
-    #[event_target]
-    actor: Entity,
-    surprised: bool,
-}
-
 /// A combatant takes up its attacks for the round.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub(super) struct TakesUpAttacks {
@@ -205,6 +196,7 @@ struct PlacesPartyMove;
 pub(super) fn accept(
     _: On<Accepts>,
     fight: Single<(&mut Battle, &mut Round, Option<&super::Combatants>)>,
+    orders: Query<(), With<Order>>,
     mut commands: Commands,
 ) {
     let (mut battle, mut round, combatants) = fight.into_inner();
@@ -217,14 +209,13 @@ pub(super) fn accept(
     round.moment = 0;
     for &actor in combatants.map_or(&[][..], super::Combatants::entities) {
         commands.entity(actor).remove::<RoundsFacts>();
-        commands.trigger(TakesUp { actor, surprised });
+        if orders.contains(actor) {
+            commands.run_system_cached_with(member_takes_up, (actor, surprised));
+        } else {
+            commands.trigger(TakesUpAttacks { actor });
+        }
     }
     commands.trigger(PlacesPartyMove);
-}
-
-/// A monster takes up its turn to fight.
-fn monster_takes_up(takes: On<TakesUp>, mut commands: Commands) {
-    commands.trigger(TakesUpAttacks { actor: takes.actor });
 }
 
 /// A member takes up their turn: their order is locked. One turned on the
@@ -237,7 +228,7 @@ fn monster_takes_up(takes: On<TakesUp>, mut commands: Commands) {
 /// moment and holds back.
 #[allow(clippy::type_complexity)]
 fn member_takes_up(
-    takes: On<TakesUp>,
+    In((actor, surprised)): In<(Entity, bool)>,
     mut commands: Commands,
     members: Query<(
         (&Order, &crate::game::actors::Traits, &Calling, &Conditions),
@@ -246,7 +237,6 @@ fn member_takes_up(
     arms: Query<(&Hand, &Reaches, &AttacksARound, Has<Sword>)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let TakesUp { actor, surprised } = *takes;
     let ((order, traits, calling, conditions), (can_fight, own, tempo, held)) =
         members.get(actor)?;
     let mut mains = Vec::new();
@@ -355,13 +345,6 @@ pub struct Moment {
     pub actor: Entity,
 }
 
-/// A revalidated actor decides what to do with its moment, by its kind.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Decides {
-    #[event_target]
-    pub actor: Entity,
-}
-
 /// Its moment is revalidated (retail `ExecuteCharacterAction`,
 /// `StartMonsterCombatAction`): one no longer able to fight, or whose
 /// weapons changed since it accepted its attacks, is done for the round.
@@ -372,6 +355,7 @@ fn revalidate(
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AcceptedWith>)>,
     hands: Query<(&Hand, &Grip)>,
+    orders: Query<&Ordered>,
 ) -> Result {
     let actor = moment.actor;
     let (can_fight, arms, accepted) = actors.get(actor)?;
@@ -382,24 +366,22 @@ fn revalidate(
             grip.weapon().is_none_or(|now| Some(now) == accepted.0[slot])
         })
     });
-    if can_fight && weapons_hold {
-        commands.trigger(Decides { actor });
-    } else {
+    if !can_fight || !weapons_hold {
         commands.trigger(Done { actor });
+    } else if let Ok(order) = orders.get(actor) {
+        commands.run_system_cached_with(follow_order, (actor, order.0));
+    } else {
+        commands.run_system_cached_with(decide_for_itself, actor);
     }
     Ok(())
 }
 
-/// A member follows their order. A breath order is checked by its own
-/// observer.
 fn follow_order(
-    decides: On<Decides>,
+    In((actor, action)): In<(Entity, Action)>,
     mut commands: Commands,
-    members: Query<&Ordered>,
     spells: Query<&crate::game::magic::castable::CastableSpell>,
-) -> Result {
-    let actor = decides.actor;
-    match members.get(actor)?.0 {
+) {
+    match action {
         Action::Attack { berserk } => {
             let action = Attempt::Strike(Fights { waits: false, berserk });
             commands.trigger(Acts { actor, action });
@@ -408,18 +390,11 @@ fn follow_order(
             let at_foes = spells.get(choice.castable).is_ok_and(|spell| spell.0.aimed_at_enemies());
             commands.trigger(Acts { actor, action: Attempt::Cast { choice, at_foes } });
         }
-        Action::Breathe(target) => commands.trigger(BreathOrdered { actor, target }),
+        Action::Breathe(target) => {
+            commands.run_system_cached_with(breathe_as_ordered, (actor, target));
+        }
         Action::Defend => unreachable!("one defending takes no moment"),
     }
-    Ok(())
-}
-
-/// A member's breath order is followed.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct BreathOrdered {
-    #[event_target]
-    actor: Entity,
-    target: Entity,
 }
 
 /// A breath at the foe chosen costs a fifth of their stamina; one who has no
@@ -427,7 +402,7 @@ struct BreathOrdered {
 /// cone's reach, defends instead and is done.
 #[allow(clippy::type_complexity)]
 fn breathe_as_ordered(
-    ordered: On<BreathOrdered>,
+    In((actor, target)): In<(Entity, Entity)>,
     mut commands: Commands,
     mut members: Query<(
         &mut Ordered,
@@ -441,7 +416,6 @@ fn breathe_as_ordered(
     obstacles: WorldObstacles,
     content: Res<Catalogs>,
 ) -> Result {
-    let BreathOrdered { actor, target } = *ordered;
     let combatants = combatants.map_or(&[][..], super::Combatants::entities);
     let (mut order, can_breathe, vitals, level) = members.get_mut(actor)?;
     let cone = content.spells[SpellId::SPECIAL_ATTACK_CONE].reach.metres();
@@ -468,11 +442,10 @@ fn breathe_as_ordered(
 /// A monster decides for itself: one going on with its turn after moving,
 /// or with attacks already spent, fights on; otherwise it deliberates.
 fn decide_for_itself(
-    decides: On<Decides>,
+    In(monster): In<Entity>,
     mut commands: Commands,
     monsters: Query<(&Tempo, Option<&AttacksLeft>, Has<Moved>)>,
 ) -> Result {
-    let monster = decides.actor;
     let (tempo, left, moved) = monsters.get(monster)?;
     let spent = left
         .is_some_and(|left| left.left[WeaponSlot::Primary] != tempo.attacks[WeaponSlot::Primary]);
@@ -513,19 +486,11 @@ fn shown(_: On<Shown>, mut pause: Single<&mut Pause, With<Battle>>) {
 /// set where the kind is made: a member by their order, a monster by its
 /// temper.
 fn by_order(added: On<Add<Order>>, mut commands: Commands) {
-    commands
-        .entity(added.entity)
-        .observe(member_takes_up)
-        .observe(follow_order)
-        .observe(super::other_set::member_strikes);
+    commands.entity(added.entity).observe(super::other_set::member_strikes);
 }
 
 fn by_temper(added: On<Add<Temper>>, mut commands: Commands) {
-    commands
-        .entity(added.entity)
-        .observe(monster_takes_up)
-        .observe(decide_for_itself)
-        .observe(super::swings::monster_strikes);
+    commands.entity(added.entity).observe(super::swings::monster_strikes);
 }
 
 pub(super) fn plugin(app: &mut App) {
@@ -533,7 +498,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(take_up_attacks)
         .add_observer(place_party_move)
         .add_observer(revalidate)
-        .add_observer(breathe_as_ordered)
         .add_observer(done)
         .add_observer(shown)
         .add_observer(by_order)

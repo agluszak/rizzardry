@@ -3,7 +3,7 @@
 //! as any other ([`super::casting`]); these are what it is cast at and what it
 //! then does.
 
-use super::casting::{Allowed, CastBy, Chosen, MagicNews, Worked, marked};
+use super::casting::{MagicChoice, MagicNews, Worked};
 use super::may::Refusal;
 use super::reach::Aim;
 use super::{Outcome, power, reach::Marked};
@@ -13,14 +13,11 @@ use bevy::prelude::*;
 
 /// Identify Item is cast at something the party has (in hand, in the pool,
 /// or with a member), not the item casting it, not wholly known.
-pub fn mark(
-    allowed: On<Allowed>,
-    casts: Query<(&CastBy, &Chosen)>,
+pub(super) fn mark(
+    In(choice): In<MagicChoice>,
     held: Items,
     roster: Single<&PartyRoster>,
-    mut commands: Commands,
-) -> Result {
-    let (&CastBy(caster), &Chosen(choice)) = casts.get(allowed.cast)?;
+) -> Result<Marked, Refusal> {
     let item = match choice.aim {
         Aim::Item(item) => Some(item),
         _ => None,
@@ -34,20 +31,19 @@ pub fn mark(
             held.known(item).is_some_and(|known| known.identified && known.spell && known.curse);
         ours && held.known(item).is_some() && choice.castable != item && !whole
     });
-    marked(&mut commands, (allowed.cast, caster), fit.map(Marked::Item).ok_or(Refusal::NoTarget));
-    Ok(())
+    fit.map(Marked::Item).ok_or(Refusal::NoTarget)
 }
 
 /// Identify Item on a stack the party holds, wherever it has moved among the
 /// members and the pool since it was chosen. Success reveals its identity,
 /// spell and binding; there is no item roll.
-pub fn identify(
-    worked: On<Worked>,
+pub(super) fn identify(
+    In(worked): In<Worked>,
     held: Items,
     mut news: MessageWriter<MagicNews>,
     mut commands: Commands,
 ) {
-    let Worked { report, strength, marked, .. } = worked.event().clone();
+    let Worked { report, strength, marked, .. } = worked;
     let Marked::Item(target) = marked else { return };
     let hard = held.obscurity(target);
     if report.outcome == Outcome::Cast

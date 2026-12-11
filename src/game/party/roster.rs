@@ -22,8 +22,7 @@ use crate::game::rng::GameRng;
     crate::game::inventory::PartyInventory,
     crate::game::items::Pool,
     crate::game::items::Hand,
-    super::body::PartyMovement,
-    crate::game::combat::monster::sight::PartyHides
+    super::body::PartyMovement
 )]
 pub struct Party;
 

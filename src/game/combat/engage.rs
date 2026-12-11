@@ -129,7 +129,7 @@ pub(super) fn come_in_provoked(
 /// it casts, and its breath if it is ready.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn look_to_open(
-    groups: Query<(Entity, &GroupMembers, &LevelOwned), With<MonsterGroup>>,
+    groups: Query<(&GroupMembers, &LevelOwned), With<MonsterGroup>>,
     monsters: Query<
         (Entity, &Allegiance, &Side),
         (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
@@ -159,7 +159,7 @@ pub(super) fn look_to_open(
     if living.is_empty() {
         return;
     }
-    for (group, members, owner) in &groups {
+    for (members, owner) in &groups {
         let fighting: Vec<_> = monsters.iter_many(members.iter()).matched().collect();
         let hostile = fighting.first().is_some_and(|(.., side)| side.own() == Stance::Hostile);
         if owner.0 != root || !hostile || !fighting.iter().any(|&(m, ..)| making_out.contains(m)) {

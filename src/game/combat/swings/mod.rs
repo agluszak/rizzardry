@@ -1,15 +1,8 @@
 //! Weapon attacks in a fight (`docs/rules/attack.md`). An attack is an
 //! entity related to who makes it ([`AttackBy`]) and, once chosen, to whom
-//! it is made at ([`AttackAt`]); each swing is an entity of its attack
-//! ([`SwingOf`]). What happens to them goes by events, each a moment of the
-//! rules: an attack is chosen step by step ([`Seeks`], [`Found`]), opened
-//! ([`Opens`]), announced, and swings until it ends ([`AttackEnds`]); a
-//! swing aims, fares, is guarded, lands, hits and is settled, each a stage
-//! whose observers are independent of one another and add the facts later
-//! stages read: its [`Aim`], its [`Fate`], whom it [`Strikes`], whether it
-//! gets [`Through`]. The blow and a cloak's answer report to the same swing.
-//! The one that starts a sequence queues its stages in order;
-//! Bevy carries out each, and all it sets off, before the next.
+//! it is made at ([`AttackAt`]). A swing is resolved in one sequence; the
+//! blow and a cloak's reply still use the common deed rules so that their
+//! consequences settle before the next swing.
 //!
 //! Retail's voices on a miss, a kill or a fumble draw from the same random
 //! numbers as the rules; here they draw nothing.
@@ -34,9 +27,9 @@ use crate::game::actors::arm::{
     SoundClass, SureThrow, Swings, Sword, Tempo, Tires as TiresToSwing, Trains, Word,
 };
 use crate::game::actors::{
-    Abilities, Against, AimBonus, Armour, Attributes, Backstab, BlindFighting,
-    Block, CanFight, CanGuard, Fatigue, HitPlaces, KnockOut, Laying, Level, MissileShield,
-    Modifiers, Places, Reduction, Skills, Unaware, Unseated, reaches,
+    Abilities, Against, AimBonus, Armour, Attributes, Backstab, BlindFighting, Block, CanFight,
+    CanGuard, Fatigue, HitPlaces, KnockOut, Laying, Level, MissileShield, Modifiers, Places,
+    Reduction, Skills, Unaware, Unseated, reaches,
 };
 use crate::game::characters::{Calling, Condition, Conditions, Practise, Vitals, skill_available};
 use crate::game::data::Catalogs;
@@ -115,23 +108,9 @@ pub struct Tally {
     pub effects: Vec<Effect>,
 }
 
-/// A swing of an attack.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = Swinging)]
-pub struct SwingOf(pub Entity);
-
-/// The swing an attack is making; it goes with the attack.
-#[derive(Component, Debug)]
-#[relationship_target(relationship = SwingOf, linked_spawn)]
-pub struct Swinging(Entity);
-
-/// The aim a defender must beat to block a near miss.
-#[derive(Component, Clone, Copy, Debug)]
-struct Aim(i32);
-
 /// What became of a swing.
-#[derive(Component, Clone, Copy, Debug)]
-pub enum Fate {
+#[derive(Clone, Copy, Debug)]
+enum Fate {
     Missed,
     /// It reaches its target with `roll`. It `lands` when the aim is at
     /// least the roll (or it is sure, or a shot that struck), and is `sure`
@@ -148,22 +127,7 @@ pub enum Fate {
     },
 }
 
-/// Whom a swing that reached strikes, once a guard has stepped in or not.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = StruckBy)]
-pub struct Strikes(pub Entity);
-
-/// The swings striking an actor.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = Strikes)]
-pub struct StruckBy(Vec<Entity>);
-
-/// A swing that gets through armour: where it lands, by its order among the
-/// places of the one struck.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Through(pub usize);
-
-/// Both outcomes live on the swing that will report them.
+/// Immediate deeds write their results back to the attack that issued them.
 #[derive(Component, Default)]
 struct SwingResults {
     blow: Option<attack::Dealt>,
@@ -173,14 +137,14 @@ struct SwingResults {
 fn record_hit(
     strike: effects::Strike,
     target: Entity,
-    swing: Entity,
+    attack: Entity,
     answer: bool,
     commands: &mut Commands,
 ) {
     commands
         .spawn_empty()
         .observe(move |landed: On<Landed>, mut swings: Query<&mut SwingResults>| -> Result {
-            let mut results = swings.get_mut(swing)?;
+            let mut results = swings.get_mut(attack)?;
             let done = Some(attack::dealt(landed.effects.iter().copied()));
             if answer {
                 results.answer = done;
@@ -271,40 +235,6 @@ struct SwingsAgain {
 struct AttackEnds {
     #[event_target]
     attack: Entity,
-}
-
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Faring {
-    #[event_target]
-    swing: Entity,
-}
-
-/// A swing that reached someone may be taken by a guard.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Guarding {
-    #[event_target]
-    swing: Entity,
-}
-
-/// A swing comes down on whom it strikes.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Landing {
-    #[event_target]
-    swing: Entity,
-}
-
-/// A swing that got through is a blow.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Hitting {
-    #[event_target]
-    swing: Entity,
-}
-
-/// A swing is settled.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-struct Settling {
-    #[event_target]
-    swing: Entity,
 }
 
 /// One who trained practises a skill they may use.
@@ -503,7 +433,12 @@ fn pick(
     left.due = slot;
     left.left[slot] -= 1;
     let mut made = commands.entity(attack);
-    made.insert((AttackWith { arm, mode }, AttackAt(target), Tally::default()));
+    made.insert((
+        AttackWith { arm, mode },
+        AttackAt(target),
+        Tally::default(),
+        SwingResults::default(),
+    ));
     if fights.berserk {
         made.insert(Fury);
     }
@@ -662,18 +597,32 @@ fn swing_again(
     let alive = !vitals.get(target)?.is_dead();
     if count.made < count.most && !count.spent && able.contains(actor) && alive {
         count.made += 1;
-        let swing = commands.spawn((SwingOf(attack), SwingResults::default())).id();
-        commands.trigger(Faring { swing });
-        commands.trigger(Guarding { swing });
-        commands.trigger(Landing { swing });
-        commands.trigger(Hitting { swing });
-        commands.trigger(Settling { swing });
-        commands.entity(swing).despawn();
-        commands.trigger(SwingsAgain { attack });
+        commands.queue(move |world: &mut World| {
+            if let Err(error) = swing(world, attack) {
+                error!("attack swing: {error}");
+            }
+            world.trigger(SwingsAgain { attack });
+        });
     } else {
         commands.trigger(AttackEnds { attack });
         commands.entity(attack).despawn();
     }
+    Ok(())
+}
+
+/// Keep the swing's transient facts local. Cached systems borrow the game
+/// data each step needs and apply its consequences before the next step.
+fn swing(world: &mut World, attack: Entity) -> Result {
+    let (aim, fate) = world.run_system_cached_with(fate, attack)?;
+    if let Some(victim) = world.run_system_cached_with(step_in, (attack, fate))? {
+        let through = world.run_system_cached_with(land, (attack, victim, fate, aim))?;
+        let () = world.run_system_cached_with(answer, (attack, victim, fate))?;
+        if let Some(place) = through {
+            let () = world.run_system_cached_with(blow, (attack, victim, fate, place))?;
+        }
+        let () = world.run_system_cached_with(tell, (attack, victim, fate))?;
+    }
+    let () = world.run_system_cached_with(pay_for_swing, attack)?;
     Ok(())
 }
 
@@ -691,9 +640,7 @@ fn swing_again(
 /// share by level for one who fights blind; then the attacker's difficulty.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fate(
-    faring: On<Faring>,
-    mut commands: Commands,
-    swings: Query<&SwingOf>,
+    In(attack): In<Entity>,
     mut attacks: Query<(&AttackBy, &AttackAt, &AttackWith, &mut Caught)>,
     arms: Query<(&Reaches, Has<SureThrow>, &Rating, Has<Modern>)>,
     attackers: Query<(
@@ -720,9 +667,7 @@ fn fate(
     formation: Single<&Formation>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let swing = faring.swing;
-    let &SwingOf(attack) = swings.get(swing)?;
+) -> Result<(i32, Fate)> {
     let (&AttackBy(actor), &AttackAt(target), with, mut caught) = attacks.get_mut(attack)?;
     let (reach, sure_throw, rating, modern) = arms.get(with.arm)?;
     let surprise = caught.0;
@@ -777,8 +722,7 @@ fn fate(
             }
         }
     };
-    commands.entity(swing).insert((Aim(aim), fate));
-    Ok(())
+    Ok((aim, fate))
 }
 
 /// A guard of the one a swing reached may step in to take the blow (section
@@ -791,9 +735,8 @@ fn fate(
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step_in(
-    guarding: On<Guarding>,
+    In((attack, fate)): In<(Entity, Fate)>,
     mut commands: Commands,
-    swings: Query<(&SwingOf, &Fate)>,
     mut attacks: Query<(&AttackBy, &AttackAt, &mut Caught)>,
     presses: Query<(&Attributes, &AimBonus, &Fatigue, Option<&Arms>)>,
     arms: Query<(&Rating, Has<Modern>)>,
@@ -802,12 +745,10 @@ fn step_in(
     places: Places,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let swing = guarding.swing;
-    let (&SwingOf(attack), fate) = swings.get(swing)?;
+) -> Result<Option<Entity>> {
     let (&AttackBy(actor), &AttackAt(target), mut caught) = attacks.get_mut(attack)?;
-    let ward = match *fate {
-        Fate::Missed => return Ok(()),
+    let ward = match fate {
+        Fate::Missed => return Ok(None),
         Fate::Reached { .. } => target,
         Fate::Astray { victim, .. } => victim,
     };
@@ -820,9 +761,8 @@ fn step_in(
         let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
         Ok(attributes[Attribute::Speed] as i32 + rating + aim.0 - tired)
     };
-    let pressed = pressure(actor)?
-        + 10 * i32::from(caught.0.unaware)
-        + 10 * i32::from(caught.0.natural);
+    let pressed =
+        pressure(actor)? + 10 * i32::from(caught.0.unaware) + 10 * i32::from(caught.0.natural);
     let at = places.of(ward);
     let mut stepping = Vec::new();
     for &guard in wards.get(ward).map_or(&[][..], |ward| ward.entities()) {
@@ -845,16 +785,13 @@ fn step_in(
         news.write(CombatNews::Intercepts { guard, ward });
         victim = guard;
     }
-    commands.entity(swing).insert(Strikes(victim));
-    Ok(())
+    Ok(Some(victim))
 }
 
 /// A near miss can be blocked; a hit rolls its location and penetration.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn land(
-    landing: On<Landing>,
-    mut commands: Commands,
-    swings: Query<(&SwingOf, &Fate, &Aim, Option<&Strikes>)>,
+    In((attack, victim, fate, aim)): In<(Entity, Entity, Fate, i32)>,
     attacks: Query<(&AttackBy, &AttackWith, &Caught)>,
     arms: Query<(&Rating, Has<FatiguePierces>, Option<&Loaded>, Option<&LandsOnParty>)>,
     attackers: Query<(&AimBonus, &Fatigue, &Attributes, &Standing)>,
@@ -868,10 +805,7 @@ fn land(
     sounds: Query<Option<&SoundClass>>,
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
-) -> Result {
-    let swing = landing.swing;
-    let (&SwingOf(attack), &fate, &Aim(aim), strikes) = swings.get(swing)?;
-    let Some(&Strikes(victim)) = strikes else { return Ok(()) };
+) -> Result<Option<usize>> {
     let (&AttackBy(actor), with, caught) = attacks.get(attack)?;
     let (roll, sure) = match fate {
         Fate::Reached { roll, lands: true, sure } => (roll, sure),
@@ -883,9 +817,9 @@ fn land(
                 let sound_class = sounds.get(with.arm)?.map(|sound| sound.0);
                 news.write(CombatNews::Blocked { victim, sound_class });
             }
-            return Ok(());
+            return Ok(None);
         }
-        Fate::Missed => return Ok(()),
+        Fate::Missed => return Ok(None),
     };
     let (rating, pierces_tired, loaded, lands_on_party) = arms.get(with.arm)?;
     let (bonus, fatigue, agility, standing) = attackers.get(actor)?;
@@ -904,10 +838,7 @@ fn land(
         standing.stance,
     );
     let aside = attack::turned_aside(with.mode, shield.0, rng.below(100));
-    if !aside && (sure || penetration >= roll as i32) {
-        commands.entity(swing).insert(Through(place.0));
-    }
-    Ok(())
+    Ok((!aside && (sure || penetration >= roll as i32)).then_some(place.0))
 }
 
 /// A spell laid on one a close swing lands on may answer it (Razor Cloak,
@@ -916,9 +847,9 @@ fn land(
 /// it comes to anything.
 #[allow(clippy::type_complexity)]
 fn answer(
-    landing: On<Landing>,
+    In((attack, victim, fate)): In<(Entity, Entity, Fate)>,
     mut commands: Commands,
-    mut swings: Query<(&SwingOf, &Fate, Option<&Strikes>, &mut SwingResults)>,
+    mut recorded: Query<&mut SwingResults>,
     attacks: Query<(&AttackBy, &AttackWith)>,
     arms: Query<&Reaches>,
     reductions: Query<&Reduction>,
@@ -926,9 +857,6 @@ fn answer(
     content: Res<Catalogs>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let swing = landing.swing;
-    let (&SwingOf(attack), fate, strikes, mut results) = swings.get_mut(swing)?;
-    let Some(&Strikes(victim)) = strikes else { return Ok(()) };
     if matches!(fate, Fate::Reached { lands: false, .. } | Fate::Missed) {
         return Ok(());
     }
@@ -940,36 +868,13 @@ fn answer(
     let reduction = reductions.get(actor)?.0;
     let answer = attack::riposte(&mut rng, Some(dice), cloak.power, reduction);
     if answer == 0 {
-        results.answer = Some(attack::Dealt::default());
+        recorded.get_mut(attack)?.answer = Some(attack::Dealt::default());
         return Ok(());
     }
     let blow = Blow { damage: answer, effects: AttackEffects::default(), by_monster: false };
     let strike =
         effects::Strike::new(Rows::Blow(blow), Strength::default(), Some(victim), &content);
-    record_hit(strike, actor, swing, true, &mut commands);
-    Ok(())
-}
-
-/// A swing that got through is heard where it lands, and the one struck
-/// practises Iron Skin, whether or not the blow then does damage (sections 5
-/// and 6).
-fn struck(
-    hitting: On<Hitting>,
-    mut commands: Commands,
-    swings: Query<(&SwingOf, Option<&Strikes>, Option<&Through>)>,
-    attacks: Query<&AttackWith>,
-    sounds: Query<Option<&SoundClass>>,
-    trained: Query<(&Calling, &Abilities)>,
-    mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let (&SwingOf(attack), strikes, through) = swings.get(hitting.swing)?;
-    let (Some(&Strikes(victim)), Some(&Through(place))) = (strikes, through) else {
-        return Ok(());
-    };
-    let with = attacks.get(attack)?;
-    let sound_class = sounds.get(with.arm)?.map(|sound| sound.0);
-    news.write(CombatNews::Struck { victim, place, sound_class });
-    practise(victim, Skill::IronSkin, &trained, &mut commands);
+    record_hit(strike, actor, attack, true, &mut commands);
     Ok(())
 }
 
@@ -986,29 +891,33 @@ fn struck(
 /// trait), each held to 100. A blow that does damage is a deed of its own.
 #[allow(clippy::type_complexity)]
 fn blow(
-    hitting: On<Hitting>,
+    In((attack, victim, fate, place)): In<(Entity, Entity, Fate, usize)>,
     mut commands: Commands,
-    swings: Query<(&SwingOf, &Fate, Option<&Strikes>, Has<Through>)>,
     attacks: Query<(&AttackBy, &AttackWith, &Caught)>,
-    arms: Query<(&Rolls, &DamagePercent, &BlowEffects, &Slays, Option<&Critical>, Has<Word>)>,
+    arms: Query<(
+        &Rolls,
+        &DamagePercent,
+        &BlowEffects,
+        &Slays,
+        Option<&Critical>,
+        Has<Word>,
+        Option<&SoundClass>,
+    )>,
     attackers: Query<(&Backstab, Option<&KnockOut>, &Level)>,
     victims: Query<(&Reduction, &Vitals, Option<&Ordered>, Has<PartyMember>, Has<CombatMove>)>,
     kinds: Query<&crate::game::actors::Kind>,
     round: Single<&Round, With<Battle>>,
     content: Res<Catalogs>,
     mut rng: ResMut<GameRng>,
+    trained: Query<(&Calling, &Abilities)>,
+    mut news: MessageWriter<CombatNews>,
 ) -> Result {
     use crate::content::items::AttackEffect;
-    let swing = hitting.swing;
-    let (&SwingOf(attack), fate, strikes, through) = swings.get(swing)?;
-    // Only a swing that got through is a blow.
-    if !through {
-        return Ok(());
-    }
-    let &Strikes(victim) = strikes.expect("a swing that got through strikes someone");
     let astray = matches!(fate, Fate::Astray { .. });
     let (&AttackBy(actor), with, caught) = attacks.get(attack)?;
-    let (rolls, percent, effects, slays, critical, by_monster) = arms.get(with.arm)?;
+    let (rolls, percent, effects, slays, critical, by_monster, sound) = arms.get(with.arm)?;
+    news.write(CombatNews::Struck { victim, place, sound_class: sound.map(|sound| sound.0) });
+    practise(victim, Skill::IronSkin, &trained, &mut commands);
     let (backstab, knock_out, level) = attackers.get(actor)?;
     let (reduction, vitals, orders, member, walking) = victims.get(victim)?;
 
@@ -1053,7 +962,7 @@ fn blow(
     let strength = attack::effect_strength(level.0);
     let strike = effects::Strike::new(Rows::Blow(blow), strength, Some(actor), &content);
     // Watched before it lands, which it does as it is made.
-    record_hit(strike, victim, swing, false, &mut commands);
+    record_hit(strike, victim, attack, false, &mut commands);
     Ok(())
 }
 
@@ -1064,18 +973,15 @@ fn blow(
 /// made, is told on its own.
 #[allow(clippy::type_complexity)]
 fn tell(
-    settling: On<Settling>,
+    In((attack, victim, fate)): In<(Entity, Entity, Fate)>,
     mut commands: Commands,
-    mut swings: Query<(&SwingOf, &Fate, Option<&Strikes>, &mut SwingResults)>,
-    mut attacks: Query<(&AttackBy, &AttackWith, &mut Tally)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut Tally, &mut SwingResults)>,
     arms: Query<Option<&Trains>>,
     trained: Query<(&Calling, &Abilities)>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (&SwingOf(attack), fate, strikes, mut results) = swings.get_mut(settling.swing)?;
-    let (blew, answered) = (results.blow.take(), results.answer.take());
-    let Some(&Strikes(victim)) = strikes else { return Ok(()) };
-    let (&AttackBy(attacker), with, mut tally) = attacks.get_mut(attack)?;
+    let (&AttackBy(attacker), with, mut tally, mut results) = attacks.get_mut(attack)?;
+    let SwingResults { blow: blew, answer: answered } = std::mem::take(&mut *results);
     let mut alone = |by, at, done: Option<attack::Dealt>| {
         let damage = done.as_ref().map_or(0, |done| done.damage);
         news.write(CombatNews::Result { attacker: by, target: at, hits: 1, damage });
@@ -1108,9 +1014,8 @@ fn tell(
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pay_for_swing(
-    settling: On<Settling>,
+    In(attack): In<Entity>,
     mut commands: Commands,
-    swings: Query<&SwingOf>,
     mut attacks: Query<(&AttackBy, &AttackWith, &mut SwingCount, Has<Fury>)>,
     arms: Query<(&Hand, Option<&Grip>, Has<Loaded>, Option<&Heft>, Has<TiresToSwing>)>,
     mut turns: Query<&mut AttacksLeft>,
@@ -1119,7 +1024,6 @@ fn pay_for_swing(
     attackers: Query<(&Conditions, &Modifiers, Option<&Burden>)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let &SwingOf(attack) = swings.get(settling.swing)?;
     let (&AttackBy(actor), with, mut count, fury) = attacks.get_mut(attack)?;
     let (hand, grip, loaded, heft, tires) = arms.get(with.arm)?;
     if let Ok((conditions, own, burden)) = attackers.get(actor) {
@@ -1190,13 +1094,5 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(pick)
         .add_observer(open)
         .add_observer(swing_again)
-        .add_observer(fate)
-        .add_observer(step_in)
-        .add_observer(land)
-        .add_observer(answer)
-        .add_observer(struck)
-        .add_observer(blow)
-        .add_observer(tell)
-        .add_observer(pay_for_swing)
         .add_observer(finish_attack);
 }

@@ -84,7 +84,7 @@ pub(super) fn plugin(app: &mut App) {
             (figures::resistances, figures::reduction, figures::mending),
             figures::initiative,
             figures::trait_arms,
-            (figures::eyes, figures::aim_bonus),
+            figures::aim_bonus,
             (judge, super::time::tend, super::time::let_go),
         )
             .chain()

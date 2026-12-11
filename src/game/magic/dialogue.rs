@@ -4,13 +4,12 @@
 //! the speaker's answer is [`super::workings::speak`], made to happen to the
 //! conversation.
 
-use super::casting::{Allowed, CastBy, CastSpell, Chosen, MagicNews, Worked, marked};
+use super::casting::{MagicNews, Worked};
 use super::may::Refusal;
 use super::reach::Aim;
 use super::reach::Marked;
 use super::workings::{self, Reply};
 use crate::content::characters::{Attribute, Realm};
-use crate::content::spells::Working;
 use crate::game::actors::{Attributes, Level, Resistances};
 use crate::game::characters::Vitals;
 use crate::game::difficulty::Difficulty;
@@ -27,36 +26,30 @@ use bevy::prelude::*;
 /// Charm and Mindread are cast at the living body of the one the party is
 /// talking with, in the level played.
 #[allow(clippy::type_complexity)]
-pub fn mark(
-    allowed: On<Allowed>,
-    casts: Query<(&CastBy, &Chosen)>,
+pub(super) fn mark(
+    In(aim): In<Aim>,
     conversation: Option<Single<&Conversation>>,
     people: People,
     bodies: Query<(&Vitals, &LevelOwned), With<Monster>>,
     played: Query<(), With<InPlay>>,
-    mut commands: Commands,
-) -> Result {
-    let (&CastBy(caster), &Chosen(choice)) = casts.get(allowed.cast)?;
+) -> Result<Marked, Refusal> {
     let speaker =
         conversation.and_then(|conversation| people.body(conversation.actor)).filter(|&body| {
             bodies
                 .get(body)
                 .is_ok_and(|(vitals, level)| !vitals.is_dead() && played.contains(level.0))
         });
-    let aimed = match choice.aim {
+    match aim {
         Aim::Body(aimed) if speaker == Some(aimed) => Ok(Marked::Body(aimed)),
         _ => Err(Refusal::NoTarget),
-    };
-    marked(&mut commands, (allowed.cast, caster), aimed);
-    Ok(())
+    }
 }
 
 /// Charm or Mindread, once cast at the one the party is talking with: a failed
 /// save charms them by the cast's amount or opens their mind; a backfire may be
 /// noticed.
-pub fn cast(
-    worked: On<Worked>,
-    casts: Query<&CastSpell>,
+pub(super) fn cast(
+    In((worked, mindread)): In<(Worked, bool)>,
     conversation: Single<(Entity, &mut Conversation, &mut Script)>,
     mut speakers: Query<&mut Npc>,
     minds: Query<(&Level, &Resistances, &Attributes, &Standing)>,
@@ -66,9 +59,7 @@ pub fn cast(
     mut commands: Commands,
 ) -> Result {
     let (talk, mut conversation, mut script) = conversation.into_inner();
-    let Worked { cast, mut report, strength, marked, .. } = worked.event().clone();
-    let CastSpell(spell) = casts.get(cast)?;
-    let mindread = spell.facts.working == Some(Working::Mindread);
+    let Worked { mut report, strength, marked, .. } = worked;
     let Marked::Body(body) = marked else { return Ok(()) };
     let mut npc = speakers.get_mut(conversation.actor)?;
     let (level, resistances, attributes, standing) = minds.get(body)?;
