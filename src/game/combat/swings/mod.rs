@@ -129,14 +129,9 @@ pub struct SwingOf(pub Entity);
 #[relationship_target(relationship = SwingOf, linked_spawn)]
 pub struct Swinging(Entity);
 
-/// A swing's aim, to be at least the roll; and the figure the fumble chance
-/// is worked from (the base with the blind rule and difficulty applied, but
-/// not the target's armour or agility).
+/// The aim a defender must beat to block a near miss.
 #[derive(Component, Clone, Copy, Debug)]
-struct Aim {
-    pub aim: i32,
-    pub fumble_odds: i32,
-}
+struct Aim(i32);
 
 /// What became of a swing.
 #[derive(Component, Clone, Copy, Debug)]
@@ -795,11 +790,12 @@ fn fate(
         let blinded = attack::blind_cap(figure, blind, own.map(|fights| fights.0));
         difficulty.scale(blinded, standing.stance)
     };
-    let aim = Aim { aim: capped(aim), fumble_odds: capped(base) };
+    let aim = capped(aim);
+    let fumble_odds = capped(base);
     let combatants = fight.map_or(&[][..], Combatants::entities);
     let (from, at) = (places.of(actor), places.of(target));
     let fate = if attack::is_missile(reach.0) {
-        let point = attack::scatter(&mut rng, from.eye, at.centre, aim.aim, blind);
+        let point = attack::scatter(&mut rng, from.eye, at.centre, aim, blind);
         if attack::strikes(at.centre, point, at.radius, at.half_height) {
             Fate::Reached { roll: rng.below(100) + 1, lands: true, sure: sure_throw }
         } else {
@@ -816,11 +812,11 @@ fn fate(
             }
         }
         let roll = rng.below(100) + 1;
-        let odds = attack::fumble_chance(astray.len(), aim.fumble_odds);
+        let odds = attack::fumble_chance(astray.len(), fumble_odds);
         match attack::verdict(roll, astray.len(), odds) {
             attack::Verdict::Misses => Fate::Missed,
             attack::Verdict::Reaches { sure } => {
-                Fate::Reached { roll, lands: sure || aim.aim >= roll as i32, sure }
+                Fate::Reached { roll, lands: sure || aim >= roll as i32, sure }
             }
             attack::Verdict::Fumbles => {
                 let victim = astray[rng.below(astray.len() as u32) as usize];
@@ -830,7 +826,7 @@ fn fate(
             }
         }
     };
-    commands.entity(swing).insert((aim, fate));
+    commands.entity(swing).insert((Aim(aim), fate));
     Ok(())
 }
 
@@ -891,50 +887,12 @@ fn step_in(
     Ok(())
 }
 
-/// A near miss is blocked, and heard, where a miss is not: by its target's
-/// block, when it saw the blow coming or was caught unaware.
-fn block(
-    landing: On<Landing>,
-    swings: Query<(&SwingOf, &Fate, &Aim, Option<&Strikes>)>,
-    attacks: Query<(&AttackWith, &Caught)>,
-    blocks: Query<&Block>,
-    sounds: Query<Option<&SoundClass>>,
-    mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let (&SwingOf(attack), &fate, aim, strikes) = swings.get(landing.swing)?;
-    let (Fate::Reached { roll, lands: false, .. }, Some(&Strikes(victim))) = (fate, strikes) else {
-        return Ok(());
-    };
-    let (with, caught) = attacks.get(attack)?;
-    let block = blocks.get(victim)?;
-    let within = if caught.0.any() { block.unaware } else { block.aware };
-    if roll as i32 - aim.aim <= within {
-        let sound_class = sounds.get(with.arm)?.map(|sound| sound.0);
-        news.write(CombatNews::Blocked { victim, sound_class });
-    }
-    Ok(())
-}
-
-/// A swing that lands (section 4) lands somewhere on the one struck, by the
-/// arm's own chances for a member's parts where it has them; the mode that
-/// pierces is a launcher's missile's, drawn from its modes, or the swing's.
-/// It gets through when it is not turned aside by a Missile Shield and is
-/// sure, or its penetration is at least the roll:
-///
-/// ```text
-/// penetration = scaled( mode's penetration + rating + aim bonus
-///                       - fatigue (only if it tells on penetration)
-///                       - 5 * armour at the place + agility )
-/// ```
-///
-/// where the armour at the place is less what it has against the mode, and
-/// what the blow gets past counts twice in it (retail
-/// `TargetArmorClassAtLocation`).
-#[allow(clippy::type_complexity)]
+/// A near miss can be blocked; a hit rolls its location and penetration.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn land(
     landing: On<Landing>,
     mut commands: Commands,
-    swings: Query<(&SwingOf, &Fate, Option<&Strikes>)>,
+    swings: Query<(&SwingOf, &Fate, &Aim, Option<&Strikes>)>,
     attacks: Query<(&AttackBy, &AttackWith, &Caught)>,
     arms: Query<(&Rating, Has<FatiguePierces>, Option<&Loaded>, Option<&LandsOnParty>)>,
     attackers: Query<(&AimBonus, &Fatigue, &Agility, &Standing)>,
@@ -944,17 +902,29 @@ fn land(
     )>,
     round: Single<&Round, With<Battle>>,
     difficulty: Res<Difficulty>,
+    blocks: Query<&Block>,
+    sounds: Query<Option<&SoundClass>>,
+    mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let swing = landing.swing;
-    let (&SwingOf(attack), &fate, strikes) = swings.get(swing)?;
+    let (&SwingOf(attack), &fate, &Aim(aim), strikes) = swings.get(swing)?;
+    let Some(&Strikes(victim)) = strikes else { return Ok(()) };
+    let (&AttackBy(actor), with, caught) = attacks.get(attack)?;
     let (roll, sure) = match fate {
         Fate::Reached { roll, lands: true, sure } => (roll, sure),
         Fate::Astray { roll, .. } => (roll, false),
-        _ => return Ok(()),
+        Fate::Reached { roll, .. } => {
+            let block = blocks.get(victim)?;
+            let within = if caught.0.any() { block.unaware } else { block.aware };
+            if roll as i32 - aim <= within {
+                let sound_class = sounds.get(with.arm)?.map(|sound| sound.0);
+                news.write(CombatNews::Blocked { victim, sound_class });
+            }
+            return Ok(());
+        }
+        Fate::Missed => return Ok(()),
     };
-    let &Strikes(victim) = strikes.expect("a swing that lands strikes someone");
-    let (&AttackBy(actor), with, caught) = attacks.get(attack)?;
     let (rating, pierces_tired, loaded, lands_on_party) = arms.get(with.arm)?;
     let (bonus, fatigue, agility, standing) = attackers.get(actor)?;
     let ((places, armour, against, shield), (unaware, unseated, their_agility, member, walking)) =
@@ -1315,7 +1285,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(swing_again)
         .add_observer(fate)
         .add_observer(step_in)
-        .add_observer(block)
         .add_observer(land)
         .add_observer(answer)
         .add_observer(struck)
