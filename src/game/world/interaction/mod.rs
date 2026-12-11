@@ -11,7 +11,7 @@
 //! request left over from an attempt that has ended changes nothing.
 //! Leaving the interaction forgets those, as retail's panels do. What the
 //! party does to the attempt is an event at it ([`Pick`], [`Force`],
-//! [`Inspect`], [`Disarm`], [`Spring`], [`Leave`]), each with one observer
+//! [`WorkTrap`], [`Spring`], [`Leave`]), each with one observer
 //! that validates its actor and commits its costs and consequences at once;
 //! retail's progress bars and tumbler animations are presentation and do
 //! not delay the outcome.
@@ -385,21 +385,13 @@ pub struct Force {
     pub actor: Entity,
 }
 
-/// A member looks the trap over.
+/// Inspect the trap, or disarm a specific component.
 #[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Inspect {
+pub struct WorkTrap {
     #[event_target]
     pub attempt: Entity,
     pub actor: Entity,
-}
-
-/// A member disarms one component of the trap.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Disarm {
-    #[event_target]
-    pub attempt: Entity,
-    pub actor: Entity,
-    pub component: usize,
+    pub component: Option<usize>,
 }
 
 /// The party sets the trap off on purpose, on `actor` if anyone.
@@ -558,10 +550,8 @@ fn force(
     Ok(())
 }
 
-/// Look a trap over: a failed inspection sets it off; otherwise the member
-/// makes out each component at the same chance.
-fn inspect(
-    inspect: On<Inspect>,
+fn work_trap(
+    event: On<WorkTrap>,
     mut attempts: Query<(&mut DeviceInteraction, &AttemptOn)>,
     guards: Query<(), With<Guarded>>,
     members: Query<(&Calling, &Abilities, &Skills, Has<CanAct>)>,
@@ -571,82 +561,52 @@ fn inspect(
     mut news: MessageWriter<LockNews>,
     mut commands: Commands,
 ) -> Result {
-    let Inspect { attempt, actor } = *inspect;
+    let WorkTrap { attempt, actor, component } = *event;
     let (mut interaction, &AttemptOn(device)) = attempts.get_mut(attempt)?;
     let Work::Disarming(trap) = &mut interaction.work else { return Ok(()) };
     if !ready(trap, guards.contains(device), &content, &mut news) || busy.busy() {
         return Ok(());
     }
     let (calling, abilities, skills, can_act) = members.get(actor)?;
-    // One who cannot act does nothing.
-    if !can_act {
-        return Ok(());
-    }
-    let may_use = skill_available(calling, abilities, Skill::LocksAndTraps);
-    let Some(skill) = lock_skill(may_use, skills[Skill::LocksAndTraps]) else { return Ok(()) };
-    let chance = trap.inspection_chance(Some(skill), *setting);
-    if rng.below(100) >= chance {
-        commands.trigger(Sprung { attempt, by: Some(actor) });
-        return Ok(());
-    }
-    commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
-    let seen = std::array::from_fn(|column| {
-        if rng.below(100) >= chance {
-            Observation::Unknown
-        } else if trap_kind(trap.trap).has(column) {
-            Observation::Present
-        } else {
-            Observation::Absent
+    let capable = can_act && skill_available(calling, abilities, Skill::LocksAndTraps);
+    let Some(skill) = lock_skill(capable, skills[Skill::LocksAndTraps]) else { return Ok(()) };
+    if let Some(component) = component {
+        if component >= COMPONENTS || trap.disarmed[component] {
+            return Ok(());
         }
-    });
-    match trap.observations.iter_mut().find(|(member, _)| *member == actor) {
-        Some((_, previous)) => *previous = seen,
-        None => trap.observations.push((actor, seen)),
-    }
-    news.write(LockNews::Inspected { member: actor });
-    Ok(())
-}
-
-/// Disarm one component: a part the trap lacks, or a failed attempt, sets
-/// it off; with every part it has disarmed, the trap is.
-fn disarm(
-    disarm: On<Disarm>,
-    mut attempts: Query<(&mut DeviceInteraction, &AttemptOn)>,
-    guards: Query<(), With<Guarded>>,
-    members: Query<(&Calling, &Abilities, &Skills, Has<CanAct>)>,
-    busy: Busy,
-    (content, setting): (Res<Catalogs>, Res<Difficulty>),
-    mut rng: ResMut<GameRng>,
-    mut news: MessageWriter<LockNews>,
-    mut commands: Commands,
-) -> Result {
-    let Disarm { attempt, actor, component } = *disarm;
-    let (mut interaction, &AttemptOn(device)) = attempts.get_mut(attempt)?;
-    let Work::Disarming(trap) = &mut interaction.work else { return Ok(()) };
-    if !ready(trap, guards.contains(device), &content, &mut news) || busy.busy() {
-        return Ok(());
-    }
-    let (calling, abilities, skills, can_act) = members.get(actor)?;
-    // One who cannot act does nothing.
-    if !can_act {
-        return Ok(());
-    }
-    let may_use = skill_available(calling, abilities, Skill::LocksAndTraps);
-    let Some(skill) = lock_skill(may_use, skills[Skill::LocksAndTraps]) else { return Ok(()) };
-    if component >= COMPONENTS || trap.disarmed[component] {
-        return Ok(());
-    }
-    let kind = trap_kind(trap.trap);
-    if !kind.has(component) || rng.below(100) >= trap.disarm_chance(Some(skill), *setting) {
-        commands.trigger(Sprung { attempt, by: Some(actor) });
-        return Ok(());
-    }
-    trap.disarmed[component] = true;
-    commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
-    news.write(LockNews::ComponentDisarmed { member: actor, component });
-    if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
-        news.write(LockNews::Disarmed { trap: trap.trap });
-        commands.trigger(Overcome { attempt });
+        let kind = trap_kind(trap.trap);
+        if !kind.has(component) || rng.below(100) >= trap.disarm_chance(Some(skill), *setting) {
+            commands.trigger(Sprung { attempt, by: Some(actor) });
+            return Ok(());
+        }
+        trap.disarmed[component] = true;
+        commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
+        news.write(LockNews::ComponentDisarmed { member: actor, component });
+        if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
+            news.write(LockNews::Disarmed { trap: trap.trap });
+            commands.trigger(Overcome { attempt });
+        }
+    } else {
+        let chance = trap.inspection_chance(Some(skill), *setting);
+        if rng.below(100) >= chance {
+            commands.trigger(Sprung { attempt, by: Some(actor) });
+            return Ok(());
+        }
+        commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
+        let seen = std::array::from_fn(|column| {
+            if rng.below(100) >= chance {
+                Observation::Unknown
+            } else if trap_kind(trap.trap).has(column) {
+                Observation::Present
+            } else {
+                Observation::Absent
+            }
+        });
+        match trap.observations.iter_mut().find(|(member, _)| *member == actor) {
+            Some((_, previous)) => *previous = seen,
+            None => trap.observations.push((actor, seen)),
+        }
+        news.write(LockNews::Inspected { member: actor });
     }
     Ok(())
 }
@@ -858,8 +818,7 @@ pub fn plugin(app: &mut App) {
     app.add_observer(confront)
         .add_observer(pick)
         .add_observer(force)
-        .add_observer(inspect)
-        .add_observer(disarm)
+        .add_observer(work_trap)
         .add_observer(spring)
         .add_observer(release_pins)
         .add_observer(leave)

@@ -33,8 +33,8 @@ use crate::game::items::Items;
 use crate::game::party::roster::PartyRoster;
 use crate::game::world::containers::Recipient;
 use crate::game::world::interaction::{
-    self, AttemptOn, COMPONENTS, DeviceInteraction, Disarm, Force, Inspect, Leave, Observation,
-    Pick, Spring, Work,
+    self, AttemptOn, COMPONENTS, DeviceInteraction, Force, Leave, Observation, Pick, Spring, Work,
+    WorkTrap,
 };
 use crate::game::world::props::PropMotion;
 
@@ -577,14 +577,13 @@ fn press(
                 commands.trigger(Force { attempt: on, actor });
             }
         }
-        Control::Inspect => {
+        Control::Inspect | Control::Component(_) => {
             if let Some(actor) = actor {
-                commands.trigger(Inspect { attempt: on, actor });
-            }
-        }
-        Control::Component(component) => {
-            if let Some(actor) = actor {
-                commands.trigger(Disarm { attempt: on, actor, component });
+                let component = match control {
+                    Control::Component(index) => Some(index),
+                    _ => None,
+                };
+                commands.trigger(WorkTrap { attempt: on, actor, component });
             }
         }
         Control::Spring => {
