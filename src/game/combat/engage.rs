@@ -217,7 +217,7 @@ fn open_if_able(
     let can_act = |(&Considers(fighter), made): (&Considers, Option<&Proposals>)| {
         let (monster, reach, fit) = fighters.get(fighter).expect("a fighter is a monster");
         let close = reach.0.is_some_and(|r| r <= crate::content::species::Reach::Short);
-        let aimed = made.is_some_and(|aims| !aims.is_empty());
+        let aimed = made.is_some_and(|aims| !aims.0.is_empty());
         fit && (reach.reaches(places.gap(fighter, *party))
             || (close && monster.body.speed > 0.0)
             || aimed)

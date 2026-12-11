@@ -8,7 +8,6 @@ use bevy::prelude::*;
 use super::sight::MakesOutParty;
 use super::slot::{Area, AtEnemies, CastAt, Range, Works};
 use crate::game::characters::{Conditions, Vitals};
-use crate::game::magic::aim::At;
 use crate::game::magic::castable::CastableSpell;
 use crate::game::magic::reach::{Aim, blast_radius, in_cone};
 use crate::game::party::roster::PartyMember;
@@ -69,20 +68,9 @@ impl Perception<'_, '_> {
     }
 }
 
-/// One way a slot could be cast, proposed by the consideration it was made
-/// for.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = Proposals)]
-pub struct ProposedBy(pub Entity);
-
-/// Viable aims for a consideration; they go with it.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = ProposedBy, linked_spawn)]
-pub struct Proposals(Vec<Entity>);
-
-/// The slot an aim is of.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct BySlot(pub Entity);
+/// Viable aims in the order they were proposed.
+#[derive(Component, Default)]
+pub struct Proposals(pub Vec<(Entity, Vec<Aim>)>);
 
 /// A consideration weighs a slot: its aims are made.
 #[derive(EntityEvent, Clone, Copy, Debug)]
@@ -133,7 +121,18 @@ impl Aiming<'_, '_> {
             }
         }
         if felt != 0 && felt >= total.div_ceil(2) {
-            commands.spawn((ProposedBy(considering), BySlot(slot), At(at)));
+            commands.queue(move |world: &mut World| {
+                let Ok(mut entity) = world.get_entity_mut(considering) else { return };
+                let Some(mut proposals) = entity.get_mut::<Proposals>() else {
+                    entity.insert(Proposals(vec![(slot, vec![at])]));
+                    return;
+                };
+                let proposals = &mut proposals.0;
+                match proposals.last_mut() {
+                    Some((previous, aims)) if *previous == slot => aims.push(at),
+                    _ => proposals.push((slot, vec![at])),
+                }
+            });
         }
     }
 }

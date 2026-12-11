@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::aim::{BySlot, Considers, Proposals, Weigh};
+use super::aim::{Considers, Proposals, Weigh};
 use super::slot::{Breath, Slots};
 use super::spell::WeighsSpells;
 use super::{ClosesIn, PartyGap};
@@ -13,7 +13,6 @@ use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Acts, Attempt, Breathes};
 use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
-use crate::game::magic::aim::At;
 use crate::game::magic::reach::Aim;
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Stance, Standing};
@@ -122,17 +121,16 @@ fn aim_breath(
     breathes: On<ConeWeighed>,
     mut commands: Commands,
     made: Query<&Proposals>,
-    aims: Query<(&BySlot, &At)>,
     breaths: Query<(), With<Breath>>,
     mut rng: ResMut<GameRng>,
 ) {
     let deliberation = breathes.deliberation;
-    let made = made.get(deliberation).into_iter().flat_map(|made| made.iter());
-    let aims: Vec<_> = aims
-        .iter_many(made)
-        .flatten()
-        .filter(|(by, _)| breaths.contains(by.0))
-        .map(|(_, at)| at.0)
+    let aims: Vec<_> = made
+        .get(deliberation)
+        .into_iter()
+        .flat_map(|made| &made.0)
+        .filter(|(slot, _)| breaths.contains(*slot))
+        .flat_map(|(_, aims)| aims.iter().copied())
         .collect();
     let placed = match aims.len() {
         0 => Placed::Not,
