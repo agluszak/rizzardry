@@ -104,11 +104,8 @@ pub struct Caught(pub Surprise);
 pub struct SwingCount {
     pub most: u32,
     pub made: u32,
+    spent: bool,
 }
-
-/// What an attack shoots or throws is used up: it swings no more.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct RunOut;
 
 /// What an attack's swings came to.
 #[derive(Component, Clone, Debug, Default)]
@@ -635,7 +632,8 @@ fn open(
         }
         commands.entity(actor).remove::<Lightning>();
     }
-    commands.entity(attack).insert((Caught(surprise), SwingCount { most, made: 0 }));
+    let count = SwingCount { most, made: 0, spent: false };
+    commands.entity(attack).insert((Caught(surprise), count));
     let how = match word {
         Some(&Word(word, named)) => Announcement::Monster { word, mode: with.mode, named },
         None => Announcement::Mode(with.mode),
@@ -655,14 +653,14 @@ fn open(
 fn swing_again(
     again: On<SwingsAgain>,
     mut commands: Commands,
-    mut attacks: Query<(&AttackBy, &AttackAt, &mut SwingCount, Has<RunOut>)>,
+    mut attacks: Query<(&AttackBy, &AttackAt, &mut SwingCount)>,
     able: Query<(), With<CanFight>>,
     vitals: Query<&Vitals>,
 ) -> Result {
     let attack = again.attack;
-    let (&AttackBy(actor), &AttackAt(target), mut count, run_out) = attacks.get_mut(attack)?;
+    let (&AttackBy(actor), &AttackAt(target), mut count) = attacks.get_mut(attack)?;
     let alive = !vitals.get(target)?.is_dead();
-    if count.made < count.most && !run_out && able.contains(actor) && alive {
+    if count.made < count.most && !count.spent && able.contains(actor) && alive {
         count.made += 1;
         let swing = commands.spawn((SwingOf(attack), SwingResults::default())).id();
         commands.trigger(Faring { swing });
@@ -916,7 +914,7 @@ fn land(
 /// section 7): the spell's dice rolled `count * power` times at the power the
 /// cloak had, less the attacker's own reduction, a deed at the attacker if
 /// it comes to anything.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 fn answer(
     landing: On<Landing>,
     mut commands: Commands,
@@ -1108,50 +1106,33 @@ fn tell(
     Ok(())
 }
 
-fn tire(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn pay_for_swing(
     settling: On<Settling>,
     mut commands: Commands,
     swings: Query<&SwingOf>,
-    attacks: Query<(&AttackBy, &AttackWith, Has<Fury>)>,
-    arms: Query<(Option<&Heft>, Has<TiresToSwing>)>,
+    mut attacks: Query<(&AttackBy, &AttackWith, &mut SwingCount, Has<Fury>)>,
+    arms: Query<(&Hand, Option<&Grip>, Has<Loaded>, Option<&Heft>, Has<TiresToSwing>)>,
+    mut turns: Query<&mut AttacksLeft>,
+    strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
+    held: Items,
     attackers: Query<(&Conditions, &Modifiers, Option<&Burden>)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
     let &SwingOf(attack) = swings.get(settling.swing)?;
-    let (&AttackBy(actor), with, fury) = attacks.get(attack)?;
-    let (heft, tires) = arms.get(with.arm)?;
-    let (conditions, own, burden) = attackers.get(actor)?;
-    // An arm that tires nobody, or one who carries no load, costs nothing.
-    let Some(burden) = burden.filter(|_| tires) else { return Ok(()) };
-    let (below, add) = attack::stamina_draw(with.mode, heft.map(|heft| heft.0));
-    let cost = (rng.below(below) + add)
-        * if fury { 2 } else { 1 }
-        * if conditions.has(Condition::Diseased) { 2 } else { 1 };
-    let slowed = conditions.has(Condition::Slowed);
-    let stamina = burden.load.scale_fatigue(cost, slowed, own.laid.stride > 0.0);
-    commands.trigger(Tires { actor, stamina });
-    Ok(())
-}
-
-/// A settled swing of a missile weapon spends what it shoots or throws
-/// (section 6): a launcher one of the missiles in the other hand, a thrown
-/// weapon or a gun one of itself; a weapon that casts its spell, or a thrown
-/// missile that is kept, spends nothing. Once what it counts is used up, the
-/// hand has no attacks left and the attack has run out.
-#[allow(clippy::type_complexity)]
-fn spend(
-    settling: On<Settling>,
-    mut commands: Commands,
-    swings: Query<&SwingOf>,
-    attacks: Query<(&AttackBy, &AttackWith, &SwingCount)>,
-    arms: Query<(&Hand, Option<&Grip>, Has<Loaded>)>,
-    mut turns: Query<&mut AttacksLeft>,
-    strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
-    held: Items,
-) -> Result {
-    let &SwingOf(attack) = swings.get(settling.swing)?;
-    let (&AttackBy(actor), with, count) = attacks.get(attack)?;
-    let (hand, grip, loaded) = arms.get(with.arm)?;
+    let (&AttackBy(actor), with, mut count, fury) = attacks.get_mut(attack)?;
+    let (hand, grip, loaded, heft, tires) = arms.get(with.arm)?;
+    if let Ok((conditions, own, burden)) = attackers.get(actor) {
+        if let Some(burden) = burden.filter(|_| tires) {
+            let (below, add) = attack::stamina_draw(with.mode, heft.map(|heft| heft.0));
+            let cost = (rng.below(below) + add)
+                * if fury { 2 } else { 1 }
+                * if conditions.has(Condition::Diseased) { 2 } else { 1 };
+            let slowed = conditions.has(Condition::Slowed);
+            let stamina = burden.load.scale_fatigue(cost, slowed, own.laid.stride > 0.0);
+            commands.trigger(Tires { actor, stamina });
+        }
+    }
     // A monster's natural attack has no grip, and shoots nothing.
     let ranged = grip
         .and_then(|grip| grip.weapon())
@@ -1169,7 +1150,7 @@ fn spend(
     let left = held.charges(item).or(held.count(item));
     if attack::runs_out(left, count.made as usize) {
         turns.get_mut(actor)?.run_out(hand.0);
-        commands.entity(attack).insert(RunOut);
+        count.spent = true;
     }
     Ok(())
 }
@@ -1216,7 +1197,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(struck)
         .add_observer(blow)
         .add_observer(tell)
-        .add_observer(tire)
-        .add_observer(spend)
+        .add_observer(pay_for_swing)
         .add_observer(finish_attack);
 }
