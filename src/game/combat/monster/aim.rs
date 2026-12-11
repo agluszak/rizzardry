@@ -111,9 +111,10 @@ impl Aiming<'_, '_> {
         for body in bodies {
             if at_enemies
                 && body != caster
-                && self.neutrals.get(body).is_ok_and(|(side, vitals)| {
-                    side.own() == Stance::Neutral && !vitals.is_dead()
-                })
+                && self
+                    .neutrals
+                    .get(body)
+                    .is_ok_and(|(side, vitals)| side.own() == Stance::Neutral && !vitals.is_dead())
             {
                 return;
             }
