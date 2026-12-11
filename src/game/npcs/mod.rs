@@ -201,18 +201,10 @@ impl Plugin for NpcPlugin {
             .add_observer(story::follow)
             .add_observer(story::slain)
             .add_observer(story::taken_up)
-            .add_observer(scenes::befalls_the_fit)
             .add_observer(story::happens)
             .add_observer(story::follows_cycle)
             .add_observer(story::faded)
-            .add_observer(story::befalls_if)
-            .add_observer(devices::watch)
-            .add_observer(devices::shoots)
-            .add_observer(devices::crush_begins)
-            .add_observer(devices::befalls_at_a_device)
             .add_observer(scenes::picked)
-            .add_observer(scenes::befalls_the_party)
-            .add_observer(scenes::ends)
             .add_observer(scenes::falls)
             .add_systems(
                 FixedUpdate,
@@ -230,10 +222,7 @@ impl Plugin for NpcPlugin {
                 FixedUpdate,
                 story::come_due.run_if(crate::game::world::level::level_active),
             )
-            .add_observer(story::marked_leave)
-            .add_observer(story::befalls_the_story)
-            .add_observer(story::befalls_the_level)
-            .add_observer(story::befalls_someone);
+            .add_observer(story::marked_leave);
         conversation::install(app);
         recruit::install(app);
         trade::install(app);

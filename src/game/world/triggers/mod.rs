@@ -9,7 +9,7 @@
 //! events out depth-first, so a relay's recipients run before it settles,
 //! as in the original.
 
-mod acts;
+pub(super) mod acts;
 mod spawn;
 mod walk;
 
@@ -26,7 +26,7 @@ use super::level::{Level, LevelOwned};
 use super::props::{PropMotion, PropPart};
 use crate::content::items::{Dice, ItemId};
 use crate::content::level::{
-    Animation, Arrival, StateChange, TriggerAction, TriggerSound, TriggerUse, VariableName,
+    Arrival, StateChange, TriggerAction, TriggerSound, TriggerUse, VariableName,
 };
 use crate::game::characters::Vitals;
 use crate::game::hits::Damaged;
@@ -336,25 +336,6 @@ pub struct Perform {
     pub doing: Doing,
 }
 
-/// One act of a device, `what` being what its use says.
-#[derive(EntityEvent, Clone, Debug)]
-pub struct Act<T: Send + Sync + 'static> {
-    #[event_target]
-    pub device: Entity,
-    pub doing: Doing,
-    pub what: T,
-}
-
-/// The act a container's lid is: it is opened before it moves.
-#[derive(Clone, Copy, Debug)]
-pub struct Open(pub Animation);
-
-/// A door opened, or opened or closed.
-#[derive(Clone, Copy, Debug)]
-pub struct Door {
-    pub open_only: bool,
-}
-
 /// A device's act is done: it sounds and runs what it is linked to, then is
 /// [`Fired`].
 #[derive(EntityEvent, Clone, Copy, Debug)]
@@ -406,8 +387,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_observer(committed)
         .add_observer(fired)
         .add_observer(bid)
-        .add_observer(hurt_party)
-        .add_plugins(acts::plugin);
+        .add_observer(hurt_party);
 }
 
 /// Which use a device's state calls for (retail `Trigger::SelectAction`).
@@ -581,70 +561,69 @@ fn ungated(activating: On<Activating>, gated: Query<(), With<Gate>>, mut command
     }
 }
 
-/// A device carries out its chosen use: the act it names. A container's
-/// lid opens the container.
+/// Execute the selected action without re-encoding its parameters as event types.
 fn perform(
     perform: On<Perform>,
     devices: Query<(&Uses, Has<super::containers::Container>)>,
     mut commands: Commands,
 ) -> Result {
+    use TriggerAction::*;
     let (device, doing) = (perform.device, perform.doing);
     let (uses, container) = devices.get(device)?;
-    match &uses.get(doing.slot).action {
-        TriggerAction::Nothing => commands.trigger(Committed { device, doing }),
-        TriggerAction::NoRuntimeAction => commands.trigger(Act { device, doing, what: acts::Idle }),
-        TriggerAction::Sound => commands.trigger(Act { device, doing, what: acts::Sound }),
-        TriggerAction::CameraSway => commands.trigger(Act { device, doing, what: acts::Sway }),
-        TriggerAction::DamageZone => commands.trigger(Act { device, doing, what: acts::Zone }),
-        TriggerAction::Dial => commands.trigger(Act { device, doing, what: acts::Dial }),
-        TriggerAction::OpenDoor => {
-            commands.trigger(Act { device, doing, what: Door { open_only: true } });
+    match uses.get(doing.slot).action.clone() {
+        Nothing => commands.trigger(Committed { device, doing }),
+        NoRuntimeAction | Sound => {
+            let sound = matches!(uses.get(doing.slot).action, Sound);
+            commands.run_system_cached_with(acts::idle, (device, doing, sound));
         }
-        TriggerAction::ToggleDoor => {
-            commands.trigger(Act { device, doing, what: Door { open_only: false } });
+        CameraSway => commands.run_system_cached_with(acts::sway, (device, doing)),
+        DamageZone => commands.run_system_cached_with(acts::zone, (device, doing)),
+        Dial => commands.run_system_cached_with(acts::dial, (device, doing)),
+        OpenDoor | ToggleDoor => {
+            let open_only = matches!(uses.get(doing.slot).action, OpenDoor);
+            commands.run_system_cached_with(acts::door, (device, doing, open_only));
         }
-        &TriggerAction::Animate(animation) if container => {
-            commands.trigger(Act { device, doing, what: Open(animation) });
+        Animate(animation) if container => {
+            commands.run_system_cached_with(super::containers::open, (device, doing, animation));
         }
-        &TriggerAction::Animate(animation) => {
-            commands.trigger(Act { device, doing, what: animation });
+        Animate(animation) => {
+            commands.run_system_cached_with(acts::animate, (device, doing, animation))
         }
-        &TriggerAction::CameraPath(path) => {
-            commands.trigger(Act { device, doing, what: PartyMove::Fly(path) });
+        CameraPath(path) => {
+            commands.run_system_cached_with(acts::move_party, (device, doing, PartyMove::Fly(path)))
         }
-        TriggerAction::Teleport(arrival) => {
-            commands.trigger(Act { device, doing, what: PartyMove::Teleport(arrival.clone()) });
+        Teleport(arrival) => commands.run_system_cached_with(
+            acts::move_party,
+            (device, doing, PartyMove::Teleport(arrival)),
+        ),
+        RandomTeleport(arrivals) => {
+            commands.run_system_cached_with(acts::random_teleport, (device, doing, arrivals))
         }
-        TriggerAction::RandomTeleport(arrivals) => {
-            commands.trigger(Act { device, doing, what: arrivals.clone() });
+        Relay(source) => commands.run_system_cached_with(acts::relay, (device, doing, source)),
+        SetDevices(change) => {
+            commands.run_system_cached_with(acts::set_devices, (device, doing, change))
         }
-        &TriggerAction::Relay(source) => {
-            commands.trigger(Act { device, doing, what: acts::Relay(source) });
+        Lights { sources, change } => {
+            commands.run_system_cached_with(acts::lights, (device, doing, sources, change))
         }
-        &TriggerAction::SetDevices(change) => {
-            commands.trigger(Act { device, doing, what: change });
+        Particles { sources, change } => {
+            commands.run_system_cached_with(acts::particles, (device, doing, sources, change))
         }
-        TriggerAction::Lights { sources, change } => {
-            let what = acts::Lights(sources.clone(), *change);
-            commands.trigger(Act { device, doing, what });
+        AmbientSounds { names, change } => {
+            commands.run_system_cached_with(acts::ambient_sounds, (device, doing, names, change))
         }
-        TriggerAction::Particles { sources, change } => {
-            let what = acts::Particles(sources.clone(), *change);
-            commands.trigger(Act { device, doing, what });
+        HurtParty(dice) => {
+            commands.trigger(self::HurtParty(dice));
+            commands.trigger(Committed { device, doing });
         }
-        TriggerAction::AmbientSounds { names, change } => {
-            let what = acts::AmbientSounds(names.clone(), *change);
-            commands.trigger(Act { device, doing, what });
+        Fountain(fountain) => {
+            commands.run_system_cached_with(super::fountains::drink, (device, doing, fountain))
         }
-        &TriggerAction::HurtParty(dice) => commands.trigger(Act { device, doing, what: dice }),
-        &TriggerAction::Fountain(fountain) => {
-            commands.trigger(Act { device, doing, what: fountain });
+        Shake { seconds, intensity, fade_out } => {
+            commands.write_message(TriggerEffect::Shake { seconds, intensity, fade_out });
+            commands.trigger(Committed { device, doing });
         }
-        &TriggerAction::Shake { seconds, intensity, fade_out } => {
-            let what = TriggerEffect::Shake { seconds, intensity, fade_out };
-            commands.trigger(Act { device, doing, what });
-        }
-        TriggerAction::Unsupported(_) => unreachable!("refused as the use is chosen"),
+        Unsupported(_) => unreachable!("refused as the use is chosen"),
     }
     Ok(())
 }

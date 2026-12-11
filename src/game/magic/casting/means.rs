@@ -20,7 +20,7 @@ use crate::game::combat::{Battle, Round};
 use crate::game::data::Catalogs;
 use crate::game::difficulty::Difficulty;
 use crate::game::items::{Burden, Casts, Items};
-use crate::game::magic::castable::{Boost, FailsAt, Learned, MostPower, Silenced, StrengthFigure};
+use crate::game::magic::castable::{Learned, LearnedCaster, affordable, silenced};
 use crate::game::magic::may::{self, Refusal, UseContext};
 use crate::game::magic::occasion::Occasion;
 use crate::game::magic::reach::Aim;
@@ -58,23 +58,19 @@ pub struct PlayedBadly {
 /// What an actor casts with, and how.
 #[derive(SystemParam)]
 pub struct Means<'w, 's> {
-    #[allow(clippy::type_complexity)]
-    castables: Query<
+    castables: Query<'w, 's, (Has<Learned>, Has<SlotOf>)>,
+    learned_casters: Query<'w, 's, LearnedCaster>,
+    monster_casters: Query<
         'w,
         's,
-        (
-            Has<Learned>,
-            Has<SlotOf>,
-            Has<Silenced>,
-            Option<&'static MostPower>,
-            Option<&'static FailsAt>,
-            Option<&'static StrengthFigure>,
-            Option<&'static Boost>,
-        ),
+        (&'static crate::game::actors::Level, &'static crate::game::world::population::SpellBudget),
     >,
     #[allow(clippy::type_complexity)]
-    casters:
-        Query<'w, 's, (Has<CanFight>, Has<PartyMember>, &'static Conditions, Has<KeepsAlchemy>)>,
+    casters: Query<
+        'w,
+        's,
+        (Has<CanFight>, Has<PartyMember>, &'static Conditions, Has<KeepsAlchemy>, &'static Skills),
+    >,
     #[allow(clippy::type_complexity)]
     users: Query<
         'w,
@@ -125,7 +121,7 @@ impl Means<'_, '_> {
     /// What may stop it now (section 2, in its order).
     ///
     /// A learned spell: by a member able to fight, not silenced
-    /// ([`Silenced`]), asked at some power, with points for power 1, a spell
+    /// if silenced, asked at some power, with points for power 1, a spell
     /// the game resolves, at a moment it suits ("repeat until whole" not in a
     /// fight). A monster's slot: one able to fight, not silenced, a spell the
     /// game resolves; the moment does not judge it. An item: by a member able to fight; out of the pool only
@@ -139,12 +135,14 @@ impl Means<'_, '_> {
         choice: MagicChoice,
         spell: &SpellDefinition,
     ) -> Option<Refusal> {
-        let Ok((learned, slot, silenced, most, ..)) = self.castables.get(choice.castable) else {
+        let Ok((learned, slot)) = self.castables.get(choice.castable) else {
             return Some(Refusal::NoItem);
         };
-        let Ok((can_fight, member, conditions, keeps)) = self.casters.get(caster) else {
+        let Ok((can_fight, member, conditions, natural, skills)) = self.casters.get(caster) else {
             return Some(Refusal::CannotAct);
         };
+        let keeps = natural || (member && skills[Skill::Alchemy] > 0);
+        let silenced = silenced(spell, conditions, keeps);
         if slot {
             return if !can_fight {
                 Some(Refusal::CannotAct)
@@ -176,7 +174,12 @@ impl Means<'_, '_> {
                 Some(Refusal::Silenced)
             } else if choice.power == 0 {
                 Some(Refusal::CannotUse)
-            } else if most.is_none_or(|most| most.0 == 0) {
+            } else if self
+                .pools
+                .get(caster)
+                .ok()
+                .is_none_or(|points| affordable(spell, points) == 0)
+            {
                 Some(Refusal::NoSpellPoints)
             } else if !resolvable(spell) {
                 Some(Refusal::Unsupported)
@@ -248,24 +251,29 @@ impl Means<'_, '_> {
         rng: &mut GameRng,
     ) -> Result<Powered, PlayedBadly> {
         let pace = self.pace();
-        let Ok((learned, slot, _, _, fails, figure, boost)) = self.castables.get(choice.castable)
-        else {
-            return Err(PlayedBadly { stamina: 0, trains: None });
-        };
+        let unavailable = |_| PlayedBadly { stamina: 0, trains: None };
+        let (learned, slot) = self.castables.get(choice.castable).map_err(unavailable)?;
         if learned || slot {
-            let (fails, figure, boost) = (
-                fails.copied().unwrap_or_default(),
-                figure.map_or(0, |f| f.0),
-                boost.map_or(0, |b| b.0),
-            );
-            // What the points pay for now (an auto cast going again has just
-            // paid); a monster's slot pays nothing.
+            let trained = if learned {
+                Some(self.learned_casters.get(caster).map_err(unavailable)?)
+            } else {
+                None
+            };
+            let (figure, boost, budget) = if let Some(trained) = &trained {
+                (trained.level(spell), trained.boost(), 0)
+            } else {
+                let (level, budget) = self.monster_casters.get(caster).map_err(unavailable)?;
+                (level.0 as i32, 0, budget.0)
+            };
+            let fails = |power| {
+                trained.as_ref().map_or_else(
+                    || roll::spell_failure(budget, spell, power),
+                    |trained| trained.failure(spell, power),
+                )
+            };
             let points = self.pools.get(caster).ok().filter(|_| learned);
-            let affordable = points.map_or(crate::content::spells::MAX_POWER, |points| {
-                spell
-                    .realm
-                    .map_or(0, |realm| power::affordable(points.available(realm), spell.cost))
-            });
+            let affordable = points
+                .map_or(crate::content::spells::MAX_POWER, |points| affordable(spell, points));
             // Only a member's roll is paced by the round (retail
             // `ScaleByCombatPace` takes a party slot).
             let paced = |chance| match self.casters.get(caster) {
@@ -282,7 +290,7 @@ impl Means<'_, '_> {
                     };
                     let victim = choice.aim.body().and_then(|aimed| self.victims.get(aimed).ok());
                     let row = crate::game::hits::definitions::row(spell);
-                    let failure = std::array::from_fn(|power| paced(fails.0[power]));
+                    let failure = std::array::from_fn(|power| paced(fails(power as u32 + 1)));
                     power::auto(
                         spell,
                         (row.and_then(|row| row.restores), row.map_or(&[], |row| &row.outlasts)),
@@ -301,7 +309,7 @@ impl Means<'_, '_> {
             return Ok(Powered {
                 power,
                 strength: power::strength(figure, power, boost, spell),
-                failure: paced(fails.at(power)) + harder,
+                failure: paced(fails(power.clamp(1, 7))) + harder,
                 quiet: false,
             });
         }
@@ -351,10 +359,11 @@ impl Means<'_, '_> {
         rng: &mut GameRng,
     ) -> u32 {
         let used = self.held.casts(choice.castable).map(|casts| casts.by);
-        let diseased = self.casters.get(caster).is_ok_and(|(.., c, _)| c.has(Condition::Diseased));
+        let diseased =
+            self.casters.get(caster).is_ok_and(|(_, _, c, ..)| c.has(Condition::Diseased));
         let toll = cost::stamina(rng, used, spell, power, diseased);
         match (self.burdens.get(caster), self.casters.get(caster)) {
-            (Ok((burden, modifiers)), Ok((.., conditions, _))) => {
+            (Ok((burden, modifiers)), Ok((_, _, conditions, ..))) => {
                 let slowed = conditions.has(Condition::Slowed);
                 burden.load.scale_fatigue(toll, slowed, modifiers.laid.stride > 0.0)
             }

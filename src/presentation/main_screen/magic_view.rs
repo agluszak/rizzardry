@@ -29,7 +29,7 @@ use crate::game::characters::Condition;
 use crate::game::data::Catalogs;
 use crate::game::items::Items;
 use crate::game::magic::castable::{
-    CastableSpell, Castables, FailsAt, Learned, MostPower, Silenced,
+    CastableSpell, Castables, Learned, LearnedCaster, affordable, silenced,
 };
 use crate::game::magic::casting::{MagicChoice, resolvable, usable_item, usable_items};
 use crate::game::magic::may::{UseContext, usable_now};
@@ -178,10 +178,6 @@ pub(super) struct RealmIcon(Realm);
 #[derive(Component, Clone, Copy)]
 pub(super) struct Row(usize, Option<Entity>);
 
-/// Whether two sources are the same spell or stack.
-fn same_source(a: Entity, b: Entity) -> bool {
-    a == b
-}
 #[derive(Component, Clone, Copy)]
 pub(super) struct RowText(usize);
 #[derive(Component, Clone, Copy)]
@@ -564,13 +560,14 @@ fn offers<'a>(
         &crate::game::actors::Skills,
     ),
     (party, held): (Entity, &Items),
-    learned: &[LearnedOffer<'a>],
+    (owned, points): (Option<&Castables>, &SpellPoints),
+    castables: &'a Query<(Entity, &CastableSpell), With<Learned>>,
     spells: &'a SpellCatalog,
     content: &'a Catalogs,
     context: UseContext,
     conditions: &crate::game::characters::Conditions,
 ) -> Vec<Offer<'a>> {
-    let silenced = conditions.has(Condition::Silenced);
+    let quiet = conditions.has(Condition::Silenced);
     if view.items {
         let sources: Vec<_> = if view.pool {
             held.pool(party)
@@ -594,7 +591,7 @@ fn offers<'a>(
             .filter_map(|(item, id)| {
                 let spell = &spells[id];
                 let silenced =
-                    silenced && held.casts(item)?.by == crate::content::items::UseType::Instrument;
+                    quiet && held.casts(item)?.by == crate::content::items::UseType::Instrument;
                 let available = usable_now(spell, context) && !silenced;
                 if matches!(
                     context,
@@ -620,21 +617,23 @@ fn offers<'a>(
             .collect();
     }
     let Some(realm) = view.realm else { return Vec::new() };
-    let mut offers: Vec<_> = learned
-        .iter()
-        .filter(|offer| offer.spell.realm == Some(realm))
-        .map(|offer| {
-            let s = offer.spell;
+    let mut offers: Vec<_> = castables
+        .iter_many(owned.into_iter().flat_map(|owned| owned.iter()))
+        .flatten()
+        .filter(|(_, s)| s.0.realm == Some(realm))
+        .map(|(source, CastableSpell(s))| {
+            let silenced =
+                silenced(s, conditions, skills[crate::content::characters::Skill::Alchemy] > 0);
             Offer {
-                source: offer.castable,
+                source,
                 spell: s,
                 label: format!("{} {}", glyph(s.targeting), s.name),
                 cost: s.cost.to_string(),
-                available: offer.affordable
+                available: affordable(s, points) > 0
                     && resolvable(s)
                     && usable_now(s, context)
-                    && !offer.silenced,
-                silenced: offer.silenced,
+                    && !silenced,
+                silenced,
             }
         })
         .collect();
@@ -644,32 +643,6 @@ fn offers<'a>(
     // Castable first, then the rest (retail's two passes).
     offers.sort_by_key(|o| !o.available);
     offers
-}
-
-/// A learned spell as the menu offers it: its castable, what it casts, and
-/// what bars it now.
-struct LearnedOffer<'a> {
-    castable: Entity,
-    spell: &'a SpellDefinition,
-    affordable: bool,
-    silenced: bool,
-}
-
-/// The learned spells of a caster, as the menu offers them.
-fn learned_offers<'a>(
-    owned: Option<&Castables>,
-    castables: &'a Query<(Entity, &CastableSpell, &MostPower, Has<Silenced>), With<Learned>>,
-) -> Vec<LearnedOffer<'a>> {
-    castables
-        .iter_many(owned.into_iter().flat_map(|owned| owned.iter()))
-        .flatten()
-        .map(|(castable, spell, most, silenced)| LearnedOffer {
-            castable,
-            spell: &spell.0,
-            affordable: most.0 > 0,
-            silenced,
-        })
-        .collect()
 }
 
 /// Retail `GetSpellCastRating`: the pip art by failure chance.
@@ -739,8 +712,8 @@ pub(super) fn draw_magic_view(
         &crate::game::actors::Skills,
     )>,
     casters: Query<(Option<&Castables>, &SpellPoints)>,
-    castables: Query<(Entity, &CastableSpell, &MostPower, Has<Silenced>), With<Learned>>,
-    figures: Query<(&MostPower, &FailsAt)>,
+    castables: Query<(Entity, &CastableSpell), With<Learned>>,
+    figures: Query<LearnedCaster>,
     (party, held): (Single<Entity, With<PartyRoster>>, Items),
     occasion: Occasion,
     attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
@@ -781,7 +754,6 @@ pub(super) fn draw_magic_view(
     }
     let ((calling, birth, _), conditions, attributes, skills) = members.get(view.caster).unwrap();
     let (owned, points) = casters.get(view.caster).unwrap();
-    let learned = learned_offers(owned, &castables);
     // Realms: their points, the chosen one latched; the first with points
     // chosen when none is.
     if !view.items {
@@ -827,7 +799,8 @@ pub(super) fn draw_magic_view(
         &view,
         (view.caster, (calling, birth), attributes, skills),
         (party, &held),
-        &learned,
+        (owned, points),
+        &castables,
         spells,
         &content,
         context,
@@ -845,8 +818,7 @@ pub(super) fn draw_magic_view(
         }
         visibility.set_if_neq(visible_if(shown.is_some()));
     }
-    let chosen =
-        |offer: &Offer| view.source.is_some_and(|source| same_source(source, offer.source));
+    let chosen = |offer: &Offer| view.source.is_some_and(|source| source == offer.source);
     let palette = |i: usize, offer: &Offer| {
         if chosen(offer) {
             Some(art.blue.clone())
@@ -886,11 +858,8 @@ pub(super) fn draw_magic_view(
     // Pips: as many lit as the chosen power, rated by failure chance;
     // auto pips only where retail offers them.
     if !view.items {
-        let chosen = match view.source {
-            Some(castable) => figures.get(castable).ok(),
-            None => None,
-        };
-        let affordable = chosen.map_or(0, |(most, _)| most.0);
+        let trained = figures.get(view.caster).ok();
+        let affordable = spell.map_or(0, |spell| affordable(spell, points));
         for (pip, hovered, mut picture, mut visibility) in &mut parts.p5() {
             let index = pip.0 as usize;
             let shown = match (pip.0, spell.map(|s| s.power)) {
@@ -901,11 +870,13 @@ pub(super) fn draw_magic_view(
             };
             visibility.set_if_neq(visible_if(shown));
             let frame = match spell {
-                Some(_) if pip.0 >= 7 || pip.0 < affordable => {
+                Some(spell) if pip.0 >= 7 || pip.0 < affordable => {
                     let rated = if pip.0 >= 7 {
                         0
                     } else {
-                        rating(chosen.map_or(0, |(_, fails)| fails.at(pip.0 + 1)))
+                        rating(
+                            trained.as_ref().map_or(0, |trained| trained.failure(spell, pip.0 + 1)),
+                        )
                     };
                     let lit = match view.power {
                         Some(AUTO_POWER) => pip.0 >= 7,
@@ -1072,8 +1043,8 @@ fn choose_row(
         &Attributes,
         &crate::game::actors::Skills,
     )>,
-    casters: Query<Option<&Castables>>,
-    castables: Query<(Entity, &CastableSpell, &MostPower, Has<Silenced>), With<Learned>>,
+    casters: Query<(Option<&Castables>, &SpellPoints)>,
+    castables: Query<(Entity, &CastableSpell), With<Learned>>,
     (party, held): (Single<Entity, With<PartyRoster>>, Items),
     occasion: Occasion,
     attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
@@ -1090,12 +1061,13 @@ fn choose_row(
     }
     let spells = &content.spells;
     let ((calling, birth, _), conditions, attributes, skills) = members.get(view.caster).unwrap();
-    let learned = learned_offers(casters.get(view.caster).unwrap(), &castables);
+    let (owned, points) = casters.get(view.caster)?;
     let offers = offers(
         &view,
         (view.caster, (calling, birth), attributes, skills),
         (party, &held),
-        &learned,
+        (owned, points),
+        &castables,
         spells,
         &content,
         context,
@@ -1104,9 +1076,7 @@ fn choose_row(
     // The offer the row showed, as it stands now. Unavailable rows only
     // explain themselves in retail; here they do nothing.
     let Some(shown) = row.1 else { return Ok(()) };
-    if let Some(offer) =
-        offers.iter().find(|o| same_source(o.source, shown)).filter(|o| o.available)
-    {
+    if let Some(offer) = offers.iter().find(|o| o.source == shown).filter(|o| o.available) {
         view.source = Some(offer.source);
         view.power = None;
         view.member = None;

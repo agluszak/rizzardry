@@ -11,9 +11,10 @@ use bevy::prelude::*;
 use super::aim::{Aiming, Views};
 use super::slot::{Breath, Slots, Weight};
 use crate::content::spells::{MAX_POWER, SpellDefinition};
-use crate::game::actors::arm::Furthest;
+use crate::game::actors::{KeepsAlchemy, arm::Furthest};
+use crate::game::characters::Conditions;
 use crate::game::combat::action::Attempt;
-use crate::game::magic::castable::{CastableSpell, Silenced};
+use crate::game::magic::castable::{CastableSpell, silenced};
 use crate::game::magic::casting::MagicChoice;
 use crate::game::magic::roll::spell_failure;
 use crate::game::rng::{GameRng, weighted};
@@ -25,14 +26,16 @@ pub(super) struct Spells<'w, 's> {
     casters: Query<
         'w,
         's,
-        (&'static CastChance, &'static Furthest, &'static SpellBudget, &'static Slots),
+        (
+            &'static CastChance,
+            &'static Furthest,
+            &'static SpellBudget,
+            &'static Slots,
+            &'static Conditions,
+            Has<KeepsAlchemy>,
+        ),
     >,
-    slots: Query<
-        'w,
-        's,
-        (&'static CastableSpell, &'static Weight),
-        (Without<Silenced>, Without<Breath>),
-    >,
+    slots: Query<'w, 's, (&'static CastableSpell, &'static Weight), Without<Breath>>,
 }
 
 impl Spells<'_, '_> {
@@ -44,14 +47,18 @@ impl Spells<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (chance, reach, &SpellBudget(budget), owned) = self.casters.get(monster).ok()?;
+        let (chance, reach, &SpellBudget(budget), owned, conditions, keeps) =
+            self.casters.get(monster).ok()?;
         if chance.0 == 0 {
             return None;
         }
         let usable: Vec<_> = owned
             .iter()
             .filter_map(|slot| {
-                let (_, weight) = self.slots.get(slot).ok()?;
+                let (CastableSpell(spell), weight) = self.slots.get(slot).ok()?;
+                if silenced(spell, conditions, keeps) {
+                    return None;
+                }
                 let aims = aiming.aims(slot, monster, views);
                 (!aims.is_empty()).then_some((slot, weight.0, aims))
             })

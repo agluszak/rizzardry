@@ -337,13 +337,9 @@ impl Settlement<'_, '_> {
                         break;
                     }
                     let units = self.held.units(on_shelf);
-                    let bought = if units <= remaining {
-                        on_shelf
-                    } else {
-                        split(&mut self.commands, on_shelf, remaining as u16)
-                    };
                     self.commands.trigger(Give {
-                        item: bought,
+                        item: on_shelf,
+                        limit: Some(remaining.min(units) as u16),
                         to: None,
                         pool_first: true,
                         told: false,

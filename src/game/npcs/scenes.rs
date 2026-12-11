@@ -7,8 +7,7 @@ use serde::Deserialize;
 
 use super::conversation::PartyRemark;
 use super::story::{
-    Befalls, Befell, Consequence, EndAct, FACTS, FitAct, PartyAct, Person, Reading, Readings,
-    StoryAct, StoryFacts,
+    Befalls, Consequence, FACTS, FitAct, PartyAct, Person, Reading, Readings, StoryAct, StoryFacts,
 };
 use super::{CompanionOf, People, story};
 use crate::content::items::ItemId;
@@ -258,12 +257,10 @@ pub struct Ended(pub Ending);
 /// The game ends, as the first ending whose reading holds (retail
 /// `ShowEndingScreen`).
 pub(super) fn ends(
-    befalls: On<Befell<EndAct>>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
-    let EndAct::Ends = &befalls.0;
     let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
     let ending = FACTS.endings.iter().find(|(when, _)| holds(when));
     commands.insert_resource(Ended(ending.map_or(Ending::Untold, |(_, ending)| *ending)));
@@ -282,7 +279,7 @@ pub(super) fn falls(
 
 /// What befalls those of the party fit to speak, and the chosen one freed.
 pub(super) fn befalls_the_fit(
-    befalls: On<Befell<FitAct>>,
+    In(row): In<FitAct>,
     roster: Single<&PartyRoster>,
     fit: Query<(), With<crate::game::actors::CanFight>>,
     people: People,
@@ -294,7 +291,7 @@ pub(super) fn befalls_the_fit(
     let mut says = |event: u16, speaker: Entity| {
         remarks.write(PartyRemark { event, after: 0.0, speaker: Some(speaker) });
     };
-    match &befalls.0 {
+    match &row {
         FitAct::ChosenFreed => {
             for (_, mut conditions) in &mut chosen {
                 if conditions.has(Condition::Infatuated) {
@@ -324,7 +321,7 @@ pub(super) fn befalls_the_fit(
 /// wake, the chosen one speaks, one taken is back, something waits for a
 /// battle.
 pub(super) fn befalls_the_party(
-    befalls: On<Befell<PartyAct>>,
+    In(row): In<PartyAct>,
     roster: Single<&PartyRoster>,
     mut members: Query<(
         &Calling,
@@ -336,7 +333,7 @@ pub(super) fn befalls_the_party(
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
 ) {
-    match &befalls.0 {
+    match &row {
         PartyAct::PickMember => {
             commands.spawn(MemberPick);
         }
@@ -350,7 +347,7 @@ pub(super) fn befalls_the_party(
                 if chosen || vitals.is_dead() {
                     continue;
                 }
-                if matches!(befalls.0, PartyAct::OthersFaint) {
+                if matches!(row, PartyAct::OthersFaint) {
                     conditions.afflict(Condition::Unconscious, Lasting::Indefinite);
                 } else {
                     conditions.lift(Condition::Unconscious);
@@ -421,7 +418,7 @@ pub(super) fn befalls_the_party(
         PartyAct::Heal(amount) | PartyAct::Rest(amount) => {
             for member in roster.iter() {
                 let Ok((_, (mut vitals, _), _)) = members.get_mut(member) else { continue };
-                if matches!(befalls.0, PartyAct::Heal(_)) {
+                if matches!(row, PartyAct::Heal(_)) {
                     vitals.heal(*amount);
                 } else {
                     vitals.rest(*amount);

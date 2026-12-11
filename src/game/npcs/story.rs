@@ -502,27 +502,26 @@ pub struct FactSet {
 #[derive(Event, Clone, Debug)]
 pub(super) struct Befalls(pub(super) Consequence);
 
-/// A row of one group befalls: what its one observer carries out.
-#[derive(Event, Clone, Debug)]
-pub(super) struct Befell<T>(pub(super) T);
-
-/// Each row goes to the observer of its group. A row about one body
-/// befalls only where a body is at hand ([`Bodies::befall`]); a row that
-/// only marks how the rest are read does nothing of itself.
+/// Carry out each authored row in its own domain.
 pub(super) fn dispatch(befalls: On<Befalls>, mut commands: Commands) {
+    use super::{devices, scenes};
     match befalls.0.clone() {
-        Consequence::Flow(row) => commands.trigger(Befell(row)),
-        Consequence::Story(row) => commands.trigger(Befell(row)),
-        Consequence::Level(row) => commands.trigger(Befell(row)),
-        Consequence::Person(row) => commands.trigger(Befell(row)),
-        Consequence::Party(row) => commands.trigger(Befell(row)),
-        Consequence::Fit(row) => commands.trigger(Befell(row)),
-        Consequence::Ending(row) => commands.trigger(Befell(row)),
-        Consequence::Device(row) => commands.trigger(Befell(row)),
-        Consequence::Shooting(row) => commands.trigger(Befell(row)),
-        Consequence::Crush(row) => commands.trigger(Befell(row)),
-        Consequence::Watch(row) => commands.trigger(Befell(row)),
-        Consequence::Body(_) => {}
+        Consequence::Flow(Flow::If(reading, rows)) => {
+            commands.run_system_cached_with(befalls_if, (reading, rows))
+        }
+        Consequence::Story(row) => commands.run_system_cached_with(befalls_the_story, row),
+        Consequence::Level(row) => commands.run_system_cached_with(befalls_the_level, row),
+        Consequence::Person(row) => commands.run_system_cached_with(befalls_someone, row),
+        Consequence::Party(row) => commands.run_system_cached_with(scenes::befalls_the_party, row),
+        Consequence::Fit(row) => commands.run_system_cached_with(scenes::befalls_the_fit, row),
+        Consequence::Ending(_) => commands.run_system_cached(scenes::ends),
+        Consequence::Device(row) => {
+            commands.run_system_cached_with(devices::befalls_at_a_device, row)
+        }
+        Consequence::Shooting(row) => commands.run_system_cached_with(devices::shoots, row),
+        Consequence::Crush(row) => commands.run_system_cached_with(devices::crush_begins, row),
+        Consequence::Watch(row) => commands.run_system_cached_with(devices::watch, row),
+        Consequence::Body(_) | Consequence::Flow(Flow::Stays) => {}
     }
 }
 
@@ -658,15 +657,14 @@ pub(super) fn faded(faded: On<Faded>, fades: Query<&Fading>, mut commands: Comma
 
 /// Something that befalls only if a reading holds, wherever it was put off
 /// to: asked of the world as it is now.
-pub(super) fn befalls_if(
-    befalls: On<Befell<Flow>>,
+fn befalls_if(
+    In((reading, rows)): In<(Reading, Vec<Consequence>)>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
-    if let Flow::If(..) = &befalls.0 {
-        let row = Consequence::Flow(befalls.0.clone());
-        for row in unfold(std::iter::once(&row), None, &readings, &story, &factions) {
+    if readings.answer(&reading, None, &story, &factions) != 0 {
+        for row in unfold(rows.iter(), None, &readings, &story, &factions) {
             commands.trigger(Befalls(row.clone()));
         }
     }
@@ -739,49 +737,44 @@ fn hostiles_die(
     }
 }
 
-/// Something the story has put off: what befalls once its time has come.
-#[derive(Component, Debug)]
-pub struct DueAt {
-    /// The game clock's time it befalls at.
-    ms: u64,
-    rows: Vec<Consequence>,
+#[derive(Debug)]
+enum When {
+    Next,
+    At(u64),
+    After(Timer),
 }
 
-/// Something the story has put off: what befalls once its time has come.
 #[derive(Component, Debug)]
-pub struct Due {
-    timer: Timer,
+pub(super) struct Due {
+    when: When,
     rows: Vec<Consequence>,
 }
 
 impl Due {
-    /// What befalls as soon as whatever is under way is done.
     pub(super) fn now(rows: Vec<Consequence>) -> Self {
-        Due { timer: Timer::from_seconds(0.0, TimerMode::Once), rows }
+        Self { when: When::Next, rows }
     }
 }
 
-/// What the story put off befalls as its time comes.
+/// Apply due game-clock rows before relative timers, as before.
 pub(super) fn come_due(
     mut due: Query<(Entity, &mut Due)>,
-    mut due_at: Query<(Entity, &mut DueAt)>,
     (time, clock): (Res<Time>, Res<GameClock>),
     mut commands: Commands,
 ) {
-    for (entity, mut due) in &mut due_at {
-        if clock.ms >= due.ms {
-            for row in due.rows.drain(..) {
-                commands.trigger(Befalls(row));
+    for game_clock in [true, false] {
+        for (entity, mut due) in &mut due {
+            let ready = match &mut due.when {
+                When::At(ms) => game_clock && clock.ms >= *ms,
+                When::Next => !game_clock,
+                When::After(timer) => !game_clock && timer.tick(time.delta()).is_finished(),
+            };
+            if ready {
+                for row in due.rows.drain(..) {
+                    commands.trigger(Befalls(row));
+                }
+                commands.entity(entity).despawn();
             }
-            commands.entity(entity).despawn();
-        }
-    }
-    for (entity, mut due) in &mut due {
-        if due.timer.tick(time.delta()).is_finished() {
-            for row in due.rows.drain(..) {
-                commands.trigger(Befalls(row));
-            }
-            commands.entity(entity).despawn();
         }
     }
 }
@@ -790,7 +783,7 @@ pub(super) fn come_due(
 /// faction put in a band or marked as met, a skill raised to a floor, an
 /// attribute raised.
 pub(super) fn befalls_the_story(
-    befalls: On<Befell<StoryAct>>,
+    In(row): In<StoryAct>,
     (mut story, mut factions): (ResMut<StoryFacts>, ResMut<Factions>),
     mut members: Query<(
         (&mut crate::game::actors::Abilities, &mut Training),
@@ -807,7 +800,7 @@ pub(super) fn befalls_the_story(
     ),
     mut commands: Commands,
 ) -> Result {
-    match &befalls.0 {
+    match &row {
         // One the game's records do not name, by its number.
         StoryAct::FactNumbered(number, value) => {
             let level = played.as_deref().map_or("", |level| level.path.as_str());
@@ -836,7 +829,7 @@ pub(super) fn befalls_the_story(
         }
         StoryAct::InHours(hours, rows) => {
             let ms = clock.ms + hours * crate::game::time::HOUR_MS;
-            commands.spawn(DueAt { ms, rows: rows.clone() });
+            commands.spawn(Due { when: When::At(ms), rows: rows.clone() });
         }
         // Each member awake gains up to so much, a hundred at most.
         StoryAct::Raise(attribute, by, tells) => {
@@ -879,7 +872,7 @@ pub(super) fn befalls_the_story(
 /// leaves or plays an animation; an item appearing at a spot; the party
 /// made to look somewhere.
 pub(super) fn befalls_the_level(
-    befalls: On<Befell<LevelAct>>,
+    In(row): In<LevelAct>,
     monsters: Query<(Entity, &Monster, &GroupMember)>,
     leading: Query<(), With<crate::game::world::identify::Leads>>,
     positions: Query<&Position>,
@@ -894,7 +887,7 @@ pub(super) fn befalls_the_level(
         let of_kind = || monsters.iter().filter(|(_, monster, _)| monster.species == *species);
         of_kind().find(|&(body, ..)| leading.contains(body)).or_else(|| of_kind().next())
     };
-    match &befalls.0 {
+    match &row {
         LevelAct::HostilesDie => commands.run_system_cached(hostiles_die),
         LevelAct::Trigger(name) => commands.trigger(Bid::Run(name.clone())),
         LevelAct::TriggerOnce(name) => commands.trigger(Bid::RunOnce(name.clone())),
@@ -1033,7 +1026,7 @@ pub(super) fn befalls_the_level(
         }
         LevelAct::Later(seconds, rows) => {
             let timer = Timer::from_seconds(*seconds, TimerMode::Once);
-            commands.spawn(Due { timer, rows: rows.clone() });
+            commands.spawn(Due { when: When::After(timer), rows: rows.clone() });
         }
         LevelAct::LookAtSpot(spot) => {
             if let Some(at) = spots.named(spot) {
@@ -1098,7 +1091,7 @@ pub(super) fn befalls_the_level(
 /// follow a script, speak up or play an animation; a merchant is to get
 /// something; the conversation under way ends.
 pub(super) fn befalls_someone(
-    befalls: On<Befell<PersonAct>>,
+    In(row): In<PersonAct>,
     (people, who): (Query<Person>, People),
     conversations: Query<(Entity, &Conversation)>,
     (spots, places): (Spots, Places),
@@ -1108,7 +1101,7 @@ pub(super) fn befalls_someone(
     mut commands: Commands,
 ) -> Result {
     let of_kind = |kind: &u16, people: &Query<Person>| one_of_kind(*kind, people, &content);
-    match &befalls.0 {
+    match &row {
         PersonAct::EndTalk => {
             for (conversation, _) in &conversations {
                 commands.entity(conversation).despawn();

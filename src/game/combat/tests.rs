@@ -13,7 +13,7 @@ use crate::game::characters::{Gender, Profession, Race};
 use crate::game::data::Catalogs;
 use crate::game::hits;
 use crate::game::magic;
-use crate::game::magic::castable::{FailsAt, test_castable, test_learn};
+use crate::game::magic::castable::{test_castable, test_learn};
 use crate::game::magic::casting::{Cast, MagicChoice, MagicNews};
 use crate::game::magic::may::Refusal;
 use crate::game::magic::reach::Aim;
@@ -273,7 +273,6 @@ fn a_members_blast_provokes_its_foe_pays_its_points_and_flies_to_it() {
     let points = magic::test_points(world, member, Realm::Fire);
     assert!(points >= 1);
     let castable = test_castable(world, member, SpellId::ENERGY_BLAST);
-    assert_eq!(world.get::<FailsAt>(castable).unwrap().at(1), 0);
     let choice = MagicChoice { castable, power: 1, aim: Aim::Body(foe) };
     world.trigger(Cast { caster: member, choice, again: false });
     world.flush();

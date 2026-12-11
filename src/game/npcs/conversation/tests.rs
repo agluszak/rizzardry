@@ -86,8 +86,7 @@ fn scene(definition: NpcDefinition) -> Scene {
     install(&mut app);
     app.add_message::<crate::game::npcs::story::StoryTold>()
         .add_observer(crate::game::npcs::story::dispatch)
-        .add_observer(crate::game::npcs::story::follow)
-        .add_observer(crate::game::npcs::story::befalls_the_story);
+        .add_observer(crate::game::npcs::story::follow);
     crate::game::npcs::trade::install(&mut app);
     let world = app.world_mut();
     let party = world.spawn((Party, Position(Vec3::ZERO), PartyBody::default())).id();

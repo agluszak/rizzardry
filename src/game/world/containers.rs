@@ -8,12 +8,11 @@ use bevy::prelude::*;
 
 use super::interaction::{AttemptOn, DeviceAttempt, DeviceInteraction, Work};
 use super::props::PropMotion;
-use super::triggers::{Act, Open, TriggerEffect};
+use super::triggers::{Doing, TriggerEffect, acts};
+use crate::content::level::Animation;
 use crate::game::characters::Calling;
 use crate::game::inventory::PartyInventory;
-use crate::game::items::{
-    Bag, Give, Items, Lying, Place, Put, Rejoin, Stows, make, roll_amount, split,
-};
+use crate::game::items::{Bag, Give, Items, Lying, Place, Put, Stows, make, roll_amount};
 use crate::game::loot::roll_loot;
 use crate::game::party::roster::PartyRoster;
 use crate::game::rng::GameRng;
@@ -37,7 +36,7 @@ pub struct Container {
 /// already being looked through does nothing.
 #[allow(clippy::type_complexity)]
 pub(crate) fn open(
-    act: On<Act<Open>>,
+    In((entity, doing, animation)): In<(Entity, Doing, Animation)>,
     mut containers: Query<(&mut Container, &PropMotion, Has<DeviceAttempt>)>,
     content: Res<crate::game::data::Catalogs>,
     mut purse: Single<&mut PartyInventory>,
@@ -47,7 +46,6 @@ pub(crate) fn open(
     mut outcomes: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
-    let (entity, doing, Open(animation)) = (act.device, act.doing, act.what);
     let (party, roster) = *party;
     let (mut container, motion, busy) = containers.get_mut(entity)?;
     if let Some(item) = held.held(party) {
@@ -85,17 +83,16 @@ pub(crate) fn open(
         outcomes.write(TriggerEffect::Gold(container.gold));
         container.gold = 0;
     }
-    let lid = Act { device: entity, doing, what: animation };
     match inside[..] {
-        [] => commands.trigger(lid),
+        [] => commands.run_system_cached_with(acts::animate, (entity, doing, animation)),
         [item] => {
             commands.trigger(Put { item, at: Place::Hand });
-            commands.trigger(lid);
+            commands.run_system_cached_with(acts::animate, (entity, doing, animation));
         }
         _ => {
             commands.spawn((DeviceInteraction { work: Work::Looting }, AttemptOn(entity)));
             if motion.target <= 0.0 {
-                commands.trigger(lid);
+                commands.run_system_cached_with(acts::animate, (entity, doing, animation));
             }
         }
     }
@@ -155,19 +152,13 @@ pub(crate) fn take(
         if !inside.contains(&item) || amount == 0 || u32::from(amount) > units {
             continue;
         }
-        // Of a stack, a part is taken as an item of its own; what does
-        // not fit of it goes back to the rest.
-        let part = (u32::from(amount) < units).then(|| split(&mut commands, item, amount));
-        let taking = part.unwrap_or(item);
         commands.trigger(Give {
-            item: taking,
+            item,
+            limit: Some(amount),
             to: receiver,
             pool_first: receiver.is_none(),
             told: true,
         });
-        if part.is_some() {
-            commands.trigger(Rejoin { part: taking, whole: item });
-        }
     }
     Ok(())
 }

@@ -11,8 +11,7 @@ use serde::Deserialize;
 use super::NpcSpeaker;
 use super::conversation::Begin;
 use super::story::{
-    Befell, Consequence, Crush, DeviceAct, Due, Reading, Readings, Shooting, StoryFacts, StoryTold,
-    Watch,
+    Consequence, Crush, DeviceAct, Due, Reading, Readings, Shooting, StoryFacts, StoryTold, Watch,
 };
 use crate::content::items::AttackMode;
 use crate::content::items::{Dice, ItemId};
@@ -180,7 +179,7 @@ pub(super) fn speak(
 /// party hurt, a spell cast where it stands, what its hand holds taken or
 /// put there.
 pub(super) fn befalls_at_a_device(
-    befalls: On<Befell<DeviceAct>>,
+    In(row): In<DeviceAct>,
     party: Single<(Entity, &PartyRoster)>,
     mut members: Query<(&mut Experience, &Vitals)>,
     mut played: Option<Single<(&Level, &Unborn, &mut MonsterBodies), With<InPlay>>>,
@@ -196,7 +195,7 @@ pub(super) fn befalls_at_a_device(
     mut commands: Commands,
 ) {
     let (party, roster) = *party;
-    match &befalls.0 {
+    match &row {
         DeviceAct::Tells(string) => {
             told.write(StoryTold { string: *string });
         }
@@ -309,7 +308,7 @@ const MISSILE_REACH: f32 = 30.0;
 /// armour there is under 10 (`ResolveSpellMissileHit`), unless a Missile
 /// Shield turns it aside.
 pub(super) fn shoots(
-    befalls: On<Befell<Shooting>>,
+    In(row): In<Shooting>,
     level: Single<&Level, With<InPlay>>,
     definitions: Res<Assets<LevelDefinition>>,
     party: Single<(&Position, &PartyRoster)>,
@@ -319,7 +318,7 @@ pub(super) fn shoots(
     mut laying: Laying,
     (mut effects, mut damage): (MessageWriter<TriggerEffect>, MessageWriter<Damaged>),
 ) {
-    let Shooting::Shoots { from, dice } = &befalls.0;
+    let Shooting::Shoots { from, dice } = &row;
     let Some(definition) = definitions.get(&level.definition) else { return };
     let (at, roster) = *party;
     let dice = Dice { count: dice.0, sides: dice.1, base: dice.2 };
@@ -378,10 +377,9 @@ pub struct Crushing {
     moved: bool,
 }
 
-pub(super) fn crush_begins(befalls: On<Befell<Crush>>, mut commands: Commands) {
-    let Crush::Crushes { low, high, spared, prize } = &befalls.0;
-    let (low, high) = (low.clone(), high.clone());
-    commands.spawn(Crushing { low, high, spared: *spared, prize: *prize, moved: false });
+pub(super) fn crush_begins(In(row): In<Crush>, mut commands: Commands) {
+    let Crush::Crushes { low, high, spared, prize } = row;
+    commands.spawn(Crushing { low, high, spared, prize, moved: false });
 }
 
 /// While the plates move, a monster in their way is pushed by the one that
@@ -480,9 +478,9 @@ pub(super) fn still(
 }
 
 /// A watch on a device begins.
-pub(super) fn watch(befalls: On<Befell<Watch>>, mut commands: Commands) {
-    let Watch::WhenStill(device, rows) = &befalls.0;
-    commands.spawn(Stilled { device: device.clone(), rows: rows.clone(), moved: false });
+pub(super) fn watch(In(row): In<Watch>, mut commands: Commands) {
+    let Watch::WhenStill(device, rows) = row;
+    commands.spawn(Stilled { device, rows, moved: false });
 }
 
 #[cfg(test)]

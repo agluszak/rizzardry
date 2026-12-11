@@ -518,7 +518,7 @@ pub(super) fn deliver(
                 Place::Ground { level: *level, at: PartyBody::feet(at) + Vec3::Y * CLEARANCE }
             };
             commands.trigger(Put { item, at: rests });
-            commands.trigger(Give { item, to: None, pool_first: true, told: false });
+            commands.trigger(Give::to_pool(item));
             Some(QuestReward::Item { name: d.name.clone() })
         }
         Gift::Take(id) => {

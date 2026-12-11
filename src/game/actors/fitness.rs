@@ -78,7 +78,7 @@ pub(super) fn plugin(app: &mut App) {
             crate::game::magic::castable::repertoire,
             (figures::attributes, figures::usable_skills),
             (crate::game::characters::draft::reseed, crate::game::characters::draft::give_back),
-            (figures::skills, figures::keeps_alchemy).chain(),
+            figures::skills,
             figures::spell_points,
             (figures::maxima, figures::fatigue),
             (figures::resistances, figures::reduction, figures::mending),

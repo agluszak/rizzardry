@@ -14,7 +14,7 @@ use crate::game::magic::Strength;
 use crate::game::party::roster::PartyRoster;
 use crate::game::time::GameClock;
 
-use super::triggers::{Act, Committed, TriggerEffect};
+use super::triggers::{Committed, Doing, TriggerEffect};
 
 /// What a fountain has left to give, and where it stands.
 #[derive(Component, Debug)]
@@ -38,7 +38,7 @@ struct Uses {
 /// What a fountain gives, as one of its device's uses: the party drinks,
 /// unless it has run dry.
 pub(super) fn drink(
-    act: On<Act<Fountain>>,
+    In((device, doing, water)): In<(Entity, Doing, Fountain)>,
     mut fountains: Query<&mut Supply>,
     clock: Res<GameClock>,
     roster: Single<&PartyRoster>,
@@ -47,8 +47,7 @@ pub(super) fn drink(
     mut outcomes: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
-    let (water, doing) = (act.what, act.doing);
-    let mut supply = fountains.get_mut(act.device)?;
+    let mut supply = fountains.get_mut(device)?;
     let now = clock.ms;
     if supply
         .used
@@ -114,6 +113,6 @@ pub(super) fn drink(
         roster.iter().filter(|&entity| bodies.get(entity).is_ok_and(|body| !body.is_dead())),
     ));
     outcomes.write(TriggerEffect::FountainUsed { at: supply.at });
-    commands.trigger(Committed { device: act.device, doing });
+    commands.trigger(Committed { device, doing });
     Ok(())
 }

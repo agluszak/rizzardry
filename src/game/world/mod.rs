@@ -94,12 +94,10 @@ impl Plugin for WorldPlugin {
             .add_message::<particles::EmissionSpent>()
             .add_message::<crate::game::automap::CommitNote>()
             .add_plugins((interaction::plugin, encounters::plugin, triggers::plugin))
-            .add_observer(fountains::drink)
             .add_observer(interaction::end_attempts)
             .add_observer(damage::halt)
             .add_observer(damage::leave_loot)
             .add_observer(damage::clear_the_fallen)
-            .add_observer(containers::open)
             .add_observer(containers::emptied)
             .add_observer(containers::bag_emptied)
             // Resolve travel intent early; activation owns the later level swap.

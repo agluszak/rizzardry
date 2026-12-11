@@ -129,7 +129,7 @@ pub fn take_items(
         // What the pool has no room for stays in the bag, which is gone once
         // it is empty.
         for &inside in inside {
-            commands.trigger(Give { item: inside, to: None, pool_first: true, told: true });
+            commands.trigger(Give { told: true, ..Give::to_pool(inside) });
         }
     }
 }

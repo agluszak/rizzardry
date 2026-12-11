@@ -96,7 +96,7 @@ fn shed_unusable(
                     lacks: wear.users.lack(attributes, skills),
                 });
             }
-            commands.trigger(Give { item, to: Some(member), pool_first: false, told: false });
+            commands.trigger(Give::to_member(item, member));
         }
     }
 }
@@ -931,6 +931,7 @@ pub fn hold_together(a: &FitItem, b: &FitItem) -> bool {
 /// The source emptied is gone. How many moved.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Stack {
+    pub limit: u16,
     /// The stack that grows.
     #[event_target]
     pub onto: Entity,
@@ -947,30 +948,11 @@ fn stack(
     if item != other || known.identified != theirs.identified {
         return Ok(());
     }
-    let moved = (onto.limit.max(onto.of) - onto.of).min(from.of);
+    let moved = (onto.limit.max(onto.of) - onto.of).min(from.of).min(event.limit);
     onto.of += moved;
     from.of -= moved;
     if from.of == 0 {
         commands.entity(event.from).despawn();
-    }
-    Ok(())
-}
-
-/// What is left of a part taken from a stack, still stowed beside the stack
-/// it was taken from, joins it again. A part that went elsewhere stays there.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Rejoin {
-    /// The part.
-    #[event_target]
-    pub part: Entity,
-    pub whole: Entity,
-}
-
-fn rejoin(event: On<Rejoin>, stowed: Query<Option<&Stowed>>, mut commands: Commands) -> Result {
-    let part = stowed.get(event.part)?;
-    let whole = stowed.get(event.whole)?;
-    if part.is_some() && part == whole {
-        commands.trigger(Stack { onto: event.whole, from: event.part });
     }
     Ok(())
 }
@@ -1141,12 +1123,24 @@ fn lose(event: On<Lose>, mut counts: Query<&mut Count>, mut commands: Commands) 
 /// for stays where it was.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Give {
+    /// A partial transfer moves at most this many units, leaving the rest in place.
+    pub limit: Option<u16>,
     #[event_target]
     pub item: Entity,
     pub to: Option<Entity>,
     pub pool_first: bool,
     /// Whether the party is told who took it, or that nobody could.
     pub told: bool,
+}
+
+impl Give {
+    pub fn to_pool(item: Entity) -> Self {
+        Self { item, limit: None, to: None, pool_first: true, told: false }
+    }
+
+    pub fn to_member(item: Entity, member: Entity) -> Self {
+        Self { to: Some(member), pool_first: false, ..Self::to_pool(item) }
+    }
 }
 
 /// Fill matching stacks in order, then move the remainder if there is a slot.
@@ -1157,12 +1151,13 @@ fn receive(
     onto: impl IntoIterator<Item = Entity>,
     vacant: Option<Place>,
     left: &mut u16,
+    leave: u16,
 ) -> bool {
     let before = *left;
     for onto in onto {
         let moved = items.room(onto, item).min(*left);
         if moved > 0 {
-            commands.trigger(Stack { onto, from: item });
+            commands.trigger(Stack { onto, from: item, limit: moved });
             *left -= moved;
             if *left == 0 {
                 break;
@@ -1172,7 +1167,8 @@ fn receive(
     if *left > 0
         && let Some(at) = vacant
     {
-        commands.trigger(Put { item, at });
+        let moved = if leave > 0 { split(commands, item, *left) } else { item };
+        commands.trigger(Put { item: moved, at });
         *left = 0;
     }
     *left < before
@@ -1188,10 +1184,12 @@ fn give(
     mut news: MessageWriter<ItemNews>,
     mut commands: Commands,
 ) -> Result {
-    let Give { item, to, pool_first, told } = *event;
+    let Give { item, to, pool_first, told, limit } = *event;
     let party = *party;
     let (&Item(id), known) = shown.get(item)?;
-    let mut left = items.units(item) as u16;
+    let stock = items.units(item) as u16;
+    let mut left = limit.unwrap_or(stock).min(stock);
+    let leave = stock - left;
     let mut taker = None;
     let destinations =
         if pool_first { [Some(None), to.map(Some)] } else { [to.map(Some), Some(None)] };
@@ -1200,7 +1198,7 @@ fn give(
             break;
         }
         let took = if let Some(member) = member {
-            receive_in_pack(&items, &mut commands, item, member, &mut left)
+            receive_in_pack(&items, &mut commands, item, member, &mut left, leave)
         } else {
             let rows = items.pool(party);
             receive(
@@ -1210,6 +1208,7 @@ fn give(
                 rows.iter().copied(),
                 (rows.len() < POOL_LIMIT).then_some(Place::Pool { row: 0 }),
                 &mut left,
+                leave,
             )
         };
         if took {
@@ -1237,6 +1236,7 @@ fn receive_in_pack(
     item: Entity,
     member: Entity,
     left: &mut u16,
+    leave: u16,
 ) -> bool {
     let free = items.pack(member).iter().position(Option::is_none);
     receive(
@@ -1246,6 +1246,7 @@ fn receive_in_pack(
         items.carried(member),
         free.map(|slot| Place::Pack { member, slot }),
         left,
+        leave,
     )
 }
 
@@ -1290,6 +1291,7 @@ fn swap(
                 // it takes a row of its own there.
                 (Some(held), there) => {
                     let others = rows.iter().copied().filter(|&other| Some(other) != there);
+                    let mut left = items.units(held) as u16;
                     if receive(
                         &items,
                         &mut commands,
@@ -1297,7 +1299,8 @@ fn swap(
                         there.into_iter().chain(others),
                         (rows.len() < POOL_LIMIT)
                             .then_some(Place::Pool { row: row.min(rows.len()) }),
-                        &mut (items.units(held) as u16),
+                        &mut left,
+                        0,
                     ) {
                         Ok(())
                     } else {
@@ -1359,7 +1362,7 @@ fn carry(
         && items.alike(there, held)
     {
         return if usable(held) && items.room(there, held) > 0 {
-            commands.trigger(Stack { onto: there, from: held });
+            commands.trigger(Stack { onto: there, from: held, limit: u16::MAX });
             Ok(())
         } else {
             Err(Refusal::DoesNotFit)
@@ -1430,7 +1433,7 @@ fn carry(
         commands.trigger(Put { item: there, at: Place::Hand });
     }
     if let Some(item) = displaced {
-        commands.trigger(Give { item, to: Some(member), pool_first: false, told: false });
+        commands.trigger(Give::to_member(item, member));
     }
     Ok(())
 }
@@ -1456,7 +1459,13 @@ fn pass(
     let Some(item) = items.held(*party).filter(|_| members.contains(to)) else { return };
     let eligible = able.contains(to);
     let pool_first = !eligible || battle.is_some();
-    commands.trigger(Give { item, to: eligible.then_some(to), pool_first, told: true });
+    commands.trigger(Give {
+        item,
+        to: eligible.then_some(to),
+        pool_first,
+        told: true,
+        limit: None,
+    });
 }
 
 /// The party throws what it has in hand, and it comes to rest at a point of
@@ -1623,7 +1632,7 @@ fn merge(
     let Some((product, recipe)) = made.filter(|_| skilled) else {
         if held_id == onto_id {
             if items.room(onto, held) > 0 {
-                commands.trigger(Stack { onto, from: held });
+                commands.trigger(Stack { onto, from: held, limit: u16::MAX });
                 news.write(ItemNews::Merged);
             }
         } else if made.is_some() {
@@ -1775,14 +1784,14 @@ fn outfit(
                 return Ok(());
             }
             Some(there) => {
-                receive(&items, &mut commands, item, [there], None, &mut left);
+                receive(&items, &mut commands, item, [there], None, &mut left, 0);
                 if left == 0 {
                     return Ok(());
                 }
             }
         }
     }
-    if !receive_in_pack(&items, &mut commands, item, member, &mut left) {
+    if !receive_in_pack(&items, &mut commands, item, member, &mut left, 0) {
         warn!("no room for {:?} in their pack", coming.item.0);
     }
     Ok(())
@@ -1959,7 +1968,6 @@ pub fn plugin(app: &mut App) {
         .add_message::<ItemNews>()
         .add_observer(stack)
         .add_observer(put)
-        .add_observer(rejoin)
         .add_observer(load)
         .add_observer(spend)
         .add_observer(lose)
@@ -2005,14 +2013,14 @@ mod tests {
             arrows(&mut world, 50, true),
             arrows(&mut world, 5, false),
         );
-        world.trigger(Stack { onto: quiver, from: more });
-        world.trigger(Stack { onto: quiver, from: strange });
+        world.trigger(Stack { onto: quiver, from: more, limit: u16::MAX });
+        world.trigger(Stack { onto: quiver, from: strange, limit: u16::MAX });
         world.flush();
         let count = |world: &World, item| world.get::<Count>(item).map(|count| count.of);
         assert_eq!((count(&world, quiver), count(&world, more)), (Some(100), Some(20)));
         assert_eq!(count(&world, strange), Some(5), "not known alike");
         let spare = arrows(&mut world, 30, true);
-        world.trigger(Stack { onto: spare, from: more });
+        world.trigger(Stack { onto: spare, from: more, limit: u16::MAX });
         world.flush();
         assert_eq!(count(&world, spare), Some(50));
         assert!(world.get_entity(more).is_err(), "an emptied stack is gone");
@@ -2060,7 +2068,6 @@ mod tests {
         for observer in [
             Observer::new(stack),
             Observer::new(put),
-            Observer::new(rejoin),
             Observer::new(load),
             Observer::new(spend),
             Observer::new(lose),
@@ -2112,10 +2119,10 @@ mod tests {
     fn what_is_given_joins_alike_then_takes_a_free_slot() {
         let (mut world, member, party) = party();
         let quiver = new(&mut world, ARROWS, 90);
-        world.trigger(Give { item: quiver, to: Some(member), pool_first: false, told: true });
+        world.trigger(Give { told: true, ..Give::to_member(quiver, member) });
         world.flush();
         let more = new(&mut world, ARROWS, 30);
-        world.trigger(Give { item: more, to: Some(member), pool_first: false, told: true });
+        world.trigger(Give { told: true, ..Give::to_member(more, member) });
         world.flush();
         let pack = world.run_system_once(move |items: Items| items.pack(member)).unwrap();
         assert_eq!(pack[..2], [Some(quiver), Some(more)]);
@@ -2124,11 +2131,11 @@ mod tests {
         // A full pack sends the next thing to the pool.
         for _ in 2..PACK_SLOTS {
             let bow = new(&mut world, BOW, 1);
-            world.trigger(Give { item: bow, to: Some(member), pool_first: false, told: true });
+            world.trigger(Give { told: true, ..Give::to_member(bow, member) });
             world.flush();
         }
         let extra = new(&mut world, BOW, 1);
-        world.trigger(Give { item: extra, to: Some(member), pool_first: false, told: true });
+        world.trigger(Give { told: true, ..Give::to_member(extra, member) });
         world.flush();
         let pool = world.run_system_once(move |items: Items| items.pool(party).to_vec()).unwrap();
         assert_eq!(pool, [extra]);
@@ -2312,7 +2319,7 @@ mod tests {
         fill_pool(&mut world);
         let lying = new(&mut world, ARROWS, 30);
         let level = lay_down(&mut world, lying);
-        world.trigger(Give { item: lying, to: Some(member), pool_first: false, told: true });
+        world.trigger(Give { told: true, ..Give::to_member(lying, member) });
         world.flush();
         assert_eq!(world.get::<Count>(quiver).unwrap().of, 100);
         assert_eq!(world.get::<Count>(lying).unwrap().of, 20, "the rest is left");
@@ -2330,7 +2337,7 @@ mod tests {
         // With nothing to take it into, all of it stays.
         let more = new(&mut world, BOW, 1);
         lay_down(&mut world, more);
-        world.trigger(Give { item: more, to: Some(member), pool_first: false, told: true });
+        world.trigger(Give { told: true, ..Give::to_member(more, member) });
         world.flush();
         assert!(world.get::<Lying>(more).is_some());
     }
@@ -2348,7 +2355,7 @@ mod tests {
         world.flush();
         assert_eq!(world.run_system_once(move |items: Items| items.stowed(bag).len()).unwrap(), 2);
         for item in [bow, quiver] {
-            world.trigger(Give { item, to: None, pool_first: true, told: true });
+            world.trigger(Give { told: true, ..Give::to_pool(item) });
         }
         world.flush();
         assert!(world.get_entity(bag).is_err());
@@ -2357,7 +2364,7 @@ mod tests {
     }
 
     /// The chosen items are taken from a container, a stack in part; what a
-    /// member has no room for stays in it, joined to the rest of its stack,
+    /// member has no room for stays in the original stack,
     /// and the looking ends when it is empty.
     #[test]
     fn items_are_taken_from_a_container() {
@@ -2396,7 +2403,11 @@ mod tests {
         fill_pool(&mut world);
         take(&mut world, vec![(arrows, 5)]);
         assert_eq!(world.get::<Count>(part).unwrap().of, 100);
-        assert_eq!(world.get::<Count>(arrows).unwrap().of, 1 + 2, "what did not fit rejoined");
+        assert_eq!(
+            world.get::<Count>(arrows).unwrap().of,
+            1 + 2,
+            "what did not fit stayed in the original stack"
+        );
         assert_eq!(inside(&mut world), [arrows, bow]);
         // A pick that names something not in the chest takes nothing.
         take(&mut world, vec![(part, 1), (bow, 2)]);

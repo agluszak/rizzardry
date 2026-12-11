@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use super::means::{Means, PlayedBadly};
-use super::{Cast, MagicNews, Pays, Practice, Recast, Refused, Report};
+use super::{Cast, MagicNews, Practice, Recast, Refused, Report, pay};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
 use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
@@ -22,7 +22,7 @@ use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::items::{Items, Spend};
 use crate::game::magic::aim::{About, Against, Area, Extent, Reaching};
-use crate::game::magic::castable::{CastableSpell, SeesBlind};
+use crate::game::magic::castable::CastableSpell;
 use crate::game::magic::landed::{Bursts, Leech, LetGoAt, TurnsBack};
 use crate::game::magic::may::{Refusal, UseContext};
 use crate::game::magic::reach::{Aim, blast_radius, flight};
@@ -43,7 +43,11 @@ pub fn cast(
     means: Means,
     reaching: Reaching,
     (standings, levels): (Query<&Standing>, Query<&CasterLevels>),
-    casters: Query<(&Conditions, Has<PartyMember>, Option<&SeesBlind>)>,
+    casters: Query<(
+        &Conditions,
+        Has<PartyMember>,
+        Option<(&crate::game::characters::Calling, Has<crate::game::actors::ActsThoughBlind>)>,
+    )>,
     underwater: Option<Single<&LevelState, With<InPlay>>>,
     held: Items,
     content: Res<Catalogs>,
@@ -100,7 +104,7 @@ pub fn cast(
     let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
         Err(PlayedBadly { stamina, trains }) => {
-            commands.trigger(Pays { caster, castable: choice.castable, power: 0, stamina });
+            commands.run_system_cached_with(pay, (caster, choice.castable, 0, stamina));
             if let Some(skill) = trains {
                 commands.trigger(Practise { member: caster, skill, usage: 1 });
             }
@@ -119,7 +123,11 @@ pub fn cast(
     // provokes nobody anew.
     let (blind, member, sees) =
         casters.get(caster).map_or((false, false, 0), |(c, member, sees)| {
-            (c.has(Condition::Blind), member, sees.map_or(0, |s| s.0))
+            (
+                c.has(Condition::Blind),
+                member,
+                sees.filter(|&(_, sees)| sees).map_or(0, |(calling, _)| calling.scale(50.0) as u32),
+            )
         });
     if member && spell.aimed_at_enemies() && !again {
         for &monster in &victims {
@@ -170,7 +178,7 @@ pub fn cast(
 
     // Section 7: it is paid for, whatever the roll.
     let stamina = means.toll(caster, choice, spell, power, &mut rng);
-    commands.trigger(Pays { caster, castable: choice.castable, power, stamina });
+    commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
     let learned = means.learned(choice.castable);
     let item = means.item(choice.castable).map(|_| choice.castable);
     let name = item.and_then(|item| held.id(item)).map(|id| content.items[id].name.clone());

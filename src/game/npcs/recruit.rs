@@ -269,7 +269,7 @@ fn return_to_pool(returned: &[Entity], (level, feet): (Entity, Vec3), commands: 
     let at = feet + Vec3::Y * crate::game::world::items::CLEARANCE;
     for &item in returned {
         commands.trigger(Put { item, at: Place::Ground { level, at } });
-        commands.trigger(Give { item, to: None, pool_first: true, told: false });
+        commands.trigger(Give::to_pool(item));
     }
 }
 /// The original removes fallen companions outside combat. Until then

@@ -135,8 +135,14 @@ pub(super) fn look_to_open(
         (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
     >,
     making_out: Query<(), With<MakesOutParty>>,
-    casters: Query<(&CastChance, &Slots, Has<SpecialReady>)>,
-    slots: Query<(Has<AtEnemies>, Has<crate::game::magic::castable::Silenced>, Has<Breath>)>,
+    casters: Query<(
+        &CastChance,
+        &Slots,
+        Has<SpecialReady>,
+        &crate::game::characters::Conditions,
+        Has<crate::game::actors::KeepsAlchemy>,
+    )>,
+    slots: Query<(Has<AtEnemies>, &crate::game::magic::castable::CastableSpell, Has<Breath>)>,
     roster: Single<&PartyRoster, With<Party>>,
     members_alive: Query<&Vitals>,
     level: PlayedLevel,
@@ -170,14 +176,16 @@ pub(super) fn look_to_open(
             let close = reach.0.is_some_and(|r| r <= crate::content::species::Reach::Short);
             fit && (reach.reaches(places.gap(fighter, *party))
                 || (close && monster.body.speed > 0.0)
-                || casters.get(fighter).is_ok_and(|(chance, owned, ready)| {
+                || casters.get(fighter).is_ok_and(|(chance, owned, ready, conditions, keeps)| {
                     let bodies = std::iter::once(fighter).chain(living.iter().copied());
                     let views = perception.view(fighter, bodies);
                     owned.iter().any(|slot| {
-                        let Ok((at_enemies, silenced, breath)) = slots.get(slot) else {
+                        let Ok((at_enemies, spell, breath)) = slots.get(slot) else {
                             return false;
                         };
-                        let eligible = chance.0 != 0 && !silenced && at_enemies;
+                        let eligible = chance.0 != 0
+                            && at_enemies
+                            && !crate::game::magic::castable::silenced(&spell.0, conditions, keeps);
                         let weighed = if breath { ready } else { eligible };
                         weighed && !aiming.aims(slot, fighter, &views).is_empty()
                     })

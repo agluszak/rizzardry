@@ -110,32 +110,20 @@ pub struct Cast {
     pub again: bool,
 }
 
-/// A caster pays for a cast of a castable at a power: the stamina it tires
-/// them by ([`tire`]), and a learned spell's points ([`spend_points`]).
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Pays {
-    #[event_target]
-    pub caster: Entity,
-    pub castable: Entity,
-    pub power: u32,
-    pub stamina: u32,
-}
-
-/// A cast tires its caster.
-fn tire(pays: On<Pays>, mut casters: Query<&mut crate::game::characters::Vitals>) -> Result {
-    casters.get_mut(pays.caster)?.tire(pays.stamina);
-    Ok(())
-}
-
-/// A learned spell costs its realm's points, its cost at each power.
-fn spend_points(
-    pays: On<Pays>,
+fn pay(
+    In((caster, castable, power, stamina)): In<(Entity, Entity, u32, u32)>,
     learned: Query<&super::castable::CastableSpell, With<super::castable::Learned>>,
-    mut casters: Query<&mut crate::game::magic::SpellPoints>,
-) {
-    let Ok(super::castable::CastableSpell(spell)) = learned.get(pays.castable) else { return };
-    let (Some(realm), Ok(mut pool)) = (spell.realm, casters.get_mut(pays.caster)) else { return };
-    pool.spend(realm, spell.cost * pays.power);
+    mut casters: Query<(&mut crate::game::characters::Vitals, Option<&mut super::SpellPoints>)>,
+) -> Result {
+    let (mut vitals, pool) = casters.get_mut(caster)?;
+    vitals.tire(stamina);
+    if let (Ok(super::castable::CastableSpell(spell)), Some(mut pool)) =
+        (learned.get(castable), pool)
+        && let Some(realm) = spell.realm
+    {
+        pool.spend(realm, spell.cost * power);
+    }
+    Ok(())
 }
 
 /// A utility cast after payment, passed to its gameplay rule.
@@ -238,7 +226,7 @@ fn work(
     let powered = match means.power(caster, choice, &spell, &mut rng) {
         Ok(powered) => powered,
         Err(means::PlayedBadly { stamina, trains }) => {
-            commands.trigger(Pays { caster, castable: choice.castable, power: 0, stamina });
+            commands.run_system_cached_with(pay, (caster, choice.castable, 0, stamina));
             if let Some(skill) = trains {
                 commands.trigger(crate::game::characters::Practise {
                     member: caster,
@@ -262,7 +250,7 @@ fn work(
         spell.can_backfire(),
     );
     let stamina = means.toll(caster, choice, &spell, power, &mut rng);
-    commands.trigger(Pays { caster, castable: choice.castable, power, stamina });
+    commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
     for (skill, usage) in means.practice(caster, choice, &spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
@@ -279,7 +267,5 @@ pub fn plugin(app: &mut App) {
         .add_observer(super::landed::practise)
         .add_observer(super::landed::follow_spell)
         .add_observer(super::landed::recast)
-        .add_observer(tire)
-        .add_observer(spend_points)
         .add_observer(refuse);
 }
