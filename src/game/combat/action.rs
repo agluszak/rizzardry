@@ -208,10 +208,9 @@ fn interrupt(
                     let allowed = tempo.get(actor)?.attacks[WeaponSlot::Primary];
                     commands.trigger(Done { actor });
                     commands.trigger(Shown { actor });
-                    commands.entity(actor).insert((
-                        Guarding(ward),
-                        Interceptions { taken: 0, allowed },
-                    ));
+                    commands
+                        .entity(actor)
+                        .insert((Guarding(ward), Interceptions { taken: 0, allowed }));
                 }
                 Attempt::Breathe(attack) => commands.trigger(Breath { actor, attack }),
                 Attempt::Cast { choice, .. } => {

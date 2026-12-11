@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::PartyGap;
 use super::aim::Considers;
-use super::aim::{Toward, Viewed, Views};
+use super::aim::Views;
 use super::conduct::Conduct;
 use super::spell::CastsNothing;
 use crate::content::characters::Attribute;
@@ -30,7 +30,6 @@ pub(super) fn strike_or_guard(
     spent: On<CastsNothing>,
     mut commands: Commands,
     deliberations: Query<(&Considers, &PartyGap, &Views)>,
-    views: Query<(&Viewed, &Toward)>,
     monsters: Query<(
         (&Temper, &Attributes, &Conditions, &Level),
         (&Furthest, &GuardReach, Has<ActsThoughBlind>, Has<CanGuard>),
@@ -57,11 +56,10 @@ pub(super) fn strike_or_guard(
     let temper = &temper.0;
     let intelligence = a[Attribute::Intelligence];
     let wards: Vec<Entity> = match guard_reach.0 {
-        Some(guards) if temper.bodyguard && can_guard && rng.below(100) < intelligence => views
-            .iter_many(viewed.iter())
-            .flatten()
-            .filter(|&(&Viewed(other), toward)| other != monster && toward.0 == Stance::Friendly)
-            .map(|(&Viewed(other), _)| other)
+        Some(guards) if temper.bodyguard && can_guard && rng.below(100) < intelligence => viewed
+            .iter()
+            .filter(|view| view.body != monster && view.stance == Stance::Friendly)
+            .map(|view| view.body)
             .filter(|&other| {
                 fellows.get(other).is_ok_and(|(vitals, theirs_level)| {
                     let health = vitals.health;

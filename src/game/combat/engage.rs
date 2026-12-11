@@ -157,6 +157,7 @@ pub(super) fn look_to_open(
     roster: Single<&PartyRoster, With<Party>>,
     members_alive: Query<&Vitals>,
     level: PlayedLevel,
+    perception: aim::Perception,
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
@@ -174,8 +175,9 @@ pub(super) fn look_to_open(
             continue;
         }
         for &(fighter, ..) in &fighting {
-            let look = commands.spawn((Considers(fighter), LookFor(group))).id();
-            aim::view(&mut commands, look, std::iter::once(fighter).chain(living.iter().copied()));
+            let bodies = std::iter::once(fighter).chain(living.iter().copied());
+            let views = perception.view(fighter, bodies);
+            let look = commands.spawn((Considers(fighter), LookFor(group), views)).id();
             let Ok((chance, owned, ready)) = casters.get(fighter) else { continue };
             for slot in owned.iter() {
                 let Ok((at_enemies, silenced, breath)) = slots.get(slot) else { continue };

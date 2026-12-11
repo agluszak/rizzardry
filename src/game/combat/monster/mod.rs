@@ -78,18 +78,19 @@ pub(super) fn deliberate(
     bodies: Query<&crate::game::characters::Vitals>,
     party: Single<Entity, With<crate::game::party::roster::Party>>,
     places: crate::game::actors::Places,
+    perception: aim::Perception,
     mut commands: Commands,
 ) -> Result {
     let monster = deliberates.monster;
     let gap = places.gap(monster, *party);
-    let deliberation = commands.spawn((PartyGap(gap), aim::Considers(monster))).id();
     let mut living = Vec::new();
     for &body in fight.map_or(&[][..], |fight| fight.entities()) {
         if !bodies.get(body)?.is_dead() {
             living.push(body);
         }
     }
-    aim::view(&mut commands, deliberation, living.into_iter());
+    let views = perception.view(monster, living.into_iter());
+    let deliberation = commands.spawn((PartyGap(gap), aim::Considers(monster), views)).id();
     commands.trigger(Begun { deliberation });
     commands.trigger(Conducted { deliberation });
     Ok(())
@@ -139,7 +140,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(closing)
         .add_observer(conducted)
         .add_observer(guard::strike_or_guard)
-        .add_plugins((special::plugin, spell::plugin, aim::plugin))
+        .add_plugins((special::plugin, spell::plugin))
         .add_systems(
             crate::game::actors::Settle,
             (special::ready, super::breath::ready, close::moves, close::charging)

@@ -27,35 +27,47 @@ pub struct Considers(pub Entity);
 #[relationship_target(relationship = Considers, linked_spawn)]
 pub struct Considering(Vec<Entity>);
 
-/// What a monster considering makes of one body.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = Views)]
-pub struct ViewOf(pub Entity);
+/// The living bodies this decision considers, in candidate order.
+#[derive(Component)]
+pub struct Views(Vec<View>);
 
-/// What a monster considering makes of each living body it considers.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = ViewOf, linked_spawn)]
-pub struct Views(Vec<Entity>);
+#[derive(Clone, Copy)]
+pub struct View {
+    pub body: Entity,
+    pub stance: Stance,
+    pub seen: bool,
+}
 
-/// The body a view is of.
-#[derive(Component, Clone, Copy, Debug)]
-#[relationship(relationship_target = ViewedIn)]
-pub struct Viewed(pub Entity);
+impl Views {
+    pub fn iter(&self) -> impl Iterator<Item = View> + '_ {
+        self.0.iter().copied()
+    }
+}
 
-/// The views made of a body; they go with it.
-#[derive(Component, Debug, Default)]
-#[relationship_target(relationship = Viewed, linked_spawn)]
-pub struct ViewedIn(Vec<Entity>);
+#[derive(SystemParam)]
+pub(super) struct Perception<'w, 's> {
+    eyesight: super::sight::Eyesight<'w, 's>,
+    standings: Query<'w, 's, &'static Standing>,
+}
 
-/// The monster sees the body: a member if its eyes make out the party, a
-/// monster if its eyes make it out (retail's monster-to-monster sight),
-/// itself always.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Seen;
-
-/// How the body stands toward the monster: itself a friend.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Toward(pub Stance);
+impl Perception<'_, '_> {
+    pub(super) fn view(&self, monster: Entity, bodies: impl Iterator<Item = Entity>) -> Views {
+        let Some(mine) = self.standings.get(monster).ok() else { return Views(Vec::new()) };
+        Views(
+            bodies
+                .filter_map(|body| {
+                    let theirs = self.standings.get(body).ok()?;
+                    let stance = if body == monster {
+                        Stance::Friendly
+                    } else {
+                        hostility::between(*mine, *theirs)
+                    };
+                    Some(View { body, stance, seen: self.eyesight.makes_out(monster, body) })
+                })
+                .collect(),
+        )
+    }
+}
 
 /// One way a slot could be cast, proposed by the consideration it was made
 /// for.
@@ -78,13 +90,6 @@ pub struct Weigh {
     #[event_target]
     pub slot: Entity,
     pub considering: Entity,
-}
-
-/// What a monster considering makes of each of `bodies`.
-pub fn view(commands: &mut Commands, considering: Entity, bodies: impl Iterator<Item = Entity>) {
-    for body in bodies {
-        commands.spawn((ViewOf(considering), Viewed(body)));
-    }
 }
 
 /// Score each affected body while evaluating a candidate. Only a viable
@@ -133,42 +138,6 @@ impl Aiming<'_, '_> {
     }
 }
 
-/// The monster sees a body it views, or not.
-fn see(
-    made: On<Add<Viewed>>,
-    mut commands: Commands,
-    views: Query<(&ViewOf, &Viewed)>,
-    considering: Query<&Considers>,
-    eyesight: super::sight::Eyesight,
-) -> Result {
-    let view = made.entity;
-    let (&ViewOf(parent), &Viewed(body)) = views.get(view)?;
-    let &Considers(monster) = considering.get(parent)?;
-    if eyesight.makes_out(monster, body) {
-        commands.entity(view).insert(Seen);
-    }
-    Ok(())
-}
-
-/// How a body it views stands toward the monster.
-fn stand(
-    made: On<Add<Viewed>>,
-    mut commands: Commands,
-    views: Query<(&ViewOf, &Viewed)>,
-    considering: Query<&Considers>,
-    standings: Query<&Standing>,
-) -> Result {
-    let view = made.entity;
-    let (&ViewOf(parent), &Viewed(body)) = views.get(view)?;
-    let &Considers(monster) = considering.get(parent)?;
-    let mine = standings.get(monster)?;
-    let theirs = standings.get(body)?;
-    let stance =
-        if body == monster { Stance::Friendly } else { hostility::between(*mine, *theirs) };
-    commands.entity(view).insert(Toward(stance));
-    Ok(())
-}
-
 /// A slot at one body has an aim at each body of the side it is cast at
 /// that the monster sees and has within its reach, taking in that body; one
 /// at the caster has one aim, at itself.
@@ -178,7 +147,6 @@ pub(super) fn at_bodies(
     aiming: Aiming,
     slots: Query<(&CastAt, &Range)>,
     considering: Query<(&Considers, &Views)>,
-    views: Query<(&Viewed, &Toward), With<Seen>>,
     places: crate::game::actors::Places,
 ) -> Result {
     let Weigh { slot, considering: parent } = *weigh;
@@ -197,7 +165,7 @@ pub(super) fn at_bodies(
         CastAt::Friends => Stance::Friendly,
         CastAt::Foes => Stance::Hostile,
     };
-    for (&Viewed(body), &Toward(stance)) in views.iter_many(viewed.iter()).flatten() {
+    for View { body, stance, .. } in viewed.iter().filter(|view| view.seen) {
         if stance == side && places.gap(monster, body) <= range {
             aiming.propose(
                 &mut commands,
@@ -222,7 +190,6 @@ pub(super) fn at_areas(
     aiming: Aiming,
     slots: Query<(&CastableSpell, &Area, &Range)>,
     considering: Query<(&Considers, &Views)>,
-    views: Query<(&Viewed, &Toward), With<Seen>>,
     living: Query<(Entity, &Vitals), Or<(With<Monster>, With<PartyMember>)>>,
     budgets: Query<&SpellBudget>,
     places: crate::game::actors::Places,
@@ -235,7 +202,7 @@ pub(super) fn at_areas(
     let radius = blast_radius(spell, super::spell::comfortable(budget, spell));
     let eye = places.of(monster).eye;
     let alive = || living.iter().filter(|(_, vitals)| !vitals.is_dead()).map(|(body, _)| body);
-    for (&Viewed(foe), &Toward(stance)) in views.iter_many(viewed.iter()).flatten() {
+    for View { body: foe, stance, .. } in viewed.iter().filter(|view| view.seen) {
         if stance != Stance::Hostile || places.gap(monster, foe) > range {
             continue;
         }
@@ -270,7 +237,6 @@ pub(super) fn at_groups(
     slots: Query<&Range>,
     considering: Query<(&Considers, &Views)>,
     making_out: Query<(), With<MakesOutParty>>,
-    views: Query<(&Viewed, &Toward)>,
     groups: Query<AnyOf<(&GroupMember, &PartyMember)>>,
     places: crate::game::actors::Places,
 ) -> Result {
@@ -284,11 +250,10 @@ pub(super) fn at_groups(
         _ => None,
     };
     let own = group_of(monster).map(|(group, _)| group);
-    let foes: Vec<(Entity, (Entity, bool))> = views
-        .iter_many(viewed.iter())
-        .flatten()
-        .filter(|(_, toward)| toward.0 == Stance::Hostile)
-        .filter_map(|(&Viewed(body), _)| Some((body, group_of(body)?)))
+    let foes: Vec<(Entity, (Entity, bool))> = viewed
+        .iter()
+        .filter(|view| view.stance == Stance::Hostile)
+        .filter_map(|view| Some((view.body, group_of(view.body)?)))
         .filter(|&(_, (group, _))| Some(group) != own)
         .collect();
     let mut groups_seen: Vec<Entity> = Vec::new();
@@ -316,26 +281,16 @@ pub(super) fn ahead(
     aiming: Aiming,
     slots: Query<&Range>,
     considering: Query<(&Considers, &Views)>,
-    views: Query<(&Viewed, &Toward, Has<Seen>)>,
     places: crate::game::actors::Places,
 ) -> Result {
     let Weigh { slot, considering: parent } = *weigh;
     let &Range(range) = slots.get(slot)?;
     let (&Considers(monster), viewed) = considering.get(parent)?;
-    let foes = || {
-        views
-            .iter_many(viewed.iter())
-            .flatten()
-            .filter(|(_, toward, _)| toward.0 == Stance::Hostile)
-    };
-    let reached = foes().any(|(&Viewed(foe), _, seen)| seen && places.gap(monster, foe) <= range);
+    let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile);
+    let reached = foes().any(|view| view.seen && places.gap(monster, view.body) <= range);
     if reached {
-        let taken = foes().map(|(&Viewed(foe), ..)| foe);
+        let taken = foes().map(|view| view.body);
         aiming.propose(&mut commands, (parent, slot, monster), Aim::Ahead, taken);
     }
     Ok(())
-}
-
-pub(super) fn plugin(app: &mut App) {
-    app.add_observer(see).add_observer(stand);
 }
