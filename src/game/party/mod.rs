@@ -99,12 +99,6 @@ impl Plugin for PartyPlugin {
     }
 }
 
-/// The lowest level among those who can fight, which weakens monsters' sight
-/// from behind.
-pub fn lowest_level(able: impl IntoIterator<Item = u32>) -> i32 {
-    able.into_iter().map(|level| level as i32).min().unwrap_or(0)
-}
-
 /// The mean of these levels, fractions kept, one when there are none
 /// (retail `GetAveragePartyMemberLevel`'s arithmetic; [`averaged_places`]
 /// is its population).

@@ -280,8 +280,8 @@ pub(super) fn sync_views(
         }
     }
     for joined in [false, true] {
-        let ids: Vec<_> = if joined { session.party.clone() } else { session.candidates.clone() };
-        for (index, id) in ids.into_iter().enumerate() {
+        let ids = if joined { &session.party } else { &session.candidates };
+        for (index, &id) in ids.iter().enumerate() {
             let at = if joined {
                 Vec2::new(if index % 2 == 0 { 14. } else { 537. }, 58. + (index / 2) as f32 * 130.)
             } else {

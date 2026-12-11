@@ -280,8 +280,11 @@ fn advance(
     mut commands: Commands,
 ) -> Result {
     let member = advance.member;
-    let ((identity, birth, calling, abilities, training, picks, experience, vitals), seated, choosing) =
-        members.get(member)?;
+    let (
+        (identity, birth, calling, abilities, training, picks, experience, vitals),
+        seated,
+        choosing,
+    ) = members.get(member)?;
     let busy = battle.is_some() || !busy.is_empty();
     if choosing || may_advance(busy, seated, (calling, experience, vitals)).is_err() {
         return Ok(());
@@ -440,31 +443,6 @@ pub fn picks_left(
     Some(picks)
 }
 
-/// What a level-up draft's skills were before this level's points: what
-/// learning a spell is judged by.
-pub fn before_this_level(training: &Training, allotted: &Allotted) -> Training {
-    let mut before = training.clone();
-    for (skill, &put) in &allotted.skills {
-        before.0[skill] -= put;
-    }
-    before
-}
-
-/// Whether one gaining a level may learn a spell they do not know: one
-/// their caster level and their realm and book skills reach, as they were
-/// before this level's skill points (`training`; retail
-/// `CountRemainingSpellPoints` takes the draft's own off) with the best
-/// book skill as it stands (`standing`), and the draft's caster levels for
-/// it (`caster`: the followed profession's, and in all for the spell's books).
-pub fn may_learn(
-    (calling, traits, training): (&Calling, EnumSet<crate::content::characters::Trait>, &Training),
-    standing: &Skills,
-    caster: (i32, i32),
-    spell: &crate::content::spells::SpellDefinition,
-) -> bool {
-    magic::can_learn((calling, traits, training), standing, caster, spell)
-}
-
 /// A member gaining a level picks a spell they do not know that they may
 /// learn now, judged by what they were before this level's skill points
 /// (retail `CountRemainingSpellPoints`), while picks are left; one picked is
@@ -495,11 +473,15 @@ fn pick_learning(
     }
     let owned = owned.into_iter().flat_map(|owned| owned.iter());
     let knows = known.iter_many(owned).flatten().any(|spell| spell.0.id == id);
-    let before = before_this_level(training, allotted);
     let learnable = !knows
         && content.spells.get(id).is_some_and(|spell| {
             let caster = (levels.followed, levels.caster_level(spell));
-            may_learn((calling, traits.0, &before), standing, caster, spell)
+            magic::can_learn(
+                (calling, traits.0, |skill| training.0[skill] - allotted.skills[skill]),
+                standing,
+                caster,
+                spell,
+            )
         });
     let mut more = picked.0.clone();
     more.push(id);

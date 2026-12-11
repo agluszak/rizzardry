@@ -668,15 +668,6 @@ fn join_party(
     }
 }
 
-/// Targets in combat use participation order. Outside combat the party still
-/// exists, and spells may target it without creating a battle.
-pub fn participants<'a>(
-    roster: &'a PartyRoster,
-    combatants: &'a [Entity],
-) -> impl Iterator<Item = Entity> + 'a {
-    combatants.iter().copied().chain(roster.iter().filter(|_| combatants.is_empty()))
-}
-
 /// A spell that goes off in a fight counts as an attack, keeping the fight
 /// going.
 fn count_cast(

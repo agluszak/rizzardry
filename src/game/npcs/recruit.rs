@@ -71,7 +71,12 @@ pub fn companion(
         .filter(|&s| {
             let spell = &content.spells[s];
             let caster = (levels.followed, levels.caster_level(spell));
-            crate::game::magic::can_learn((&calling, traits, &training), &skills, caster, spell)
+            crate::game::magic::can_learn(
+                (&calling, traits, |skill| training.0[skill]),
+                &skills,
+                caster,
+                spell,
+            )
         })
         .collect();
     let member = commands

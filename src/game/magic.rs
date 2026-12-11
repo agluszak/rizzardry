@@ -245,7 +245,7 @@ pub(crate) fn best_book(
 /// levels: of the profession followed now, and in all for the spell's books
 /// ([`crate::game::actors::CasterLevels`]).
 pub fn can_learn(
-    (character, traits, training): (&Calling, EnumSet<Trait>, &Training),
+    (character, traits, training): (&Calling, EnumSet<Trait>, impl Fn(Skill) -> u32),
     skills: &crate::game::actors::Skills,
     (followed, caster): (i32, i32),
     spell: &SpellDefinition,
@@ -258,11 +258,11 @@ pub fn can_learn(
         return false;
     }
     let by_level = (1..=7).filter(|&l| min_caster_level(l) <= caster).max().unwrap_or(0);
-    let realm_points = spell.realm.map_or(0, |r| training.0[r.skill()]);
+    let realm_points = spell.realm.map_or(0, |r| training(r.skill()));
     let book = [Spellbook::Wizardry, Spellbook::Divinity, Spellbook::Alchemy, Spellbook::Psionics]
         .into_iter()
         .filter(|book| spell.books.contains(*book))
-        .max_by_key(|book| training.0[book_skill(*book)]);
+        .max_by_key(|book| training(book_skill(*book)));
     let best = book.map_or(0, |book| skills[book_skill(book)]);
     let by_skill = (realm_points / 10 + best) / 15 + 1;
     spell.level <= by_level.min(by_skill)

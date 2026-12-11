@@ -3,7 +3,6 @@ use super::*;
 use crate::content::ui::TextTable;
 use crate::game::npcs::trade;
 use crate::presentation::screen_art::StringTable;
-use bevy::ecs::system::RunSystemOnce;
 use bevy::text::{EditableTextFilter, TextEdit};
 use bevy::ui_widgets::ModalDialog;
 
@@ -32,28 +31,21 @@ pub(super) enum Control {
 }
 
 fn stack(world: &mut World, q: TradeQuote) -> Option<(crate::content::items::ItemId, u32)> {
-    let c = world.get::<Conversation>(q.conversation)?;
-    match q.offer.source {
+    let merchant = world.get::<Conversation>(q.conversation)?.actor;
+    world.run_system_cached_with(stack_for, (merchant, q.offer.source)).ok()?
+}
+
+fn stack_for(
+    In((merchant, source)): In<(Entity, TradeSource)>,
+    held: crate::game::items::Items,
+    content: Res<crate::game::data::Catalogs>,
+) -> Option<(crate::content::items::ItemId, u32)> {
+    match source {
         TradeSource::Stock(of) => {
-            let merchant = c.actor;
-            world
-                .run_system_once(
-                    move |held: crate::game::items::Items,
-                          content: Res<crate::game::data::Catalogs>| {
-                        let shelf = trade::shelf(&held, merchant, of, &content.items)?;
-                        Some((shelf.item, shelf.units))
-                    },
-                )
-                .ok()?
+            let shelf = trade::shelf(&held, merchant, of, &content.items)?;
+            Some((shelf.item, shelf.units))
         }
-        TradeSource::Party(item) => {
-            let id = world
-                .run_system_once(move |held: crate::game::items::Items| {
-                    Some((held.id(item)?, held.units(item)))
-                })
-                .ok()??;
-            Some(id)
-        }
+        TradeSource::Party(item) => Some((held.id(item)?, held.units(item))),
     }
 }
 

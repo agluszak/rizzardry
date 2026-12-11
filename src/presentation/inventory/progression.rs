@@ -7,8 +7,8 @@ use crate::content::spells::SpellId;
 use crate::game::actors::{Abilities, Skills, Traits, UsableSkills};
 use crate::game::characters::draft::{
     Accept, Advance, Allot, Allotment, Allotted, Becomes, Follow, Forced, Pick, Picked, Points,
-    attributes_left, before_this_level, may_advance, may_follow, may_learn, may_raise_attribute,
-    may_raise_skill, picks_left, skills_left, unfinished,
+    attributes_left, may_advance, may_follow, may_raise_attribute, may_raise_skill, picks_left,
+    skills_left, unfinished,
 };
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Experience, Identity, Training, Vitals};
@@ -520,7 +520,6 @@ fn refresh(
         picks_left(&granted, &calling, &picked.0, &content).map_or(0, |p| p.available(&calling));
     // Spells are judged by the skills as they were before this level's
     // points (retail `CountRemainingSpellPoints`).
-    let before = before_this_level(&training, &allotted);
     let name = |index, fallback: String| {
         strings.table().and_then(|t| t.get(index)).map_or(fallback, str::to_owned)
     };
@@ -585,7 +584,14 @@ fn refresh(
                         && spells.get(s).is_some_and(|spell| {
                             let caster = (levels.followed, levels.caster_level(spell));
                             !known.contains(&s)
-                                && may_learn((&calling, traits.0, &before), standing, caster, spell)
+                                && crate::game::magic::can_learn(
+                                    (&calling, traits.0, |skill| {
+                                        training.0[skill] - allotted.skills[skill]
+                                    }),
+                                    standing,
+                                    caster,
+                                    spell,
+                                )
                         }))
             }
             _ => true,

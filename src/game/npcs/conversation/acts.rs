@@ -147,6 +147,7 @@ pub(super) struct Voices<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static crate::game::actors::Level,
             &'static crate::game::actors::Skills,
             Has<crate::game::actors::CanAct>,
@@ -156,30 +157,22 @@ pub(super) struct Voices<'w, 's> {
 }
 
 impl Voices<'_, '_> {
-    /// The party's best Communication.
     pub fn skill(&self) -> u32 {
-        trade::communication(
-            self.roster
-                .iter()
-                .map(|m| self.members.get(m).expect("a member"))
-                .filter(|(_, _, can_act, _)| *can_act)
-                .map(|(_, skills, ..)| skills),
-        )
+        self.best_speaker().map_or(0, |(_, skill)| skill)
     }
 
-    /// The best speaker able to act.
     fn best(&self) -> Option<Entity> {
-        self.roster
-            .iter()
-            .filter_map(|m| {
-                self.members
-                    .get(m)
-                    .ok()
-                    .filter(|(_, _, can_act, _)| *can_act)
-                    .map(|(_, skills, ..)| (m, skills[Skill::Communication]))
+        self.best_speaker().map(|(speaker, _)| speaker)
+    }
+
+    fn best_speaker(&self) -> Option<(Entity, u32)> {
+        self.members
+            .iter_many(self.roster.iter())
+            .flatten()
+            .filter_map(|(member, _, skills, can_act, _)| {
+                can_act.then_some((member, skills[Skill::Communication]))
             })
-            .max_by_key(|(_, skill)| *skill)
-            .map(|(m, _)| m)
+            .max_by_key(|&(_, skill)| skill)
     }
 
     /// Those fit to fight.
@@ -189,7 +182,7 @@ impl Voices<'_, '_> {
                 .get(m)
                 .ok()
                 .filter(|(.., can_fight)| *can_fight)
-                .map(|(level, ..)| (m, level.0 as u8))
+                .map(|(_, level, ..)| (m, level.0 as u8))
         })
     }
 

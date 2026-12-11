@@ -23,16 +23,6 @@ pub fn blind_cap(figure: i32, blind: bool, fights_blind: Option<u8>) -> i32 {
     fights_blind.map_or(10, |level| scale_by_level(level, (figure - 10) as f32) as i32 + 10)
 }
 
-/// The chance a swing reaches, and the odds it goes astray.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chance {
-    /// The aim, to be at least the roll.
-    pub aim: i32,
-    /// The figure the fumble chance is worked from: the base with the blind
-    /// rule and difficulty applied, but not the target's armour or agility.
-    pub fumble_odds: i32,
-}
-
 /// The chance a swing goes astray onto someone else in reach (retail
 /// `GetCombatFumbleChance`): none from an aim of 100 or more, otherwise
 /// cubic in what it falls short by and growing with who could be struck.

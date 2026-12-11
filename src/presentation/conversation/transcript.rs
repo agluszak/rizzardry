@@ -33,7 +33,7 @@ pub(super) fn sync_transcript(
         // The current line is still in its speech bubble. Do not print it a
         // second time in the transcript before playback has finished.
         let count = c.transcript.len() - usize::from(!c.transcript.is_empty() && speaking);
-        let lines: Vec<_> = c.transcript[..count]
+        let lines = c.transcript[..count]
             .iter()
             .map(|line| match line {
                 TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_str()), None),
@@ -88,31 +88,22 @@ pub(super) fn sync_transcript(
                 ),
             })
             // A recording without a line ("SOUND") shows nothing.
-            .filter(|(text, _)| !text.is_empty())
-            .collect();
+            .filter(|(text, _)| !text.is_empty());
         let old = children.map_or(&[][..], |children| &children[..]);
-        let length = lines.len();
-        let mut changed = old.len() != length;
-        for &entity in old.iter().skip(length) {
-            commands.entity(entity).despawn();
-        }
-        for (index, (value, palette)) in
-            lines.iter().map(|(text, palette)| (text.as_ref(), *palette)).enumerate()
-        {
+        let mut length = 0;
+        let mut changed = false;
+        let font = assets.load("retail://data/fonts/wiz_text_font.sti");
+        for (index, (value, palette)) in lines.enumerate() {
+            length = index + 1;
+            let palette = palette.map(|path| assets.load(path));
             if let Some(entity) = old.get(index) {
                 if let Ok(mut current) = rows.get_mut(*entity) {
-                    let palette_changed = current
-                        .palette
-                        .as_ref()
-                        .and_then(|h| h.path())
-                        .and_then(|p| p.path().to_str())
-                        != palette.map(|path| path.strip_prefix("retail://").unwrap());
                     if current.value != value {
-                        current.value = value.to_owned();
+                        current.value = value.into_owned();
                         changed = true;
                     }
-                    if palette_changed {
-                        current.palette = palette.map(|path| assets.load(path));
+                    if current.palette != palette {
+                        current.palette = palette;
                         changed = true;
                     }
                 }
@@ -120,9 +111,9 @@ pub(super) fn sync_transcript(
                 commands.spawn((
                     TranscriptRow,
                     BitmapText {
-                        font: assets.load("retail://data/fonts/wiz_text_font.sti"),
-                        palette: palette.map(|path| assets.load(path)),
-                        value: value.to_owned(),
+                        font: font.clone(),
+                        palette,
+                        value: value.into_owned(),
                         width: 284.,
                         ..default()
                     },
@@ -132,7 +123,10 @@ pub(super) fn sync_transcript(
                 ));
             }
         }
-        if changed {
+        for &entity in old.iter().skip(length) {
+            commands.entity(entity).despawn();
+        }
+        if changed || old.len() != length {
             commands.entity(list).insert(ScrollToNewest);
         }
     }
