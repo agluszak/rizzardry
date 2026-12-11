@@ -13,7 +13,7 @@ use super::slot::{Breath, SlotOf, Slots, Weight};
 use super::{ClosesIn, PartyGap};
 use crate::content::spells::{MAX_POWER, SpellDefinition};
 use crate::game::actors::arm::Furthest;
-use crate::game::combat::action::{ActionOf, Acts, AtFoes, Casts};
+use crate::game::combat::action::{Acts, Attempt};
 use crate::game::magic::aim::At;
 use crate::game::magic::castable::{CastableSpell, Silenced};
 use crate::game::magic::casting::MagicChoice;
@@ -112,12 +112,8 @@ fn pick(
     let aim = aims[rng.below(aims.len() as u32) as usize];
     let power = power(&mut rng, budget, spell);
     let choice = MagicChoice { castable: slot, power, aim };
-    let mut action = commands.spawn((ActionOf(monster), Casts(choice)));
-    if spell.aimed_at_enemies() {
-        action.insert(AtFoes);
-    }
-    let action = action.id();
-    commands.trigger(Acts { action });
+    let action = Attempt::Cast { choice, at_foes: spell.aimed_at_enemies() };
+    commands.trigger(Acts { actor: monster, action });
     commands.entity(deliberation).despawn();
     Ok(())
 }

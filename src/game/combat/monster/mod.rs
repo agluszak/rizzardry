@@ -31,7 +31,7 @@ pub mod spell;
 use bevy::prelude::*;
 
 use self::conduct::Conduct;
-use super::action::{ActionOf, Holds, Retreats};
+use super::action::{Acts, Attempt};
 use super::{Battle, Combatants};
 use crate::game::world::population::Temper;
 
@@ -125,12 +125,8 @@ fn conducted(
         commands.trigger(special::WeighsSpecial { deliberation });
         return Ok(());
     }
-    let action = if conduct == Conduct::Hold {
-        commands.spawn((ActionOf(monster), Holds)).id()
-    } else {
-        commands.spawn((ActionOf(monster), Retreats { conduct, quiet: false })).id()
-    };
-    commands.trigger(super::action::Acts { action });
+    let action = if conduct == Conduct::Hold { Attempt::Hold } else { Attempt::Retreat(conduct) };
+    commands.trigger(Acts { actor: monster, action });
     commands.entity(deliberation).despawn();
     Ok(())
 }

@@ -13,7 +13,7 @@ use crate::content::characters::Attribute;
 use crate::game::actors::arm::{Furthest, GuardReach};
 use crate::game::actors::{ActsThoughBlind, Attributes, CanGuard, Level};
 use crate::game::characters::{Condition, Conditions, Vitals};
-use crate::game::combat::action::{ActionOf, Acts, Fights, Protects, Retreats, Strikes};
+use crate::game::combat::action::{Acts, Attempt, Fights};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
 use crate::game::world::population::Temper;
@@ -46,15 +46,12 @@ pub(super) fn strike_or_guard(
         monsters.get(monster)?;
     let blind = conditions.has(Condition::Blind) && !fights_blind;
     if reach.0.is_none() || (blind && !reach.reaches(gap)) {
-        let withdraws = Retreats { conduct: Conduct::Withdraw, quiet: false };
-        let action = commands.spawn((ActionOf(monster), withdraws)).id();
-        commands.trigger(Acts { action });
+        commands.trigger(Acts { actor: monster, action: Attempt::Retreat(Conduct::Withdraw) });
         return Ok(());
     }
-    let strikes = |waits| (ActionOf(monster), Strikes(Fights { waits, berserk: false }));
+    let strikes = |waits| Attempt::Strike(Fights { waits, berserk: false });
     if !reach.reaches(gap) {
-        let action = commands.spawn(strikes(false)).id();
-        commands.trigger(Acts { action });
+        commands.trigger(Acts { actor: monster, action: strikes(false) });
         return Ok(());
     }
     let temper = &temper.0;
@@ -77,11 +74,11 @@ pub(super) fn strike_or_guard(
         _ => Vec::new(),
     };
     let action = if wards.is_empty() {
-        commands.spawn(strikes(temper.wary && rng.below(100) < intelligence)).id()
+        strikes(temper.wary && rng.below(100) < intelligence)
     } else {
         let ward = wards[rng.below(wards.len() as u32) as usize];
-        commands.spawn((ActionOf(monster), Protects(ward))).id()
+        Attempt::Guard(ward)
     };
-    commands.trigger(Acts { action });
+    commands.trigger(Acts { actor: monster, action });
     Ok(())
 }
