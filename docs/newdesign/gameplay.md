@@ -80,63 +80,21 @@ attacker, target and ammunition between swings. Preserve a guarded hit, the
 separately reported retaliation, and termination when the target dies or the
 last shot is spent.
 
-## Actor fitness and derived figures
+## Actor fitness
 
-`Settle` runs in both Update and FixedUpdate. Its chain includes collapse,
-inventory weight, hostility, character creation, repertoire, derived figures
-and party tending. Reactivating a companion marks every mutable component
-changed to replay derivation. Within one inner tuple, agility reads attributes
-without an explicit dependency on the system that writes them. This creates a
-possible one-pass lag. [Fitness schedule](../../src/game/actors/fitness.rs) ·
-[Derived figures](../../src/game/actors/figures.rs)
-
-Eliminate leaf values such as agility that readers can compute directly from
-attributes. Give draft picks and refunds to character creation, equipment and
-weight dependencies to their owners, and death, exhaustion and recovery to
-actor physiology. Specify when consequential transitions become visible to the
-next action. For retained caches, cover every real input and initialize explicitly
-when an actor becomes active. Retire blanket change replay once those paths
-cover retained companions. Preserve combat timing when moving burden updates.
+A strike currently reads target Vitals and attacker CanFight, which can reflect
+different points in the same moment. Recheck live eligibility between swings.
+Replace blanket change replay on wake only after the remaining derivations have
+defined their inputs and initialization.
 
 ## Story execution
 
-`follow` unfolds nested conditionals before queuing selected rows. A later
-condition therefore sees the state preceding an earlier selected write.
-`Befalls` then dispatches a cloned row as `Befell<T>`. Some recipients immediately
-translate it again, for example into a device `Bid`. Body-local actions take
-a separate path. [Story interpreter](../../src/game/npcs/story.rs)
-
-Evaluate each condition when execution reaches it. An unsuppressed write
-stores its value, records a journal change if appropriate, then runs its
-consequences before the enclosing sequence resumes. A same-value write can
-still run consequences. A suppressed write only stores the value. In the
-Astral Dominae acquisition path, the possession write clears the NPC's
-scheduled item before the acquisition rule asks whether the retrieval quest
-is still active. A delayed event explicitly begins a new sequence when due.
-
-Implement the sequence as a narrow story interpreter. Execute immediate fact
-writes and reads with fresh access to the owning state. Resolve each domain
-operation whose effects a subsequent condition can see before advancing.
-Keep the subject body with the sequence and keep genuinely delayed work on
-its own schedule. Remove eager conditional expansion and the generic event
-relay. Queue presentation after deciding what happened. [Retail evidence and
-worked scenarios](retail-evidence.md)
-
-The missing primitive here is a **story continuation**. The current unfold
-already has a stack, but empties it into a list of selected rows before any
-of them executes. Keep the stack local to the execution. Each frame identifies
-the authored sequence, its next row, and the subject and triggering fact needed
-by its conditions. Advance one row, perform its domain operation, then evaluate
-the next row against the resulting world. A nested fact write pushes its
-consequences above the caller's remaining rows. When a delay genuinely outlives
-the call, retain the authored work and binding required at resumption. Ordinary
-nested execution needs neither an entity per row nor a global interpreter queue.
-
-Bevy's scheduler can insert ApplyDeferred between ordered systems. It cannot
-interpose between two loop iterations inside unfold. Adding more ordering edges
-between fact observers therefore cannot fix the time at which a branch was
-already chosen. The completion boundary belongs inside the interpreter.
-[Bevy schedule build pass](https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/schedule/auto_insert_apply_deferred.rs.html)
+Evaluate conditions as the sequence reaches them. A fact write and any immediate
+consequences must be visible to the next row. A nested fact runs before the caller
+resumes; genuinely delayed rows retain their subject and location. In the Astral
+Dominae acquisition sequence, preserve the order between clearing the scheduled
+item and deciding whether the retrieval quest is still active.
+[Retail evidence](retail-evidence.md)
 
 ## Dialogue endpoints
 

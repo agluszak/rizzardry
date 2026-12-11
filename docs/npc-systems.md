@@ -1,19 +1,5 @@
 # NPC systems: requirements and design
 
-## Authority and scope
-
-The current Rizzardry implementation and its tests are not specifications. Neither
-its entity identities nor its body, lifetime, queue, scheduling or module boundaries
-are requirements. Population, level transitions, death handling, party integration,
-content decoding and presentation may all need changes. Existing interfaces do not
-justify preserving an unsuitable model.
-
-The behavioral evidence below comes from the reconstructed original-game source in
-`../wizardry-8-decomp`. Function names identify the evidence; reconstruction comments
-are not independent confirmation of behavior. Where evidence is incomplete, this
-specification says so rather than treating the old implementation as a fallback.
-Original memory layouts, global managers and runtime indices are not design mandates.
-
 ## Observed identity and lifetime behavior
 
 1. `NPC Manager.cpp::ResetNpcStates` creates state for every database record with

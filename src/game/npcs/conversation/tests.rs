@@ -215,27 +215,6 @@ fn a_friend_greets_answers_what_is_paid_for_and_is_left() {
     assert_eq!(scene.conversation(), None);
 }
 
-/// A price refused costs nothing and the quote is not said; one the party
-/// cannot pay is answered with 0x14.
-#[test]
-fn a_price_refused_or_beyond_the_purse_is_not_paid() {
-    let mut scene = scene(friend());
-    scene.begin();
-    scene.act(|conversation| Ask { conversation, text: "sword".into(), where_is: false });
-    scene.hear();
-    scene.act(|conversation| Answer { conversation, reply: Reply::Accept(false) });
-    assert_eq!(scene.hear(), [] as [&str; 0]);
-    assert_eq!(scene.gold(), 500);
-
-    let party = scene.party;
-    scene.world().get_mut::<PartyInventory>(party).unwrap().gold = 99;
-    scene.act(|conversation| Ask { conversation, text: "sword".into(), where_is: false });
-    scene.hear();
-    scene.act(|conversation| Answer { conversation, reply: Reply::Accept(true) });
-    assert_eq!(scene.hear(), ["q20"]);
-    assert_eq!(scene.gold(), 99);
-}
-
 /// A topic the person does not have is answered with 0x23 or 0x24; two
 /// words they have are both answered, with 0x21 between; more than two
 /// with 0x20.

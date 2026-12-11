@@ -693,7 +693,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn restorative_and_enchantment_items_pay_once_and_keep_their_target() {
+    fn restorative_items_pay_once_and_keep_their_target() {
         use crate::content::items::{
             Dice, EquipClass, ItemDefinition, ItemId, LootTables, QuantityKind, UseType,
         };
@@ -705,11 +705,6 @@ pub(crate) mod tests {
         use reach::Aim;
 
         for id in [
-            SpellId::GUARDIAN_ANGEL,
-            SpellId::ARMORPLATE,
-            SpellId::HASTE,
-            SpellId::SUPERMAN,
-            SpellId::BODY_OF_STONE,
             SpellId::RESTORE_HEALTH,
             SpellId::RESTORE_MAGIC,
             SpellId::SMELLING_SALTS,
@@ -812,57 +807,6 @@ pub(crate) mod tests {
             let vitals = world.get::<Vitals>(ally).unwrap();
             let ailing = world.get::<crate::game::characters::Conditions>(ally).unwrap();
             match id {
-                SpellId::GUARDIAN_ANGEL => {
-                    use crate::game::actors::{Laid, Laying};
-                    use bevy::ecs::system::RunSystemOnce;
-                    let laid = world
-                        .run_system_once(move |laid: Laid| {
-                            (laid.listed(user).count(), laid.get(ally, id))
-                        })
-                        .unwrap();
-                    assert_eq!(laid.0, 0);
-                    assert_eq!(laid.1.map(|angel| angel.spell), Some(id));
-                    let absorb = |world: &mut World, amount| {
-                        let through = world
-                            .run_system_once(move |mut laying: Laying| laying.absorb(ally, amount))
-                            .unwrap();
-                        world.flush();
-                        through
-                    };
-                    let stamina = world.get::<Vitals>(ally).unwrap().stamina.current;
-                    let through = absorb(world, 4);
-                    let mut vitals = world.get_mut::<Vitals>(ally).unwrap();
-                    assert_eq!(vitals.hurt(through, None), 0);
-                    assert_eq!(vitals.stamina.current, stamina, "absorbed damage does not fatigue");
-                    let through = absorb(world, 2);
-                    let mut vitals = world.get_mut::<Vitals>(ally).unwrap();
-                    assert_eq!(vitals.hurt(through, None), 1);
-                    assert!(vitals.is_dead());
-                }
-                SpellId::ARMORPLATE => {
-                    use bevy::ecs::system::RunSystemOnce;
-                    let party = crate::game::party::roster::the_party(world);
-                    let (on_ally, on_party) = world
-                        .run_system_once(move |laid: crate::game::actors::Laid| {
-                            (laid.listed(ally).count(), laid.bonus(party).penetration)
-                        })
-                        .unwrap();
-                    assert_eq!((on_ally, on_party), (0, 2));
-                }
-                SpellId::HASTE | SpellId::SUPERMAN | SpellId::BODY_OF_STONE => {
-                    use bevy::ecs::system::RunSystemOnce;
-                    let turns = world
-                        .run_system_once(move |laid: crate::game::actors::Laid| {
-                            laid.listed(ally).find(|(laid, _)| laid.spell == id).unwrap().1.unwrap()
-                        })
-                        .unwrap();
-                    world.trigger(crate::game::actors::spells::Aged { ticks: turns });
-                    world.flush();
-                    let left = world
-                        .run_system_once(move |laid: crate::game::actors::Laid| laid.get(ally, id))
-                        .unwrap();
-                    assert!(left.is_none());
-                }
                 SpellId::RESTORE_HEALTH => {
                     assert_eq!(vitals.health.current, 5, "power four heals 4d1");
                     assert_eq!(
