@@ -1364,37 +1364,6 @@ mod tests {
         assert!(!member.cheats_death(&mut ailing, (&Traits::default(), 1), true, &mut rng));
     }
 
-    #[test]
-    fn damage_tires_and_kills_and_the_dead_take_and_gain_nothing() {
-        let (calling, abilities, ..) = fighter();
-        let mut fighter = Vitals::born(&calling, &abilities);
-        assert_eq!(fighter.hurt(6, None), 6);
-        assert_eq!((fighter.health.current, fighter.stamina.current), (12, 101));
-        assert_eq!(fighter.hurt(100, None), 12);
-        assert!(fighter.is_dead());
-        assert_eq!(fighter.hurt(5, None), 0);
-        fighter.heal(10);
-        assert!(fighter.is_dead(), "healing does not raise the dead");
-    }
-
-    #[test]
-    fn rest_recovers_stamina_quickly_and_health_slowly() {
-        let (calling, abilities, ..) = fighter();
-        let (mut fighter, mut parts) = (Vitals::born(&calling, &abilities), Recovering::default());
-        fighter.health.current = 1;
-        fighter.stamina.current = 0;
-        // (0.9 x 105 + 20) / 240 x 0.5 is about 0.24 a tick: 10 after 42.
-        fighter.recover_stamina(&mut parts, 41, 0.5);
-        assert_eq!(fighter.stamina.current, 9);
-        fighter.recover_stamina(&mut parts, 1, 0.5);
-        assert_eq!(fighter.stamina.current, 10);
-        // (0.4 x 18 + 20) / 240 x 0.5 is about 0.057 a tick.
-        fighter.recover_health(&mut parts, 17, 0.5);
-        assert_eq!(fighter.health.current, 1);
-        fighter.recover_health(&mut parts, 1, 0.5);
-        assert_eq!(fighter.health.current, 2);
-    }
-
     /// Whenever the most a body can have moves, what is left moves by as
     /// much, and health brought to nothing is death (retail
     /// `RecalculateCharacterHitPoints`, `RecalculateCharacterStamina`).

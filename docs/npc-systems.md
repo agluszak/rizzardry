@@ -114,45 +114,6 @@ already carried. A static wanted-ID list alone does not express that rule.
 Formation must reflect membership, but component hooks are only one possible design.
 Placement failure and scripted forced departure require explicit outcomes.
 
-## Implemented ownership and scheduling
-
-* An actor entity owns social state, retained recruit data and merchant stock. `ActorId`
-  selects authored content; the entity identifies the runtime instance. Named actors
-  are created when a campaign destination and catalogs are available, using the proposed
-  starting party's level. Monster-bound records are created for placed instances. The
-  registry remembers their placement association; that association is not a definition ID.
-* A person is three things at most. The person itself holds `ActorId`, social
-  state, stock and `Whereabouts` (as placed, posted to a spot of a level, gone,
-  killed). A monster standing in a level `Embodies` the person; the body belongs to
-  its level and the person does not own its lifetime. One who can join has a
-  companion self, a full character that is `CompanionOf` the person and is
-  `Disabled` while it has no seat, so that no rule of time, load or the party
-  sees it.
-* Joining enables the companion, seats it and takes the body away, leaving what
-  ailed the body with the companion; leaving disables it again and makes a fresh
-  body with those conditions. Membership owns formation updates. Death and
-  resurrection remain part of character condition handling; fallen companions
-  retire outside combat.
-* Current physical bodies, party membership and level trigger bindings are distinct
-  interaction endpoints. Trigger speakers are bound by the source name in the level
-  definition and do not require a physical body.
-* A conversation entity owns its continuation, pending question and transcript.
-  Speech entities belong to it; acknowledgments identify the exact speech entity.
-  Ordinary systems accept input, run domain transactions, then advance playback.
-  One subquote advances per update. Final-subquote entries execute in script order;
-  immediate fact assignments are visible to subsequent predicates. Reward delivery
-  follows interpretation in the same update. There is no exclusive-world interpreter
-  or cached-system orchestration in these gameplay modules.
-* Trade owns stock maintenance, read-only pricing and settlement. Its quote contains
-  economic identity and a stock revision, not a conversation handle. Settlement
-  recalculates the price and validates the whole transfer before mutation. Conversation
-  adapts the result to UI feedback. Recruitment likewise owns admission and membership
-  transfer; it does not reach into conversation state.
-* Story facts and notebook entries belong to campaign state, independently of any
-  conversation or physical binding. Unsupported derived predicates and consequences
-  fail explicitly. A quote is checked for unsupported operations before payment or
-  item surrender; support checking does not execute its conditions ahead of time.
-
 ## Explicit implementation limits
 
 This rewrite does not complete the original game's missing story systems. Scripted
@@ -167,15 +128,3 @@ unexecuted continuation. They do not award future script rewards. This is an exp
 implementation policy pending further tracing of the original queue callers, not a
 claim that the original game uses the same cancellation rule. Recruitment commits
 when its request is accepted, before the joining response finishes speaking.
-
-## Replacement and validation
-
-The old gameplay implementation and its dedicated tests have been deleted. Do not
-restore or mechanically translate them. Do not preserve their architecture merely
-to satisfy existing callers; adapt callers to the design once derived.
-
-The replacement must compile and pass formatting and denied-warning Clippy. Validate
-observable workflows against original-game evidence and a running retail-data game.
-Do not add tests that merely encode the new implementation's structure. Report
-unresolved behavior and actual validation limits instead of calling compilation,
-screenshots or test counts proof of architecture quality.

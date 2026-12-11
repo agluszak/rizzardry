@@ -85,10 +85,6 @@ attacker, target and ammunition between swings. Preserve a guarded hit, the
 separately reported retaliation, and termination when the target dies or the
 last shot is spent.
 
-## Spell targeting
-
-Commit `f092ad9` moved initial eligibility, spread and backfire into the release of a deed spell. A local target selection now carries those decisions through release. Preserve the boundary at delayed impact. The remaining work includes casting eligibility, power calculation and immediate utility spells. [Magic design](magic.md) · [Deed casting](../../src/game/magic/casting/deed.rs)
-
 ## Actor fitness and derived figures
 
 `Settle` runs in both Update and FixedUpdate. Its chain includes collapse,
@@ -166,11 +162,7 @@ the superseded accessor.
 
 ## Character advancement
 
-Opening a level-up draft clones eight components and copies learned spells onto
-a second entity. Changing picks rebuilds draft spell entities. Acceptance copies
-progression values back and reparents the selected spells. A separate system
-compares change ticks to discard stale drafts. A choice about one level has
-acquired the maintenance cost of a second actor. [Draft implementation](../../src/game/characters/draft.rs)
+The level-up draft still clones actor components and uses a change-tick check to discard stale previews. [Draft implementation](../../src/game/characters/draft.rs)
 
 Keep the draft entity for the lifetime of the player's choice. Link it to the
 member and store the chosen profession, allocations and spell picks. Use one
@@ -181,7 +173,7 @@ equipment such as the omnigun can respond. If the underlying member changed,
 acceptance must preserve that newer state. Cancellation simply ends the draft.
 
 Rewrite profession switching, allocation, spell selection, preview and acceptance
-together. Remove the cloned spellbook, reparenting and tick-based reconciliation.
+together. Remove the remaining actor copies and tick-based reconciliation.
 New-character creation owns a character with no prior member. Share progression
 formulas where they agree. Check a profession switch after points are spent,
 cancellation after picking a spell, and acceptance of the paired portal spells.
@@ -245,27 +237,6 @@ refresh point. The death rule reads the current side at death and records it
 once. Subsequent group changes must leave that attribution intact.
 [Bevy visibility implementation](https://docs.rs/bevy_camera/0.20.1/src/bevy_camera/visibility/mod.rs.html)
 
-## Turn interruption
-
-At the start of a combat moment, observers pass an action through nausea, web,
-blindness, insanity, fear, panic, lure and Turncoat checks. Each recovers the
-actor through ActionOf. Breaking a web queues the report, condition removal and
-loss of the action separately. A berserk monster can strike even when it loses
-its intended action. [Action execution](../../src/game/combat/action.rs)
-
-Put precedence in one ordered resolver for the actor's due moment. Read the
-intended action and live conditions, roll the relevant checks, apply immediate
-changes and return what the actor actually does or that the moment was spent.
-Keep a dedicated rule for decisions such as selecting a friendly target under
-insanity. Berserk state lasts through the round and belongs on the actor.
-Remove the Weighs events and temporary action entities used only to advance
-through the checks. Preserve announcements and the timing of the next moment.
-
-Combine this with the melee rewrite. Turn resolution chooses the attempted
-action and intended target. Attack resolution handles interception and the blow.
-A webbed actor who breaks free must lose the web, spend the moment and leave
-the original order unexecuted. [Combat turn state](../../src/game/combat/turn.rs)
-
 ## Party activity
 
 Freedom inspects camp, conversation, travel, device interaction, path flight
@@ -298,11 +269,3 @@ disagree, establish the intended behavior before merging their checks.
 | Utility magic | Its occupancy check permits camp. Spell eligibility also distinguishes combat, device, dialogue, camp and exploration in that priority order. Preserve both the ability to attempt an action and the spell-specific decision. |
 | Advance a member | Independently checks battle, entry, travel question and any conversation. In particular it sees closing dialogue differently from Freedom. Verify that timing before assigning a shared restriction. |
 | Accept travel | Checks battle, camp and pending entry. On success it closes travel questions and clears movement. The question that initiated travel must be able to authorize its own transition. |
-
-Casting currently derives context and party markers in the actor settlement
-schedule. Have the spell view and cast admission use the same live context
-decision when this schedule is removed. Keep footing as a physical input and
-whether dialogue is awaiting a reply as a dialogue input. Neither is a general
-party restriction. Looting a previously locked device currently counts as lock
-work for casting; the source explicitly records the retail behavior as unknown.
-[Spell context](../../src/game/magic/occasion.rs) · [Party freedom](../../src/game/freedom.rs)

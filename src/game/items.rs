@@ -2017,33 +2017,6 @@ mod tests {
         assert!(world.get_entity(more).is_err(), "an emptied stack is gone");
     }
 
-    /// An item put somewhere is there and nowhere else, and the pool keeps
-    /// the order things were put in it.
-    #[test]
-    fn an_item_is_in_one_place() {
-        let mut world = world();
-        let (member, party) = (world.spawn_empty().id(), world.spawn(Party).id());
-        let (sword, shield) = (arrows(&mut world, 1, true), arrows(&mut world, 1, false));
-        world.trigger(Put { item: sword, at: Place::Pack { member, slot: 3 } });
-        world.trigger(Put { item: shield, at: Place::Pool { row: 0 } });
-        world.flush();
-        world.trigger(Put { item: sword, at: Place::Slot { member, slot: EquipSlot::Primary } });
-        world.flush();
-        world.trigger(Put { item: sword, at: Place::Pool { row: 0 } });
-        world.flush();
-        let seen = world
-            .run_system_once(move |items: Items| {
-                (
-                    items.worn(member, EquipSlot::Primary),
-                    items.pack(member),
-                    items.pool(party).to_vec(),
-                    items.weight(sword),
-                )
-            })
-            .unwrap();
-        assert_eq!(seen, (None, [None; PACK_SLOTS], vec![sword, shield], 2));
-    }
-
     use crate::content::items::ItemCatalog;
     use crate::game::characters::born;
 

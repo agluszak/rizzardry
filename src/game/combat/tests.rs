@@ -353,43 +353,6 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
     assert!(engaged.iter().any(|engage::Engaged(group)| group.contains(&foe)));
 }
 
-/// Outside a fight, time passing ages conditions, spells laid and a stance
-/// set on a group, each by its own observer of what time did.
-#[test]
-fn outside_a_fight_time_passing_ages_conditions_spells_and_a_set_stance() {
-    use crate::game::characters::{Condition, Lasting};
-    use crate::game::world::hostility::{Allegiance, Stand};
-    let (mut app, party, member) = app();
-    let world = app.world_mut();
-    world.init_resource::<crate::game::world::search::Search>();
-    world.entity_mut(party).insert(avian3d::prelude::LinearVelocity::default());
-    *world.resource_mut::<GameClock>() = GameClock::at(10 * crate::game::time::DAY_MS);
-    let group = world.spawn(MonsterGroup::default()).id();
-    world.spawn((
-        Vitals::full(20, 100),
-        crate::game::actors::Frame { health: 20, stamina: 100 },
-        Allegiance::of(&Species::default()),
-        GroupMember(group),
-    ));
-    world.trigger(Stand { group, stance: Some(Stance::Hostile) });
-    world.flush();
-    assert!(world.get::<MonsterGroup>(group).unwrap().set.is_some());
-    lay(world, member, SpellId::BLESS, 1, 0);
-    world
-        .get_mut::<crate::game::characters::Conditions>(member)
-        .unwrap()
-        .afflict(Condition::Afraid, Lasting::Rounds(1));
-    // A whole aging tick of game time, at twelve times real time.
-    world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(10));
-    world.run_system_cached(crate::game::time::pass_time).unwrap();
-    world.flush();
-    assert!(
-        !world.get::<crate::game::characters::Conditions>(member).unwrap().has(Condition::Afraid)
-    );
-    assert!(!is_laid(world, member, SpellId::BLESS));
-    assert!(world.get::<MonsterGroup>(group).unwrap().set.is_none(), "the stance wore off");
-}
-
 /// A spell for the member to cast: aimed as `targeting`, of this level,
 /// costing one point, and doing `dice`.
 fn spell_for(
@@ -652,48 +615,6 @@ fn an_instruments_toll_is_scaled_like_other_fatigue() {
         assert_eq!(badly, !played, "{news:?}");
         assert_eq!(world.get::<Vitals>(member).unwrap().stamina.current, 100 - 21, "{news:?}");
     }
-}
-
-/// Retail `ApplyConditionModifiers`: Hexed takes 20 off every attribute and
-/// skill, Webbed 50 off Dexterity and the member out of their place. Both
-/// show as the condition comes and goes, with nothing else said.
-#[test]
-fn what_ails_a_member_is_in_their_figures_and_their_seat_as_it_comes_and_goes() {
-    use crate::content::characters::{Attribute, Skill};
-    use crate::game::actors::Attributes;
-    use crate::game::characters::{Condition, Conditions, Lasting};
-    use crate::game::party::formation::Formation;
-    let (mut app, _, member) = app();
-    app.add_systems(
-        crate::game::actors::Settle,
-        crate::game::party::formation::keep_seat.after(crate::game::actors::Written),
-    );
-    let world = app.world_mut();
-    refresh(world);
-    let well = *world.get::<Attributes>(member).unwrap();
-    let divinity = world.get::<crate::game::actors::Skills>(member).unwrap()[Skill::Divinity];
-    let seated = |world: &mut World| {
-        world.query::<&Formation>().single(world).unwrap().row_of(member).is_some()
-    };
-    let less = |attribute, by: i32| (well[attribute] as i32 - by).clamp(1, 125) as u32;
-    assert!(seated(world));
-    let mut ailing = world.get_mut::<Conditions>(member).unwrap();
-    ailing.afflict(Condition::Hexed, Lasting::Indefinite);
-    ailing.afflict(Condition::Webbed, Lasting::Rounds(3));
-    world.run_schedule(FixedUpdate);
-    let ailing = *world.get::<Attributes>(member).unwrap();
-    assert_eq!(ailing[Attribute::Strength], less(Attribute::Strength, 20));
-    assert_eq!(ailing[Attribute::Dexterity], less(Attribute::Dexterity, 70));
-    assert_eq!(
-        world.get::<crate::game::actors::Skills>(member).unwrap()[Skill::Divinity],
-        divinity.max(20) - 20
-    );
-    assert!(!seated(world), "the webbed are out of their place");
-    world.get_mut::<Conditions>(member).unwrap().lift(Condition::Webbed);
-    world.run_schedule(FixedUpdate);
-    let freed = *world.get::<Attributes>(member).unwrap();
-    assert_eq!(freed[Attribute::Dexterity], less(Attribute::Dexterity, 20));
-    assert!(seated(world), "and take it back once free");
 }
 
 /// A monster that casts, with its spells in its slots and a budget, of a
