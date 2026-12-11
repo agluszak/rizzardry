@@ -99,7 +99,8 @@ pub(super) fn deliberate(
             commands.spawn((PartyGap(gap), aim::Considers(monster), views, ClosesIn(closes))).id();
         commands.trigger(special::WeighsSpecial { deliberation });
     } else {
-        let action = if conduct == Conduct::Hold { Attempt::Hold } else { Attempt::Retreat(conduct) };
+        let action =
+            if conduct == Conduct::Hold { Attempt::Hold } else { Attempt::Retreat(conduct) };
         commands.trigger(Acts { actor: monster, action });
     }
     Ok(())
