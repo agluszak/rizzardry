@@ -134,24 +134,7 @@ pub(crate) struct Worked {
     pub marked: Marked,
 }
 
-fn begin(
-    cast: On<Cast>,
-    spells: Query<&super::castable::CastableSpell>,
-    means: means::Means,
-    mut commands: Commands,
-) {
-    let Cast { caster, choice, .. } = *cast;
-    let Ok(super::castable::CastableSpell(spell)) = spells.get(choice.castable) else { return };
-    let Some(working) = spell.facts.working else { return };
-    if let Some(refusal) = means.refusal(caster, choice, spell) {
-        commands.trigger(Refused { caster, refusal });
-        return;
-    }
-    let spell = spell.clone();
-    commands.queue(move |world: &mut World| utility(world, caster, choice, spell, working));
-}
-
-fn utility(
+pub(super) fn utility(
     world: &mut World,
     caster: Entity,
     choice: MagicChoice,
@@ -215,7 +198,6 @@ fn utility(
 fn work(
     In((caster, choice, spell, marked)): In<(Entity, MagicChoice, SpellDefinition, Marked)>,
     means: means::Means,
-    held: crate::game::items::Items,
     content: Res<crate::game::data::Catalogs>,
     underwater: Option<
         Single<&crate::game::world::triggers::LevelState, With<crate::game::world::level::InPlay>>,
@@ -225,16 +207,8 @@ fn work(
 ) -> Option<(Worked, Option<Entity>)> {
     let powered = match means.power(caster, choice, &spell, &mut rng) {
         Ok(powered) => powered,
-        Err(means::PlayedBadly { stamina, trains }) => {
-            commands.run_system_cached_with(pay, (caster, choice.castable, 0, stamina));
-            if let Some(skill) = trains {
-                commands.trigger(crate::game::characters::Practise {
-                    member: caster,
-                    skill,
-                    usage: 1,
-                });
-            }
-            commands.trigger(Refused { caster, refusal: Refusal::PlayedBadly });
+        Err(bad) => {
+            means.bad_performance(caster, choice, bad, &mut commands);
             return None;
         }
     };
@@ -255,15 +229,21 @@ fn work(
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
     let item = means.item(choice.castable).map(|_| choice.castable);
-    let name = item.and_then(|item| held.id(item)).map(|id| content.items[id].name.clone());
-    let report =
-        Report { caster, spell: spell.id, power, item: name, outcome: came, effects: vec![] };
+    let report = Report {
+        caster,
+        spell: spell.id,
+        power,
+        item: means.name(choice.castable, &content),
+        outcome: came,
+        effects: vec![],
+    };
     Some((Worked { caster, report, strength: powered.strength, marked }, item))
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_observer(begin)
-        .add_observer(deed::cast)
+    app.add_observer(deed::cast)
+        .add_observer(super::landed::tell)
+        .add_observer(super::landed::drain_back)
         .add_observer(super::landed::practise)
         .add_observer(super::landed::follow_spell)
         .add_observer(super::landed::recast)

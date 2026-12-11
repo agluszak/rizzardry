@@ -9,18 +9,18 @@
 
 use bevy::prelude::*;
 
-use super::means::{Means, PlayedBadly};
+use super::means::Means;
 use super::{Cast, MagicNews, Practice, Recast, Refused, Report, pay};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
 use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
 use crate::game::actors::CasterLevels;
-use crate::game::characters::{Condition, Conditions, Practise, Vitals};
+use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::Deed;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
-use crate::game::items::{Items, Spend};
+use crate::game::items::Spend;
 use crate::game::magic::aim::{About, Against, Area, Extent, Reaching};
 use crate::game::magic::castable::CastableSpell;
 use crate::game::magic::landed::{Bursts, Leech, LetGo, TurnsBack};
@@ -49,7 +49,6 @@ pub fn cast(
         Option<(&crate::game::characters::Calling, Has<crate::game::actors::ActsThoughBlind>)>,
     )>,
     underwater: Option<Single<&LevelState, With<InPlay>>>,
-    held: Items,
     content: Res<Catalogs>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
@@ -60,9 +59,6 @@ pub fn cast(
         commands.trigger(Refused { caster, refusal: Refusal::NoItem });
         return;
     };
-    if spell.facts.working.is_some() {
-        return;
-    }
     // An auto cast that fizzled goes again only while stamina and points last.
     let lasts = |(vitals, pool): (&Vitals, &crate::game::magic::SpellPoints)| {
         super::goes_again((vitals.stamina.current, pool), spell)
@@ -75,6 +71,12 @@ pub fn cast(
     // Section 2: whether it may be cast.
     if let Some(refusal) = means.refusal(caster, choice, spell) {
         return refuse(&mut commands, refusal);
+    }
+    if let Some(working) = spell.facts.working {
+        let spell = spell.clone();
+        commands
+            .queue(move |world: &mut World| super::utility(world, caster, choice, spell, working));
+        return;
     }
     // In a fight a potion or food is taken by its user: it is at them.
     let by_user = means.item(choice.castable).is_some_and(|casts| {
@@ -103,13 +105,7 @@ pub fn cast(
     // Section 3: its power.
     let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
-        Err(PlayedBadly { stamina, trains }) => {
-            commands.run_system_cached_with(pay, (caster, choice.castable, 0, stamina));
-            if let Some(skill) = trains {
-                commands.trigger(Practise { member: caster, skill, usage: 1 });
-            }
-            return refuse(&mut commands, Refusal::PlayedBadly);
-        }
+        Err(bad) => return means.bad_performance(caster, choice, bad, &mut commands),
     };
     let power = powered.power;
     let extent = extent(power);
@@ -181,10 +177,14 @@ pub fn cast(
     commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
     let learned = means.learned(choice.castable);
     let item = means.item(choice.castable).map(|_| choice.castable);
-    let name = item.and_then(|item| held.id(item)).map(|id| content.items[id].name.clone());
-    let report =
-        Report { caster, spell: spell.id, power, item: name, outcome: came, effects: vec![] };
-    news.write(MagicNews::Done(report));
+    news.write(MagicNews::Done(Report {
+        caster,
+        spell: spell.id,
+        power,
+        item: means.name(choice.castable, &content),
+        outcome: came,
+        effects: vec![],
+    }));
     let spend = |commands: &mut Commands| {
         if let Some(item) = item {
             commands.trigger(Spend { item, amount: 1 });
@@ -229,13 +229,10 @@ pub fn cast(
         false => (Rows::Spell(spell.id), row.leeches),
     };
     let flies = spell.missile.is_some() && !backfired && !victims.is_empty();
-    let arrivals: Vec<(Entity, Option<f32>)> = victims
-        .iter()
-        .map(|&victim| {
-            let to = to.unwrap_or_else(|| reaching.place(victim).feet);
-            (victim, flies.then(|| flight(here.eye, to)))
-        })
-        .collect();
+    let arrivals = victims.into_iter().map(|victim| {
+        let to = to.unwrap_or_else(|| reaching.place(victim).feet);
+        (victim, flies.then(|| flight(here.eye, to)))
+    });
     let strike = Strike::new(rows, strength, Some(caster), &content);
     let practice = means.practice(caster, choice, spell, power);
     let recasts =

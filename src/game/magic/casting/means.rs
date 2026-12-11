@@ -346,6 +346,29 @@ impl Means<'_, '_> {
         })
     }
 
+    pub(super) fn bad_performance(
+        &self,
+        caster: Entity,
+        choice: MagicChoice,
+        bad: PlayedBadly,
+        commands: &mut Commands,
+    ) {
+        commands.run_system_cached_with(super::pay, (caster, choice.castable, 0, bad.stamina));
+        if let Some(skill) = bad.trains {
+            commands.trigger(crate::game::characters::Practise { member: caster, skill, usage: 1 });
+        }
+        commands.trigger(super::Refused { caster, refusal: Refusal::PlayedBadly });
+    }
+
+    pub(super) fn name(
+        &self,
+        castable: Entity,
+        content: &crate::game::data::Catalogs,
+    ) -> Option<String> {
+        self.item(castable)?;
+        Some(content.items[self.held.id(castable)?].name.clone())
+    }
+
     /// What a cast tires its caster by (section 7): a member's toll scaled by
     /// what they carry, a quarter less slowed, otherwise a quarter more
     /// hasted; a monster's unscaled.

@@ -26,31 +26,15 @@ use crate::game::world::population::{SpellBudget, Untargetable};
 /// ([`tell`]), its own observer from the moment it is made, before it
 /// lands.
 #[derive(Component, Clone, Copy, Debug, Default)]
-#[component(on_add = watched_as_magic)]
 pub struct Magical;
-
-fn watched_as_magic(
-    mut world: bevy::ecs::world::DeferredWorld,
-    context: bevy::ecs::lifecycle::HookContext,
-) {
-    world.commands().entity(context.entity).observe(tell);
-}
-
-fn drains_back(
-    mut world: bevy::ecs::world::DeferredWorld,
-    context: bevy::ecs::lifecycle::HookContext,
-) {
-    world.commands().entity(context.entity).observe(drain_back);
-}
 
 /// The share of Lifesteal's damage that heals, in percent.
 const LIFESTEAL_SHARE: u32 = 70;
 
 /// A leeching deed: what its damage drained goes to its caster's side once
-/// all of it has landed ([`drain_back`], its own observer).
+/// all of it has landed.
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Magical)]
-#[component(on_add = drains_back)]
 pub struct Leech {
     pub caster: Entity,
     pub gives: Leeches,
@@ -124,10 +108,11 @@ pub fn drain_back(
     )>,
     mut news: MessageWriter<MagicNews>,
 ) -> Result {
-    let &leech = leeches.get(landed.deed)?;
+    let Ok(&leech) = leeches.get(landed.deed) else { return Ok(()) };
     let drained = landed.harm;
-    let candidates: Vec<Entity> =
-        if members.contains(leech.caster) { roster.iter().collect() } else { vec![leech.caster] };
+    let party_cast = members.contains(leech.caster);
+    let candidates =
+        roster.iter().filter(|_| party_cast).chain((!party_cast).then_some(leech.caster));
     // How far from whole each is, in percent; a monster with no points is
     // always in need of budget.
     let need = |victim: Entity| -> Option<u32> {
@@ -176,7 +161,15 @@ pub struct TurnedBackBy(pub Entity);
 
 /// What a deed of magic did is told as it lands; a spell turned back is told
 /// so on its own first, after whatever burst before it was turned.
-fn tell(landed: On<Landed>, turned: Query<&TurnedBackBy>, mut news: MessageWriter<MagicNews>) {
+pub(super) fn tell(
+    landed: On<Landed>,
+    magic: Query<(), With<Magical>>,
+    turned: Query<&TurnedBackBy>,
+    mut news: MessageWriter<MagicNews>,
+) {
+    if !magic.contains(landed.deed) {
+        return;
+    }
     if let Ok(&TurnedBackBy(victim)) = turned.get(landed.deed) {
         news.write(MagicNews::Landed { effects: vec![Effect::Reflected { victim }] });
     }
@@ -259,10 +252,11 @@ pub fn follow_spell(
     }
     let Some(turns) = turns else { return };
     let alive = |body: Entity| vitals.get(body).is_ok_and(|(v, never)| !never && !v.is_dead());
-    let mut order: Vec<_> = made.aimed_at().collect();
-    order.sort_by_key(|victim| !reaching.party().any(|member| member == *victim));
-    let Some((charged, eye)) = order
+    let is_member = |victim: Entity| reaching.party().any(|member| member == victim);
+    let order = [true, false]
         .into_iter()
+        .flat_map(|party| made.aimed_at().filter(move |&victim| is_member(victim) == party));
+    let Some((charged, eye)) = order
         .filter(|&victim| alive(victim))
         .filter_map(|victim| Some((victim, laying.turns_back(victim)?)))
         .reduce(|best, eye| if eye.1 > best.1 { eye } else { best })
@@ -321,10 +315,9 @@ pub fn follow_spell(
     let strength = super::power::strength(figure(spell), power, strength.boost, spell);
     let strike = Strike::new(Rows::Spell(spell.id), strength, Some(charged), &content);
     let flies = spell.missile.is_some();
-    let flights: Vec<(Entity, Option<f32>)> = victims
-        .iter()
-        .map(|&victim| (victim, flies.then(|| flight(from, reaching.place(victim).eye))))
-        .collect();
+    let flights = victims
+        .into_iter()
+        .map(|victim| (victim, flies.then(|| flight(from, reaching.place(victim).eye))));
     let side = standings.get(source).ok().map(|s| s.stance());
     let bursts =
         Bursts::of(spell, strength, Some(source), figure, Against::opposing(side, false), &content);
