@@ -31,29 +31,10 @@ pub struct Weight(pub u32);
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Breath;
 
-/// How far its spell reaches, in metres.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Range(pub f32);
-
-/// Whom a spell at one body is cast at.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CastAt {
-    Itself,
-    Friends,
-    Foes,
-}
-
 /// Its spell is aimed against enemies (retail `MonsterCanAimSpell`): it can
 /// open a fight, and is not cast where it would take in a neutral.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct AtEnemies;
-
-/// One aim of it takes in whoever stands in its cone or its blast.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Area {
-    Cone,
-    Blast,
-}
 
 /// What its spell does, by which a body would feel it or not. A breath has
 /// none: every body would feel it (retail lists the cone with the damage
@@ -96,23 +77,11 @@ fn fill(slots: &mut RelatedSpawner<SlotOf>, spell: &SpellDefinition, weight: u32
     let mut slot = slots.spawn((
         crate::game::magic::castable::CastableSpell(spell.clone()),
         Weight(weight),
-        Range(spell.reach.metres()),
     ));
     match (breath, works) {
         (true, _) => slot.insert(Breath),
         (false, Some(row)) => slot.insert(Works(row)),
         (false, None) => &mut slot,
-    };
-    use super::aim;
-    match spell.targeting {
-        Targeting::Caster => slot.insert(CastAt::Itself).observe(aim::at_bodies),
-        Targeting::Ally => slot.insert(CastAt::Friends).observe(aim::at_bodies),
-        Targeting::Enemy => slot.insert(CastAt::Foes).observe(aim::at_bodies),
-        Targeting::EnemyGroup => slot.observe(aim::at_groups),
-        Targeting::Cone => slot.insert(Area::Cone).observe(aim::at_areas),
-        Targeting::Radius => slot.insert(Area::Blast).observe(aim::at_areas),
-        Targeting::AllEnemies => slot.observe(aim::ahead),
-        Targeting::Party | Targeting::Point | Targeting::Item | Targeting::LockOrTrap => &mut slot,
     };
     if spell.aimed_at_enemies() {
         slot.insert(AtEnemies);
