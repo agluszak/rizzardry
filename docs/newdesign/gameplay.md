@@ -2,14 +2,9 @@
 
 ## Monster population
 
-A story action creates a `Coming` request without its destination level. While
-waiting for the body asset, the request depends on whichever level is in play.
-If the party travels, the named spot could resolve on the wrong level or the
-request could be discarded. Within one invocation of `come`, two ready requests
-scan the same live monsters and groups for the largest numeric identifiers.
-Deferred spawns from the first request are invisible to the second. Encounter,
-summon and point-cast code also allocate numbers this way.
-[Population](../../src/game/world/population.rs) · [Story requests](../../src/game/npcs/story.rs)
+Story arrivals now belong to their origin level and reserve distinct numbers
+within each ready batch. Encounter and summon paths still need one common
+allocator if they can allocate in the same step.
 
 Create the group entity on its origin level when requested. Allocate a body
 entity before birth wherever another actor or script can already refer to it.

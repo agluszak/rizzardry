@@ -31,7 +31,7 @@ use crate::game::world::facing;
 use crate::game::world::hostility::Provocation;
 use crate::game::world::hostility::{Stance, Stand};
 use crate::game::world::identify::GroupMember;
-use crate::game::world::level::{InPlay, Level, PlayedLevel, SetAside};
+use crate::game::world::level::{InPlay, Level, LevelOwned, PlayedLevel, SetAside};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::particles::Emitter;
 use crate::game::world::perception::in_view;
@@ -1054,17 +1054,23 @@ pub(super) fn befalls_the_level(
                     commands
                         .trigger(Befalls(PersonAct::StandsHere(id.0, map, spot.clone()).into()));
                 }
-                _ => {
-                    commands.spawn(Coming {
-                        species: *species,
-                        spot: spot.clone(),
-                        stance: *stance,
-                        count: *count,
-                        faces: faces.clone(),
-                        script: script.clone(),
-                        shift,
-                    });
+                (None, _) => {
+                    if let Some(level) = spots.level() {
+                        commands.spawn((
+                            Coming {
+                                species: *species,
+                                spot: spot.clone(),
+                                stance: *stance,
+                                count: *count,
+                                faces: faces.clone(),
+                                script: script.clone(),
+                                shift,
+                            },
+                            LevelOwned(level),
+                        ));
+                    }
                 }
+                (Some(_), None) => {}
             }
         }
         // At a point given in the original's units.

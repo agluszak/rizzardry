@@ -243,18 +243,19 @@ pub fn dismiss(
         if conditions.exhausted() {
             kept.vitals.stamina.current = v.stamina.current.min(kept.vitals.stamina.max);
         }
+        let scaled = kept.monster.body;
         let mut body = commands.spawn((
             Embodies(person),
-            kept.monster.clone(),
-            kept.vitals.clone(),
+            kept.monster,
+            kept.vitals,
             kept.frame,
-            kept.conditions.clone(),
+            kept.conditions,
             kept.budget,
         ));
         crate::game::world::population::embody(
             &mut body,
             root,
-            (feet, kept.yaw, kept.monster.body),
+            (feet, kept.yaw, scaled),
             (None, kind, &content.spells),
             (navigation, &mut configs),
         );
