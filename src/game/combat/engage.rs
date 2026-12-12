@@ -42,24 +42,24 @@ pub(super) fn alert_factions(
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
-    let leaders: Vec<(Entity, Entity, &Allegiance, bool, bool)> = leading
-        .iter()
-        .filter(|&(_, _, (_, vitals, _), _, owner)| owner.0 == root && !vitals.is_dead())
-        .map(|(leader, &Leads(group), (allegiance, _, side), fighting, _)| {
-            (group, leader, allegiance, side.own() == Stance::Hostile, fighting)
-        })
-        .collect();
-    for &(group, leader, allegiance, hostile, _) in &leaders {
+    let leaders = || {
+        leading
+            .iter()
+            .filter(|&(_, _, (_, vitals, _), _, owner)| owner.0 == root && !vitals.is_dead())
+    };
+    for (leader, &Leads(group), (allegiance, _, side), _, _) in leaders() {
         let stirred = !allegiance.npc
             && allegiance.faction != crate::game::factions::UNALIGNED
-            && !hostile
-            && leaders.iter().any(|&(other, theirs, their_allegiance, their_hostile, fighting)| {
-                other != group
-                    && their_allegiance.faction == allegiance.faction
-                    && fighting
-                    && their_hostile
-                    && eyesight.sees(leader, theirs)
-            });
+            && side.own() != Stance::Hostile
+            && leaders().any(
+                |(theirs, &Leads(other), (their_allegiance, _, their_side), fighting, _)| {
+                    other != group
+                        && fighting
+                        && their_side.own() == Stance::Hostile
+                        && their_allegiance.faction == allegiance.faction
+                        && eyesight.sees(leader, theirs)
+                },
+            );
         if stirred {
             commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
         }
@@ -154,11 +154,9 @@ pub(super) fn look_to_open(
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
-    let living: Vec<Entity> = roster
-        .iter()
-        .filter(|&member| !members_alive.get(member).expect("a member").is_dead())
-        .collect();
-    if living.is_empty() {
+    let living =
+        || roster.iter().filter(|&member| !members_alive.get(member).expect("a member").is_dead());
+    if living().next().is_none() {
         return;
     }
     for (members, owner) in &groups {
@@ -178,7 +176,7 @@ pub(super) fn look_to_open(
             fit && (reach.reaches(places.gap(fighter, *party))
                 || (close && monster.body.speed > 0.0)
                 || casters.get(fighter).is_ok_and(|(chance, owned, ready, conditions, keeps)| {
-                    let bodies = std::iter::once(fighter).chain(living.iter().copied());
+                    let bodies = std::iter::once(fighter).chain(living());
                     let views = perception.view(fighter, bodies);
                     owned.0.iter().any(|&(id, _)| {
                         let Some(spell) = content.spells.get(id) else { return false };

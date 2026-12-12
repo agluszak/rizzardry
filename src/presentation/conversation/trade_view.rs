@@ -11,7 +11,7 @@ pub(super) fn gift_amount(text: &EditableText) -> u32 {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct TradeWidgets<'w, 's> {
     lists: Query<'w, 's, (Entity, Option<&'static Children>), With<TradeList>>,
-    row_data: Query<'w, 's, (&'static mut TradeRow, &'static Children)>,
+    row_data: Query<'w, 's, (&'static TradeRow, &'static Children)>,
     offers: Query<'w, 's, Entity, With<Offer>>,
     captions: Query<'w, 's, (Entity, Has<TradeCount>), Or<(With<TradeCount>, With<TradePrice>)>>,
     quantities: Query<'w, 's, (Entity, Has<InteractionDisabled>), With<QuantityControl>>,
@@ -23,7 +23,6 @@ pub(super) struct TradeWidgets<'w, 's> {
 struct Listing<'a> {
     source: TradeSource,
     text: String,
-    quantity: u32,
     item: &'a crate::content::items::ItemDefinition,
     units: u32,
 }
@@ -89,7 +88,6 @@ pub(super) fn sync_trade_rows(
                     rows.push(Listing {
                         source: TradeSource::Stock(shelf.first),
                         text: format!("{} ({})", d.name, shelf.units),
-                        quantity: trade::trade_quantity(d, shelf.units),
                         item: d,
                         units: shelf.units,
                     });
@@ -105,7 +103,6 @@ pub(super) fn sync_trade_rows(
                     rows.push(Listing {
                         source: TradeSource::Party(item),
                         text: held.name(item, items, true).unwrap_or_default(),
-                        quantity: trade::trade_quantity(d, held.units(item)),
                         item: d,
                         units: held.units(item),
                     });
@@ -190,20 +187,15 @@ pub(super) fn sync_trade_rows(
             list,
             children,
             &listing,
-            |e| row_data.get(e).ok().map(|(r, _)| r.source),
-            |commands, entity, (source, Listing { text, quantity, .. })| {
-                let current = TradeRow { source: *source, quantity: *quantity };
+            |e| row_data.get(e).ok().map(|(r, _)| r.0),
+            |commands, entity, (source, Listing { text, .. })| {
                 if let Some(entity) = entity {
-                    if let Ok((row, children)) = row_data.get(entity) {
-                        if *row != current {
-                            commands.entity(entity).insert(current);
-                        }
-                        if let Some(child) = children.first()
-                            && let Ok(mut label) = texts.get_mut(*child)
-                            && label.value != *text
-                        {
-                            label.value.clone_from(text);
-                        }
+                    if let Ok((_, children)) = row_data.get(entity)
+                        && let Some(child) = children.first()
+                        && let Ok(mut label) = texts.get_mut(*child)
+                        && label.value != *text
+                    {
+                        label.value.clone_from(text);
                     }
                     entity
                 } else {
@@ -214,7 +206,7 @@ pub(super) fn sync_trade_rows(
                         text.clone(),
                     );
                     commands.entity(label).insert(BitmapWrap { width: 280, line_spacing: 0 });
-                    commands.entity(entity).insert(current);
+                    commands.entity(entity).insert(TradeRow(*source));
                     entity
                 }
             },

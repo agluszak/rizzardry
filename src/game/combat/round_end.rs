@@ -226,7 +226,7 @@ fn pulse_clouds(
         } else if bearer == party {
             roster.iter().filter(|&member| alive(member)).collect()
         } else {
-            combatants.iter().copied().filter(|&m| m == bearer && alive(m)).collect()
+            (combatants.contains(&bearer) && alive(bearer)).then_some(bearer).into_iter().collect()
         };
         commands.spawn((crate::game::magic::landed::Magical, Deed::at(*strike, victims)));
     }

@@ -767,7 +767,7 @@ pub(super) fn edit_notebook(edit: On<EditNotebook>, mut story: ResMut<StoryFacts
 /// The price of something at the merchant the party is talking with, if the
 /// conversation is idle.
 pub fn quote_trade(
-    In((conversation, source, quantity)): In<(Entity, TradeSource, u32)>,
+    In((conversation, source)): In<(Entity, TradeSource)>,
     talks: Query<DialogueReadOnly>,
     market: trade::Pricing,
 ) -> Result<TradeQuote, TradeError> {
@@ -775,6 +775,6 @@ pub fn quote_trade(
     if !talk.idle() {
         return Err(TradeError::Busy);
     }
-    let offer = market.quote(talk.conversation.actor, source, quantity)?;
+    let offer = market.select(talk.conversation.actor, source)?;
     Ok(TradeQuote { conversation, offer })
 }

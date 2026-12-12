@@ -479,7 +479,11 @@ impl Items<'_, '_> {
 
     /// What an item weighs, all of it.
     pub fn weight(&self, item: Entity) -> u32 {
-        self.definition(item).map_or(0, |d| u32::from(d.weight)) * self.units(item)
+        let Ok((&Item(id), count, ..)) = self.items.get(item) else { return 0 };
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.items.get(id))
+            .map_or(0, |item| u32::from(item.weight) * count.map_or(1, |count| u32::from(count.of)))
     }
 
     /// What an item is called, as far as the party knows it.
@@ -1545,7 +1549,7 @@ pub(crate) fn weigh(
     mut members: Query<(Entity, &Nature, &Vitals, &Attributes, &mut Burden)>,
 ) {
     let (party, roster) = *party;
-    let own: Vec<_> = members
+    let mut loads: Vec<_> = members
         .iter_many(roster.iter())
         .matched()
         .map(|(member, nature, vitals, attributes, _)| {
@@ -1555,43 +1559,30 @@ pub(crate) fn weigh(
         })
         .collect();
     let pool = items.pool(party).iter().map(|&item| items.weight(item)).sum();
-    let eligible: Vec<_> =
-        own.iter().map(|&(weight, capacity)| capacity.map(|c| (weight, c))).collect();
-    let shares = pool_shares(pool, &eligible);
+    distribute_pool(pool, &mut loads);
     let members = members.iter_many_unique_mut(roster.iter()).matched();
-    for ((_, nature, _, attributes, mut burden), (&(own, _), share)) in
-        members.zip(own.iter().zip(shares))
-    {
-        let weight = own + share;
+    for ((_, nature, _, attributes, mut burden), (weight, _)) in members.zip(loads) {
         let load = crate::game::characters::load(attributes, nature.carry_factor, weight);
         burden.set_if_neq(Burden { weight, load });
     }
 }
 
-/// How the pool's weight is shared among the members (retail
-/// `DistributePartyWeight`): half of it, a tenth of a pound at a time, each
-/// to the member with the largest share of their capacity still free (the
-/// first on ties). `members` gives each member's own weight and capacity,
-/// or `None` for the dead, who carry none of it.
-pub fn pool_shares(pool_weight: u32, members: &[Option<(u32, u32)>]) -> Vec<u32> {
-    let mut shares = vec![0; members.len()];
-    let free = |own: u32, capacity: u32, share: u32| {
-        (capacity as f32 - (own + share) as f32) * 100.0 / capacity as f32
-    };
+/// Half the pool's weight goes, one tenth of a pound at a time, to the
+/// living member with the most free capacity in proportion, first on ties.
+fn distribute_pool(pool_weight: u32, loads: &mut [(u32, Option<u32>)]) {
     for _ in 0..pool_weight / 2 {
-        let best = members
+        let best = loads
             .iter()
-            .zip(&shares)
             .enumerate()
-            .filter_map(|(i, (m, &share))| m.map(|(own, cap)| (i, free(own, cap, share))))
-            .fold(None, |best: Option<(usize, f32)>, (i, ratio)| match best {
-                Some((_, b)) if b >= ratio => best,
-                _ => Some((i, ratio)),
-            });
+            .filter_map(|(index, &(weight, capacity))| {
+                capacity.map(|capacity| {
+                    (index, (capacity as f32 - weight as f32) * 100.0 / capacity as f32)
+                })
+            })
+            .reduce(|best, candidate| if best.1 >= candidate.1 { best } else { candidate });
         let Some((index, _)) = best else { break };
-        shares[index] += 1;
+        loads[index].0 += 1;
     }
-    shares
 }
 
 /// The party has just acquired this item. Moving it within the party is not an acquisition.
@@ -1877,9 +1868,12 @@ mod tests {
     /// carry none.
     #[test]
     fn the_pool_is_shared_by_free_capacity() {
-        assert_eq!(pool_shares(10, &[Some((0, 100)), Some((0, 100))]), [3, 2]);
-        assert_eq!(pool_shares(10, &[Some((90, 100)), Some((0, 100))]), [0, 5]);
-        assert_eq!(pool_shares(10, &[None, Some((0, 100))]), [0, 5]);
+        let mut loads = [(10, Some(100)), (35, Some(100)), (0, None)];
+        distribute_pool(100, &mut loads);
+        assert_eq!(loads.map(|(weight, _)| weight), [48, 47, 0]);
+        let mut burdened = [(90, Some(100)), (0, Some(100))];
+        distribute_pool(10, &mut burdened);
+        assert_eq!(burdened.map(|(weight, _)| weight), [90, 5]);
     }
 
     /// A new member's starting kit is worn where it belongs: the bow in the

@@ -217,10 +217,7 @@ enum SubmitTopic {
 struct TradeList;
 /// The stock or party item offered in a trade row.
 #[derive(Component, Clone, Copy, PartialEq)]
-struct TradeRow {
-    source: TradeSource,
-    quantity: u32,
-}
+struct TradeRow(TradeSource);
 
 pub struct ConversationViewPlugin;
 impl Plugin for ConversationViewPlugin {
@@ -260,7 +257,7 @@ impl Plugin for ConversationViewPlugin {
 #[derive(Component)]
 struct TopicRows;
 
-fn select(world: &mut World, view: Entity, source: TradeSource, quantity: u32) {
+fn select(world: &mut World, view: Entity, source: TradeSource) {
     let session = world.get::<ConversationView>(view).unwrap().0;
     let selection = match source {
         TradeSource::Party(item)
@@ -268,12 +265,10 @@ fn select(world: &mut World, view: Entity, source: TradeSource, quantity: u32) {
         {
             Selection::Gift(item)
         }
-        source => {
-            match world.run_system_cached_with(quote_trade, (session, source, quantity)).unwrap() {
-                Ok(quote) => Selection::Priced(quote),
-                Err(error) => Selection::Refused(error),
-            }
-        }
+        source => match world.run_system_cached_with(quote_trade, (session, source)).unwrap() {
+            Ok(quote) => Selection::Priced(quote),
+            Err(error) => Selection::Refused(error),
+        },
     };
     world.get_mut::<DialogueState>(view).unwrap().selection = Some(selection);
 }
@@ -611,8 +606,8 @@ fn activate_row(
             _ => return,
         };
         commands.trigger(crate::game::npcs::conversation::Answer { conversation: view.0, reply });
-    } else if let Ok(&TradeRow { source, quantity }) = rows.get(event.entity) {
-        commands.queue(move |world: &mut World| select(world, root, source, quantity));
+    } else if let Ok(&TradeRow(source)) = rows.get(event.entity) {
+        commands.queue(move |world: &mut World| select(world, root, source));
     } else if let Ok(TopicRow(topic)) = topics.get(event.entity) {
         for mut input in &mut inputs {
             input.clear();

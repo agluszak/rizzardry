@@ -290,8 +290,8 @@ fn finish(world: &mut World, panel: Entity, accept: bool) {
             .get(world, q.conversation)
             .is_ok_and(|talk| talk.idle())
     {
-        let Ok(verified) = world
-            .run_system_cached_with(quote_trade, (q.conversation, q.offer.source, q.offer.quantity))
+        let Some((verified, ..)) = world
+            .run_system_cached_with(split_quote, (q.conversation, q.offer.source, q.offer.quantity))
             .unwrap()
         else {
             return;

@@ -273,19 +273,19 @@ fn build_actions(world: &mut World, group: Entity, trade: bool) {
                 ChildOf(left),
             ));
         }
-        let back = action(world, left, "Back", Vec2::new(114., 71.), Vec2::new(23., 16.));
-        let children: Vec<_> = world.get::<Children>(back).into_iter().flatten().copied().collect();
-        for child in children {
-            world.despawn(child);
-        }
         let sheet =
             world.resource::<AssetServer>().load("retail://data/npc interaction/npc_buttons.sti");
-        world.entity_mut(back).insert((
+        world.spawn((
+            Button,
+            FocusRing,
+            TabIndex(0),
+            Pickable::default(),
             Picture { sheet, frame: 0, at: Vec2::new(114., 71.), bounds: Some(0) },
             ControlSkin::new(0, 1, 4, 2, 3),
-            Pickable::default(),
+            ModeFocus(true),
+            Mode(self::Mode::Talk),
+            ChildOf(left),
         ));
-        world.entity_mut(back).insert((ModeFocus(true), Mode(self::Mode::Talk)));
     }
 }
 /// The trade layout's right panel: the offer, its price and count, the gift
@@ -484,24 +484,25 @@ fn build_topics(world: &mut World, group: Entity) {
             2 => Vec2::new(9., 51.),
             _ => Vec2::new(9., 67.),
         };
-        let e =
-            action(world, input_panel, text, at, Vec2::new(if i < 2 { 17. } else { 123. }, 16.));
-        if i < 2 {
-            let children: Vec<_> =
-                world.get::<Children>(e).into_iter().flatten().copied().collect();
-            for child in children {
-                world.despawn(child);
-            }
-            let first = if i == 0 { 5 } else { 10 };
+        let e = if i < 2 {
+            let frame = if i == 0 { 5 } else { 10 };
             let sheet = world
                 .resource::<AssetServer>()
                 .load("retail://data/npc interaction/npc_buttons.sti");
-            world.entity_mut(e).insert((
-                Picture { sheet, frame: first, at, bounds: Some(first) },
-                ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
-                Pickable::default(),
-            ));
-        }
+            world
+                .spawn((
+                    Button,
+                    FocusRing,
+                    TabIndex(0),
+                    Pickable::default(),
+                    Picture { sheet, frame, at, bounds: Some(frame) },
+                    ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
+                    ChildOf(input_panel),
+                ))
+                .id()
+        } else {
+            action(world, input_panel, text, at, Vec2::new(123., 16.))
+        };
         match i {
             2 => {
                 world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
