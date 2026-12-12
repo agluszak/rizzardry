@@ -173,18 +173,15 @@ pub(super) fn investigate(
                     archipelagos.get(navigation.archipelago_for(body.body.radius)).ok()
                 },
             );
-            let way = archipelago.and_then(|archipelago| {
-                super::navigation::walking_path(archipelago, from, heard.at)
+            let mut doors = 0;
+            let walked = archipelago.and_then(|archipelago| {
+                super::navigation::walk_segments(archipelago, from, heard.at, |from, to| {
+                    doors += closed.iter().any(|&(min, max)| crosses(from, to, min, max)) as u32;
+                })
             });
             let looked = (heard.reach * 1.5).min(FARTHEST);
-            heard.walks = Some(way.is_some_and(|way| {
-                let walked: f32 = way.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
-                // Each step of the way through a closed door counts 50 m more.
-                let through = |pair: &[Vec3]| {
-                    closed.iter().any(|&(min, max)| crosses(pair[0], pair[1], min, max))
-                };
-                let doors = way.windows(2).filter(|pair| through(pair)).count();
-                walked <= looked && walked + DOOR_COST * (doors as f32) < heard.reach
+            heard.walks = Some(walked.is_some_and(|distance| {
+                distance <= looked && distance + DOOR_COST * (doors as f32) < heard.reach
             }));
         }
         let heard = heard.as_deref().copied();

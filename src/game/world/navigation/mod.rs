@@ -80,34 +80,40 @@ fn sampling() -> PointSampleDistance3d {
     }
 }
 
-/// The way one would walk from one point to another over a navigation
-/// mesh, as the points it passes, the first and last included; none if
-/// there is no way.
-pub fn walking_path(archipelago: &Archipelago3d, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-    let start = archipelago.sample_point(from, &sampling()).ok()?;
-    let end = archipelago.sample_point(to, &sampling()).ok()?;
-    let costs = std::collections::HashMap::new();
+/// Walk the navmesh's ordered segments without collecting another path.
+pub(super) fn walk_segments(
+    archipelago: &Archipelago3d,
+    from: Vec3,
+    to: Vec3,
+    mut segment: impl FnMut(Vec3, Vec3),
+) -> Option<f32> {
+    let sample = sampling();
+    let start = archipelago.sample_point(from, &sample).ok()?;
+    let end = archipelago.sample_point(to, &sample).ok()?;
     let steps = archipelago
-        .find_path(&start, &end, &costs, bevy_landmass::PermittedAnimationLinks::All)
+        .find_path(&start, &end, &default(), bevy_landmass::PermittedAnimationLinks::All)
         .ok()?;
-    let mut points = vec![from];
+    let (mut last, mut distance) = (from, 0.0);
+    let mut visit = |point: Vec3| {
+        segment(last, point);
+        distance += last.distance(point);
+        last = point;
+    };
     for step in steps {
         match step {
-            bevy_landmass::PathStep::Waypoint(point) => points.push(point),
+            bevy_landmass::PathStep::Waypoint(point) => visit(point),
             bevy_landmass::PathStep::AnimationLink { start_point, end_point, .. } => {
-                points.extend([start_point, end_point]);
+                visit(start_point);
+                visit(end_point);
             }
         }
     }
-    points.push(to);
-    Some(points)
+    visit(to);
+    Some(distance)
 }
 
-/// How far one would walk from one point to another over a navigation
-/// mesh, if there is a way at all.
 pub fn walking_distance(archipelago: &Archipelago3d, from: Vec3, to: Vec3) -> Option<f32> {
-    let points = walking_path(archipelago, from, to)?;
-    Some(points.windows(2).map(|pair| pair[0].distance(pair[1])).sum())
+    walk_segments(archipelago, from, to, |_, _| {})
 }
 
 impl LevelNavigation {

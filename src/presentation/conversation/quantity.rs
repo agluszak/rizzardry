@@ -17,13 +17,11 @@ pub(super) struct Draft {
 #[derive(Component)]
 pub(super) struct Count;
 #[derive(Component)]
-pub(super) struct Remaining;
-#[derive(Component)]
-pub(super) struct Price;
-#[derive(Component)]
-pub(super) struct RemainingPrice;
-#[derive(Component)]
-pub(super) struct Weight(bool);
+pub(super) enum Figure {
+    Remaining,
+    Price(bool),
+    Weight(bool),
+}
 #[derive(Component)]
 pub(super) enum Control {
     Accept,
@@ -118,12 +116,12 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     label(world, panel, &description, Vec2::new(129., 35.), 169.);
     for (y, remaining) in [(53., true), (131., false)] {
         label(world, panel, "Weight", Vec2::new(72., y), 53.);
-        let weight = label(world, panel, "", Vec2::new(129., y), 54.);
-        world.entity_mut(weight).insert((Weight(remaining), ZIndex(1)));
+        label(world, panel, "Value", Vec2::new(187., y), 53.);
+        for (x, figure) in [(129., Figure::Weight(remaining)), (244., Figure::Price(remaining))] {
+            let text = label(world, panel, "", Vec2::new(x, y), 54.);
+            world.entity_mut(text).insert(figure);
+        }
     }
-    label(world, panel, "Value", Vec2::new(187., 53.), 53.);
-    let remaining_price_label = label(world, panel, "", Vec2::new(244., 53.), 54.);
-    world.entity_mut(remaining_price_label).insert((RemainingPrice, ZIndex(1)));
     let buying = matches!(q.offer.source, TradeSource::Stock(_));
     label(
         world,
@@ -139,11 +137,8 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         Vec2::new(72., 111.),
         110.,
     );
-    label(world, panel, "Value", Vec2::new(187., 131.), 53.);
     let remaining = label(world, panel, "", Vec2::new(188., 73.), 51.);
-    world.entity_mut(remaining).insert((Remaining, ZIndex(1)));
-    let price = label(world, panel, "", Vec2::new(244., 131.), 54.);
-    world.entity_mut(price).insert((Price, ZIndex(1)));
+    world.entity_mut(remaining).insert(Figure::Remaining);
     for at in [
         Vec2::new(188., 73.),
         Vec2::new(188., 111.),
@@ -226,10 +221,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     }
     let children: Vec<_> = world.get::<Children>(panel).into_iter().flatten().copied().collect();
     for child in children {
-        let right = world.get::<Remaining>(child).is_some()
-            || world.get::<Price>(child).is_some()
-            || world.get::<RemainingPrice>(child).is_some()
-            || world.get::<Weight>(child).is_some();
+        let right = world.get::<Figure>(child).is_some();
         if let Some(mut text) = world.get_mut::<BitmapText>(child) {
             text.justify =
                 if right { bevy::text::Justify::Right } else { bevy::text::Justify::Center };
@@ -327,63 +319,52 @@ pub(super) fn sync(
     inputs: Query<(Ref<EditableText>, &ChildOf), With<Count>>,
     buttons: Query<(Entity, &ChildOf, &Control, Has<InteractionDisabled>)>,
     purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
-    mut labels: Query<
-        (&mut BitmapText, &ChildOf, Has<Remaining>, Has<RemainingPrice>, Option<&Weight>),
-        Or<(With<Remaining>, With<Price>, With<RemainingPrice>, With<Weight>)>,
-    >,
+    mut labels: Query<(&mut BitmapText, &ChildOf, &Figure)>,
 ) {
     for (panel, d, parent) in &drafts {
         if !sessions.get(d.quote.conversation).is_ok_and(|talk| talk.idle()) {
             commands.entity(parent.parent()).despawn();
             continue;
         }
-        for (input, owner) in &inputs {
-            if owner.parent() == panel
-                && input.is_changed()
-                && !input.is_composing()
-                && let Ok(n) = input.value().to_string().parse::<u32>()
-                && n != d.quote.offer.quantity
-            {
-                commands.queue(move |world: &mut World| change(world, panel, n, false));
-            }
+        let input =
+            inputs.iter().find(|(_, owner)| owner.parent() == panel).map(|(input, _)| input);
+        let entered = input.as_ref().and_then(|input| {
+            (!input.is_composing()).then(|| input.value().to_string().parse::<u32>().ok()).flatten()
+        });
+        let quantity = d.quote.offer.quantity;
+        if input.is_some_and(|input| input.is_changed())
+            && let Some(n) = entered.filter(|&n| n != quantity)
+        {
+            commands.queue(move |world: &mut World| change(world, panel, n, false));
         }
-    }
-    for (button, parent, kind, disabled) in &buttons {
-        let Ok((panel, d, _)) = drafts.get(parent.parent()) else { continue };
-        let entered = inputs
-            .iter()
-            .find(|(_, p)| p.parent() == panel)
-            .and_then(|(input, _)| input.value().to_string().parse::<u32>().ok());
-        let valid = entered.is_some_and(|n| n > 0 && n <= d.maximum && n == d.quote.offer.quantity);
-        let enabled = match kind {
-            Control::Accept => {
-                valid
-                    && (!matches!(d.quote.offer.source, TradeSource::Stock(_))
-                        || purse.as_ref().is_some_and(|p| p.gold >= d.quote.offer.gold))
-            }
-            Control::Adjust(delta) => {
-                if *delta < 0 {
-                    d.quote.offer.quantity > 1
-                } else {
-                    d.quote.offer.quantity < d.maximum
+        let valid = entered == Some(quantity) && quantity > 0 && quantity <= d.maximum;
+        for (button, _, kind, disabled) in buttons.iter().filter(|(_, p, ..)| p.parent() == panel) {
+            let enabled = match kind {
+                Control::Accept => {
+                    valid
+                        && (!matches!(d.quote.offer.source, TradeSource::Stock(_))
+                            || purse.as_ref().is_some_and(|p| p.gold >= d.quote.offer.gold))
                 }
+                Control::Adjust(delta) if *delta < 0 => quantity > 1,
+                Control::Adjust(_) => quantity < d.maximum,
+            };
+            set_enabled(&mut commands, button, enabled, disabled);
+        }
+        let remaining = d.maximum - quantity;
+        for (mut text, _, figure) in labels.iter_mut().filter(|(_, p, _)| p.parent() == panel) {
+            let value = match *figure {
+                Figure::Remaining => remaining.to_string(),
+                Figure::Price(left) => {
+                    if left { d.remaining_price } else { d.quote.offer.gold }.to_string()
+                }
+                Figure::Weight(left) => {
+                    let count = if left { remaining } else { quantity };
+                    format!("{:.1}", d.unit_weight as f64 * count as f64 / 10.)
+                }
+            };
+            if text.value != value {
+                text.value = value;
             }
-        };
-        set_enabled(&mut commands, button, enabled, disabled);
-    }
-    for (mut text, parent, remaining, remaining_price, weight) in &mut labels {
-        let Ok((_, d, _)) = drafts.get(parent.parent()) else { continue };
-        let value = if let Some(weight) = weight {
-            let count =
-                if weight.0 { d.maximum - d.quote.offer.quantity } else { d.quote.offer.quantity };
-            format!("{:.1}", f64::from(d.unit_weight) * f64::from(count) / 10.)
-        } else if remaining {
-            (d.maximum - d.quote.offer.quantity).to_string()
-        } else {
-            (if remaining_price { d.remaining_price } else { d.quote.offer.gold }).to_string()
-        };
-        if text.value != value {
-            text.value = value;
         }
     }
 }
