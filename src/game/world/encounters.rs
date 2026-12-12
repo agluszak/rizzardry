@@ -7,11 +7,11 @@ use avian3d::prelude::Position;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::identify::{EscortOf, Escorts, GroupMembers, MonsterGroup};
+use super::identify::{EscortOf, Escorts, GroupMembers};
 use super::level::LevelOwned;
 use super::navigation::{LevelNavigation, Walker, WalkerMotionConfig, feet};
 use super::obstacles::WorldObstacles;
-use super::population::{self, Monster, MonsterBodies, Unborn};
+use super::population::{self, Monster, MonsterBodies, PopulationIds, Unborn};
 use super::{ActorPose, STEP_HEIGHT};
 use crate::content::items::Dice;
 use crate::content::level::{EncounterLimits, EncounterTable, EncounterTime, Encounters};
@@ -283,17 +283,15 @@ fn spawn_group(
         unborn.0.extend(members);
         return None;
     }
-    Some(
-        population::spawn_group(
-            commands,
-            root,
-            members,
-            (authored, None),
-            content,
-            (navigation, configs),
-        )
-        .0,
-    )
+    Some(population::spawn_group(
+        commands,
+        root,
+        members,
+        (authored, None),
+        content,
+        (navigation, configs),
+        |_| {},
+    ))
 }
 
 /// A random encounter about, on its main group, since when (game seconds).
@@ -417,7 +415,6 @@ fn poll_generators(
 /// monsters.
 #[derive(SystemParam)]
 struct Population<'w, 's> {
-    groups: Query<'w, 's, (&'static MonsterGroup, &'static LevelOwned)>,
     encounters: Query<
         'w,
         's,
@@ -510,7 +507,7 @@ fn spawn_encounter(
     mut commands: Commands,
     generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
     mut levels: Query<(&EncounterBudget, &LevelNavigation, &mut Unborn, &MonsterBodies)>,
-    population: Population,
+    (population, ids): (Population, PopulationIds),
     party: Single<(&Position, &crate::game::party::roster::PartyRoster), With<PartyBody>>,
     characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::Npc>)>,
     obstacles: WorldObstacles,
@@ -556,19 +553,7 @@ fn spawn_encounter(
         return Ok(());
     }
     let count = group_size(kind, party_level, *difficulty, &mut rng);
-    let mut next = population::next_ids(
-        population
-            .monsters
-            .iter()
-            .filter(|(.., level)| level.0 == owner.0)
-            .map(|(monster, ..)| monster.location),
-        population
-            .groups
-            .iter()
-            .filter(|(_, level)| level.0 == owner.0)
-            .map(|(group, _)| group.authored),
-        &unborn,
-    );
+    let mut next = ids.next(owner.0, &unborn);
     let mut spawn = |id, count, script: Option<&str>, rng: &mut GameRng| {
         spawn_group(
             &mut commands,

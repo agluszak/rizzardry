@@ -429,20 +429,26 @@ pub fn scatter(
 pub fn spawn_group(
     commands: &mut Commands,
     root: Entity,
-    members: Vec<Newborn>,
+    members: impl IntoIterator<Item = Newborn>,
     (authored, set): (i32, Option<super::hostility::SetStance>),
     content: &Catalogs,
-    (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
-) -> (Entity, Vec<Entity>) {
+    navigation: (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
+    mut member_added: impl FnMut(&mut EntityCommands),
+) -> Entity {
     let group =
         commands.spawn((MonsterGroup { authored, set, ..default() }, LevelOwned(root))).id();
-    let members = members
-        .into_iter()
-        .map(|kept| {
-            kept.spawn(commands, root, Some(group), None, content, (navigation, configs)).id()
-        })
-        .collect();
-    (group, members)
+    let (navigation, configs) = navigation;
+    for member in members {
+        member_added(&mut member.spawn(
+            commands,
+            root,
+            Some(group),
+            None,
+            content,
+            (navigation, configs),
+        ));
+    }
+    group
 }
 
 impl Newborn {
@@ -486,16 +492,23 @@ pub struct Unborn(pub Vec<Newborn>);
 
 /// The next free monster location and group ids of a level: past every
 /// one its monsters and groups hold, the unborn's included.
-pub fn next_ids(
-    locations: impl IntoIterator<Item = i32>,
-    groups: impl IntoIterator<Item = i32>,
-    unborn: &Unborn,
-) -> (i32, i32) {
-    let next = |ids: &mut dyn Iterator<Item = i32>| ids.max().unwrap_or(0) + 1;
-    (
-        next(&mut locations.into_iter().chain(unborn.0.iter().map(|k| k.monster.location))),
-        next(&mut groups.into_iter().chain(unborn.0.iter().filter_map(|k| k.group))),
-    )
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct PopulationIds<'w, 's> {
+    monsters: Query<'w, 's, (&'static Monster, &'static LevelOwned)>,
+    groups: Query<'w, 's, (&'static MonsterGroup, &'static LevelOwned)>,
+}
+
+impl PopulationIds<'_, '_> {
+    pub fn next(&self, root: Entity, unborn: &Unborn) -> (i32, i32) {
+        let locations =
+            self.monsters.iter().filter(|(_, owner)| owner.0 == root).map(|(m, _)| m.location);
+        let groups =
+            self.groups.iter().filter(|(_, owner)| owner.0 == root).map(|(g, _)| g.authored);
+        (
+            locations.chain(unborn.0.iter().map(|k| k.monster.location)).max().unwrap_or(0) + 1,
+            groups.chain(unborn.0.iter().filter_map(|k| k.group)).max().unwrap_or(0) + 1,
+        )
+    }
 }
 
 /// A group of `count` of a species called up in play, nine at most, rolled
@@ -545,7 +558,7 @@ pub fn come(
         (Entity, &super::level::Level, &LevelNavigation, &mut MonsterBodies, &Unborn),
         With<InPlay>,
     >,
-    (monsters, groups): (Query<&Monster>, Query<&MonsterGroup>),
+    population: PopulationIds,
     definitions: Res<Assets<crate::content::level::LevelDefinition>>,
     (bodies, server): (Res<Assets<MonsterBody>>, Res<AssetServer>),
     (content, clock): (If<Res<Catalogs>>, Res<crate::game::time::GameClock>),
@@ -573,13 +586,7 @@ pub fn come(
             .entry(arrival.species)
             .or_insert_with(|| server.load(crate::content::paths::monster(&kind.model)));
         let Some(shape) = handles.get(arrival.species, &bodies) else { continue };
-        let next = ids.get_or_insert_with(|| {
-            next_ids(
-                monsters.iter().map(|monster| monster.location),
-                groups.iter().map(|group| group.authored),
-                unborn,
-            )
-        });
+        let next = ids.get_or_insert_with(|| population.next(root, unborn));
         let reserved = *next;
         next.0 += arrival.count.min(9) as i32;
         next.1 += 1;
@@ -600,6 +607,7 @@ pub fn come(
             (reserved.1, Some(set)),
             &content,
             (navigation, &mut configs),
+            |_| {},
         );
         commands.entity(request).despawn();
     }

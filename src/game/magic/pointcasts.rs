@@ -23,11 +23,11 @@ use crate::game::{
     time::{AGING_TICK_MS, GameClock},
     world::{
         hostility::{Allegiances, SetStance, Stance},
-        identify::{GroupMember, GroupMembers, MonsterGroup},
+        identify::{GroupMember, GroupMembers},
         level::{Level, LevelOwned},
         navigation::{LevelNavigation, WalkerMotionConfig},
         obstacles::WorldObstacles,
-        population::{self, Monster, MonsterBodies, Unborn},
+        population::{self, Monster, MonsterBodies, PopulationIds, Unborn},
         triggers::LevelState,
     },
 };
@@ -139,14 +139,6 @@ pub(super) fn lure(
 }
 
 /// A monster is tempted by a lure, at the strength of its cast.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Tempted {
-    #[event_target]
-    pub monster: Entity,
-    pub lure: Entity,
-    pub against: u32,
-}
-
 /// A lure set takes the place of any before it, and puts to the test, in the
 /// order of their places in the level, each hostile monster not resisting a
 /// lure already, able to fight and not blind, within the far clip of its
@@ -156,7 +148,18 @@ pub fn calls(
     set: On<Add<Lure>>,
     lures: Query<(&Lure, &Transform, &LevelOwned)>,
     others: Query<Entity, With<Lure>>,
-    minds: Query<(Allegiances, Has<CanFight>, &Conditions)>,
+    minds: Query<(
+        Allegiances,
+        Has<CanFight>,
+        &Conditions,
+        &crate::game::actors::Level,
+        &Resistances,
+        Option<&crate::game::actors::Kind>,
+        Option<&GroupMember>,
+    )>,
+    groups: Query<&GroupMembers>,
+    battle: Option<Res<Battle>>,
+    mut rng: ResMut<GameRng>,
     level: Single<&Level, With<InPlay>>,
     monsters: Query<(
         Entity,
@@ -184,7 +187,8 @@ pub fn calls(
     let mut tested = Vec::new();
     for (_, monster) in order {
         let (_, kind, _, pose, influence) = monsters.get(monster)?;
-        let (standing, can_fight, conditions) = minds.get(monster)?;
+        let (standing, can_fight, conditions, level, resistances, species, member) =
+            minds.get(monster)?;
         let here = pose.translation();
         let put_to_test = standing.stance() == Stance::Hostile
             && !influence.is_some_and(|held| held.response == Response::Resisted)
@@ -193,45 +197,25 @@ pub fn calls(
             && (here - at).abs().max_element() <= far
             && obstacles.clear(kind.eye(here), at);
         if put_to_test {
-            tested.push(monster);
+            let response = workings::lure_response(
+                &mut rng,
+                (level.0, resistances.realms[Realm::Mental]),
+                species.is_some_and(|kind| kind.0 == MonsterKind::Undead),
+                against,
+            );
+            tested.push((monster, response, member.and_then(|m| groups.get(m.0).ok())));
         }
     }
     for old in others.iter().filter(|&old| old != lure) {
         commands.entity(old).despawn();
     }
-    for monster in tested {
-        commands.trigger(Tempted { monster, lure, against });
-    }
-    Ok(())
-}
-
-/// A monster tempted resists or is held (an undead one always resists);
-/// outside a fight its whole group follows its choice (retail
-/// `ApplyMonsterControlToNearbyMonsters`).
-pub fn tempted(
-    tempted: On<Tempted>,
-    minds: Query<(&crate::game::actors::Level, &Resistances, Option<&crate::game::actors::Kind>)>,
-    members: Query<Option<&GroupMember>>,
-    groups: Query<&GroupMembers>,
-    battle: Option<Res<Battle>>,
-    mut rng: ResMut<GameRng>,
-    mut commands: Commands,
-) -> Result {
-    let Tempted { monster, lure, against } = *tempted;
-    let (level, resistances, kind) = minds.get(monster)?;
-    let response = workings::lure_response(
-        &mut rng,
-        (level.0, resistances.realms[Realm::Mental]),
-        kind.is_some_and(|kind| kind.0 == MonsterKind::Undead),
-        against,
-    );
-    let group = members.get(monster)?.and_then(|group| groups.get(group.0).ok());
-    let held = match group {
-        Some(group) if battle.is_none() => group.iter().collect(),
-        _ => vec![monster],
-    };
-    for monster in held {
-        commands.entity(monster).insert(LureInfluence { lure, response });
+    for (monster, response, group) in tested {
+        let group = group.filter(|_| battle.is_none());
+        for body in
+            group.into_iter().flat_map(GroupMembers::iter).chain(group.is_none().then_some(monster))
+        {
+            commands.entity(body).insert(LureInfluence { lure, response });
+        }
     }
     Ok(())
 }
@@ -283,8 +267,7 @@ pub fn answer(
     mut commands: Commands,
     level: Single<(Entity, &Unborn, &MonsterBodies, &LevelNavigation), With<InPlay>>,
     battle: Single<Entity, With<Battle>>,
-    monsters: Query<(&Monster, &LevelOwned)>,
-    groups: Query<(&MonsterGroup, &LevelOwned)>,
+    ids: PopulationIds,
     mut laying: crate::game::actors::Laying,
     (spells, body_assets, mut configs): (
         Res<Catalogs>,
@@ -297,15 +280,15 @@ pub fn answer(
     let Answers { caster, at, summoned, strength } = *answers;
     let (root, unborn, level_bodies, navigation) = *level;
     let battle = *battle;
-    let locations =
-        monsters.iter().filter(|(_, owner)| owner.0 == root).map(|(monster, _)| monster.location);
-    let authored =
-        groups.iter().filter(|(_, owner)| owner.0 == root).map(|(group, _)| group.authored);
-    let ids = population::next_ids(locations, authored, unborn);
+    let (location, authored) = ids.next(root, unborn);
     let kind = &spells.species[summoned.species];
     let body = level_bodies.get(summoned.species, &body_assets).unwrap();
-    let mut members = population::roll_group(ids, (summoned.species, 1), (kind, body), &mut rng);
-    members[0].feet = at;
+    let member = population::Newborn::rolled(
+        (location, summoned.species, Some(authored)),
+        (at, 0.0),
+        (kind, body),
+        &mut rng,
+    );
     let stance = if summoned.backfired { Stance::Hostile } else { Stance::Friendly };
     // The buff's duration is drawn before the elemental is made, as the
     // original draws it.
@@ -333,21 +316,21 @@ pub fn answer(
             };
             (laid, turns)
         });
-    let (group, spawned) = population::spawn_group(
+    let group = population::spawn_group(
         &mut commands,
         root,
-        members,
-        (ids.1, Some(SetStance { stance, at: clock.ms })),
+        [member],
+        (authored, Some(SetStance { stance, at: clock.ms })),
         &spells,
         (navigation, &mut configs),
+        |elemental| {
+            elemental.insert((Combatant(battle), SummonedBy(caster), ChildOf(battle)));
+            if let Some((buff, turns)) = buff {
+                laying.lay(elemental.id(), buff, turns, 0);
+            }
+        },
     );
-    // The summoning lasts no longer than the fight.
     commands.entity(group).insert(ChildOf(battle));
-    let elemental = spawned[0];
-    commands.entity(elemental).insert((Combatant(battle), SummonedBy(caster), ChildOf(battle)));
-    if let Some((buff, turns)) = buff {
-        laying.lay(elemental, buff, turns, 0);
-    }
 }
 
 /// Lures last their turns, then go, and with them their hold.

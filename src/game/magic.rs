@@ -329,7 +329,6 @@ impl Plugin for MagicPlugin {
             .add_message::<casting::MagicNews>()
             .add_observer(pointcasts::answer)
             .add_observer(pointcasts::calls)
-            .add_observer(pointcasts::tempted)
             .add_systems(
                 Update,
                 (accept_magic, pointcasts::expire_lures, pointcasts::follow_lures)
