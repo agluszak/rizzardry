@@ -41,6 +41,7 @@ fn app() -> (App, Entity, Entity) {
         .init_resource::<Assets<WalkerMotionConfig>>()
         .add_message::<crate::game::factions::FactionNews>()
         .add_message::<Identified>()
+        .add_message::<crate::game::items::ItemNews>()
         .add_plugins((
             CombatPlugin,
             magic::MagicPlugin,
@@ -165,6 +166,37 @@ fn play(world: &mut World, fight: Entity, moment: u32) {
     let mut round = world.get_mut::<Round>(fight).unwrap();
     round.playing = true;
     round.moment = moment;
+}
+
+#[test]
+fn an_ordered_melee_attack_lands_and_costs_stamina() {
+    use crate::game::actors::arm::Arms;
+    use crate::game::inventory::WeaponSlot;
+
+    let (mut app, _, member) = app();
+    let world = app.world_mut();
+    let fight = world.spawn(Battle::default()).id();
+    let foe = monster(world, fight, 0.3);
+    refresh(world);
+    play(world, fight, 10);
+    world.entity_mut(member).insert((Ordered(crate::game::party::Order::Attack), Combatant(fight)));
+    let mut arms = world.get_mut::<Arms>(member).unwrap();
+    let Arms::Hands(hands) = &mut *arms else { panic!("the member has hands") };
+    let fist = &mut hands[WeaponSlot::Primary as usize];
+    fist.rating = 1_000;
+    fist.swings.most = 1;
+    fist.rolls.punch = Dice { count: 0, sides: 1, base: 6 };
+    let stamina = world.get::<Vitals>(member).unwrap().stamina.current;
+    world.trigger(action::Acts {
+        actor: member,
+        action: action::Attempt::Strike(action::Fights { waits: false, berserk: false }),
+    });
+    world.flush();
+    assert!(world.get::<Vitals>(foe).unwrap().health.current < 20);
+    assert!(world.get::<Vitals>(member).unwrap().stamina.current < stamina);
+    assert!(world.resource_mut::<Messages<CombatNews>>().drain().any(|news| {
+        matches!(news, CombatNews::Result { attacker, target, hits: 1, damage } if attacker == member && target == foe && damage > 0)
+    }));
 }
 
 #[test]

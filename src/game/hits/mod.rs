@@ -1,11 +1,7 @@
-//! Deeds and what they do to those they reach. Whoever does something to
-//! others (a cast, a breath, a cloud's pulse, a trap) makes a [`Deed`] aimed
-//! at its victims; it lands on each as it arrives and, once all of it has
-//! landed, says so ([`Landed`]) and is gone. What follows a deed is its
-//! maker's business: the maker sets its own observer of [`Landed`] on the
-//! deed before it lands (it lands as it is made, unless a missile flies),
-//! and whatever it put beside the deed is there for that observer to read.
-//! A weapon's blows land the same way, swing by swing, within their attack.
+//! A strike applies its effects in order, reading the live result of each.
+//! Immediate actions return what they did directly. A cast with flight or
+//! completion work owns a [`Deed`]: it retains its targets and accumulated
+//! effects until it can report [`Landed`].
 
 pub mod applied;
 pub mod defences;
