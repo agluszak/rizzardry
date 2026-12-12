@@ -48,7 +48,7 @@ pub fn of_kind(kind: &Species, spells: &SpellCatalog) -> impl Bundle {
             (spell.monsters_cast
                 && !unaimed
                 && crate::game::hits::definitions::row(spell).is_some())
-            .then(|| (CastableSpell(spell.clone()), Weight(weight)))
+            .then(|| (CastableSpell(spell.id), Weight(weight)))
         })
         .collect();
     let breath = (kind.special.kind.is_some() && !super::special::summons(&kind.special))
@@ -60,7 +60,7 @@ pub fn of_kind(kind: &Species, spells: &SpellCatalog) -> impl Bundle {
                 Targeting::Party | Targeting::Point | Targeting::Item | Targeting::LockOrTrap
             )
         })
-        .cloned();
+        .map(|spell| spell.id);
     Slots::spawn(SpawnWith(move |slots: &mut RelatedSpawner<SlotOf>| {
         for slot in made.drain(..) {
             slots.spawn(slot);

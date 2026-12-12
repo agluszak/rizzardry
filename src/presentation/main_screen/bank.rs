@@ -286,7 +286,7 @@ pub fn draw_caption(
     content: If<Res<crate::game::data::Catalogs>>,
     battle: Option<Single<&Round, With<Battle>>>,
     orders: Query<&Order>,
-    learned: Query<&crate::game::magic::castable::CastableSpell>,
+    learned: crate::game::magic::castable::SpellSources,
     mut captions: Query<(&CaptionLine, &mut BitmapText)>,
     strings: crate::presentation::screen_art::GameStrings,
 ) {
@@ -317,8 +317,8 @@ pub fn draw_caption(
                     }
                     Order::Magic(choice) => match held.id(choice.castable) {
                         None => {
-                            let castable = learned.get(choice.castable);
-                            let name = castable.map_or("", |spell| spell.0.name.as_str());
+                            let castable = learned.spell(choice.castable);
+                            let name = castable.map_or("", |spell| spell.name.as_str());
                             format!("Cast {name} ({})", choice.power)
                         }
                         Some(id) => {

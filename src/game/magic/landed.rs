@@ -83,7 +83,6 @@ impl Bursts {
 /// What it is, who cast it, where it set out from and what it was aimed at.
 #[derive(Component, Clone, Debug)]
 pub struct TurnsBack {
-    pub spell: SpellDefinition,
     pub caster: Entity,
     pub from: Vec3,
     pub aim: Aim,
@@ -198,11 +197,11 @@ pub fn recast(
     deeds: Query<(&Recast, &Deed)>,
     vitals: Query<&Vitals>,
     casters: Query<(&Vitals, &SpellPoints)>,
-    learned: Query<&super::castable::CastableSpell>,
+    learned: super::castable::SpellSources,
     mut requests: MessageWriter<MagicRequest>,
 ) {
     let Ok((recast, deed)) = deeds.get(landed.deed) else { return };
-    let Ok(super::castable::CastableSpell(spell)) = learned.get(recast.choice.castable) else {
+    let Some(spell) = learned.spell(recast.choice.castable) else {
         return;
     };
     let short = |victim: Entity| {
@@ -250,7 +249,11 @@ pub fn follow_spell(
             commands.spawn((Deed::at(bursts.strike.clone(), taken), Magical));
         }
     }
-    let Some(turns) = turns else { return };
+    let (Some(turns), Some(spell)) =
+        (turns, made.strike.spell.and_then(|id| content.spells.get(id)))
+    else {
+        return;
+    };
     let alive = |body: Entity| vitals.get(body).is_ok_and(|(v, never)| !never && !v.is_dead());
     let is_member = |victim: Entity| reaching.party().any(|member| member == victim);
     let order = [true, false]
@@ -266,7 +269,7 @@ pub fn follow_spell(
     laying.turn_back(charged);
     let strength = made.strike.strength;
     let power = strength.power.min(eye);
-    let &TurnsBack { ref spell, caster, from: set_out, aim } = turns;
+    let &TurnsBack { caster, from: set_out, aim } = turns;
     let owner = caster;
     let first = reaching.party().find(|&member| fighters.contains(member)).unwrap_or(caster);
     let party_eye = reaching.party().next().map_or(set_out, |m| reaching.place(m).eye);

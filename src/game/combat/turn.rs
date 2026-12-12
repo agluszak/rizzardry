@@ -343,7 +343,7 @@ fn revalidate(
 fn follow_order(
     In((actor, action)): In<(Entity, Order)>,
     mut commands: Commands,
-    spells: Query<&crate::game::magic::castable::CastableSpell>,
+    spells: crate::game::magic::castable::SpellSources,
 ) {
     match action {
         Order::Attack | Order::Berserk => {
@@ -352,7 +352,8 @@ fn follow_order(
             commands.trigger(Acts { actor, action });
         }
         Order::Magic(choice) => {
-            let at_foes = spells.get(choice.castable).is_ok_and(|spell| spell.0.aimed_at_enemies());
+            let at_foes =
+                spells.spell(choice.castable).is_some_and(|spell| spell.aimed_at_enemies());
             commands.trigger(Acts { actor, action: Attempt::Cast { choice, at_foes } });
         }
         Order::Breathe(target) => {

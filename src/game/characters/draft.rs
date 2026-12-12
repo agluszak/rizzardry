@@ -72,9 +72,9 @@ impl Picked {
         self.0.contains(&pick_key(spell))
     }
 
-    fn learn(&self, actor: Entity, content: &Catalogs, commands: &mut Commands) {
+    fn learn(&self, actor: Entity, commands: &mut Commands) {
         for id in self.spells() {
-            commands.spawn((CastableOf(actor), learned(&content.spells[id])));
+            commands.spawn((CastableOf(actor), learned(id)));
         }
     }
 }
@@ -491,7 +491,7 @@ impl Study<'_, '_> {
         let Some(spell) = self.content.spells.get(id) else { return false };
         let Ok((owned, standing)) = self.members.get(plan.member.0) else { return false };
         let owned = owned.into_iter().flat_map(Castables::iter);
-        if self.known.iter_many(owned).flatten().any(|known| known.0.id == id) {
+        if self.known.iter_many(owned).flatten().any(|known| known.0 == id) {
             return false;
         }
         let caster = (plan.levels.followed, plan.levels.caster_level(spell));
@@ -588,7 +588,7 @@ fn accept(
     base.set_if_neq(*abilities);
     trained.set_if_neq(training.clone());
     left.set_if_neq(picks);
-    picked.learn(member, &content, &mut commands);
+    picked.learn(member, &mut commands);
     commands.trigger(crate::game::inventory::omnigun::Advanced { member });
     commands.entity(accept.draft).despawn();
     Ok(())
@@ -895,7 +895,7 @@ fn join(
     let (identity, birth, calling, training, granted, picked) = drafts.get(draft)?;
     let picks = picks_left(granted, calling, &picked.0, &content)
         .ok_or("a joined character's picks hold")?;
-    picked.learn(draft, &content, &mut commands);
+    picked.learn(draft, &mut commands);
     let skills = Skills::affected(training, calling, &super::Conditions::default());
     let starting =
         crate::game::party::roster::starting_items(birth.race, calling.profession, &skills);
@@ -931,7 +931,7 @@ mod tests {
     fn knows(world: &mut World, actor: Entity, id: SpellId) -> bool {
         let owned: Vec<Entity> =
             world.get::<Castables>(actor).map_or(vec![], |c| c.iter().collect());
-        owned.into_iter().any(|c| world.get::<CastableSpell>(c).is_some_and(|s| s.0.id == id))
+        owned.into_iter().any(|c| world.get::<CastableSpell>(c).is_some_and(|s| s.0 == id))
     }
 
     /// Three first-level Divinity spells, as the game's catalogue has them.

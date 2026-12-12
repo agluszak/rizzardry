@@ -14,7 +14,7 @@ use crate::content::spells::{MAX_POWER, SpellDefinition};
 use crate::game::actors::{KeepsAlchemy, arm::Arms};
 use crate::game::characters::Conditions;
 use crate::game::combat::action::Attempt;
-use crate::game::magic::castable::{CastableSpell, silenced};
+use crate::game::magic::castable::{SpellSources, silenced};
 use crate::game::magic::casting::MagicChoice;
 use crate::game::magic::roll::spell_failure;
 use crate::game::rng::{GameRng, weighted};
@@ -35,7 +35,8 @@ pub(super) struct Spells<'w, 's> {
             Has<KeepsAlchemy>,
         ),
     >,
-    slots: Query<'w, 's, (&'static CastableSpell, &'static Weight), Without<Breath>>,
+    slots: Query<'w, 's, &'static Weight, Without<Breath>>,
+    spells: SpellSources<'w, 's>,
 }
 
 impl Spells<'_, '_> {
@@ -55,23 +56,23 @@ impl Spells<'_, '_> {
         let usable: Vec<_> = owned
             .iter()
             .filter_map(|slot| {
-                let (CastableSpell(spell), weight) = self.slots.get(slot).ok()?;
+                let weight = self.slots.get(slot).ok()?;
+                let spell = self.spells.spell(slot)?;
                 if silenced(spell, conditions, keeps) {
                     return None;
                 }
                 let aims = aiming.aims(slot, monster, views);
-                (!aims.is_empty()).then_some((slot, weight.0, aims))
+                (!aims.is_empty()).then_some((slot, weight.0, spell, aims))
             })
             .collect();
         let chance = if reach.reaches(gap) { u32::from(chance.0) } else { 100 };
         if usable.is_empty() || rng.below(100) >= chance {
             return None;
         }
-        let weights = || usable.iter().map(|(_, weight, _)| *weight);
+        let weights = || usable.iter().map(|(_, weight, ..)| *weight);
         let which = weighted(rng.below(weights().sum()), weights()).unwrap_or(usable.len() - 1);
-        let (slot, _, aims) = &usable[which];
+        let (slot, _, spell, aims) = &usable[which];
         let slot = *slot;
-        let (CastableSpell(spell), _) = self.slots.get(slot).ok()?;
         let aim = aims[rng.below(aims.len() as u32) as usize];
         let power = power(rng, budget, spell);
         let choice = MagicChoice { castable: slot, power, aim };

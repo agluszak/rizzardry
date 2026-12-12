@@ -22,7 +22,7 @@ use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::items::Spend;
 use crate::game::magic::aim::{About, Against, Area, Extent, Reaching};
-use crate::game::magic::castable::CastableSpell;
+use crate::game::magic::castable::SpellSources;
 use crate::game::magic::landed::{Bursts, Leech, LetGo, TurnsBack};
 use crate::game::magic::may::{Refusal, UseContext};
 use crate::game::magic::reach::{Aim, blast_radius, flight};
@@ -39,7 +39,7 @@ use crate::game::world::triggers::LevelState;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn cast(
     cast: On<Cast>,
-    spells: Query<&CastableSpell>,
+    spells: SpellSources,
     means: Means,
     reaching: Reaching,
     (standings, levels): (Query<Allegiances>, Query<&CasterLevels>),
@@ -55,7 +55,7 @@ pub fn cast(
     mut commands: Commands,
 ) {
     let Cast { caster, choice, again } = *cast;
-    let Ok(CastableSpell(spell)) = spells.get(choice.castable) else {
+    let Some(spell) = spells.spell(choice.castable) else {
         commands.trigger(Refused { caster, refusal: Refusal::NoItem });
         return;
     };
@@ -73,9 +73,11 @@ pub fn cast(
         return refuse(&mut commands, refusal);
     }
     if let Some(working) = spell.facts.working {
-        let spell = spell.clone();
-        commands
-            .queue(move |world: &mut World| super::utility(world, caster, choice, spell, working));
+        let id = spell.id;
+        let reach = spell.reach.metres();
+        commands.queue(move |world: &mut World| {
+            super::utility(world, caster, choice, id, reach, working)
+        });
         return;
     }
     // In a fight a potion or food is taken by its user: it is at them.
@@ -242,12 +244,7 @@ pub fn cast(
         |spell: &_| levels.get(owner).map_or(0, |owned: &CasterLevels| owned.caster_level(spell));
     let against = Against::opposing(owner_side, backfired);
     let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
-    let turns = row_turnable(spell, backfired).then(|| TurnsBack {
-        spell: spell.clone(),
-        caster,
-        from,
-        aim,
-    });
+    let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { caster, from, aim });
     let mut deed = commands.spawn((LetGo, Practice { caster, skills: practice, sure: flies }));
     if let Some(bursts) = bursts {
         deed.insert(bursts);
@@ -265,10 +262,4 @@ pub fn cast(
     // spent after it is let go, so that the last use is told by name.
     deed.insert(Deed::flying(strike, arrivals));
     spend(&mut commands);
-}
-
-/// Whether Eye for an Eye may turn a spell back: one aimed at enemies, with
-/// a row, that did not backfire.
-fn row_turnable(spell: &crate::content::spells::SpellDefinition, backfired: bool) -> bool {
-    crate::game::hits::definitions::row(spell).is_some() && spell.aimed_at_enemies() && !backfired
 }

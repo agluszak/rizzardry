@@ -142,7 +142,8 @@ pub(super) fn look_to_open(
         &crate::game::characters::Conditions,
         Has<crate::game::actors::KeepsAlchemy>,
     )>,
-    slots: Query<(&crate::game::magic::castable::CastableSpell, Has<Breath>)>,
+    slots: Query<(), With<Breath>>,
+    spells: crate::game::magic::castable::SpellSources,
     roster: Single<&PartyRoster, With<Party>>,
     members_alive: Query<&Vitals>,
     level: PlayedLevel,
@@ -180,13 +181,13 @@ pub(super) fn look_to_open(
                     let bodies = std::iter::once(fighter).chain(living.iter().copied());
                     let views = perception.view(fighter, bodies);
                     owned.iter().any(|slot| {
-                        let Ok((spell, breath)) = slots.get(slot) else {
+                        let Some(spell) = spells.spell(slot) else {
                             return false;
                         };
                         let eligible = chance.0 != 0
-                            && spell.0.aimed_at_enemies()
-                            && !crate::game::magic::castable::silenced(&spell.0, conditions, keeps);
-                        let weighed = if breath { ready } else { eligible };
+                            && spell.aimed_at_enemies()
+                            && !crate::game::magic::castable::silenced(spell, conditions, keeps);
+                        let weighed = if slots.contains(slot) { ready } else { eligible };
                         weighed && !aiming.aims(slot, fighter, &views).is_empty()
                     })
                 }))

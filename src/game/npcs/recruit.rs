@@ -93,7 +93,7 @@ pub fn companion(
         ))
         .id();
     for spell in learnable {
-        let learned = crate::game::magic::castable::learned(&content.spells[spell]);
+        let learned = crate::game::magic::castable::learned(spell);
         commands.spawn((crate::game::magic::castable::CastableOf(member), learned));
     }
     let mut made = |item: &ItemId, at: Place, rng: &mut GameRng| {

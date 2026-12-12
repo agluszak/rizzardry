@@ -400,8 +400,7 @@ fn teach(world: &mut World, member: Entity, skill: u32, spells: &[SpellId]) {
 
 /// A slot of the monster's, casting this spell.
 fn slot(world: &mut World, monster: Entity, id: SpellId) -> Entity {
-    let spell = world.resource::<Catalogs>().spells[id].clone();
-    let castable = crate::game::magic::castable::CastableSpell(spell);
+    let castable = crate::game::magic::castable::CastableSpell(id);
     use crate::game::combat::monster::slot::SlotOf;
     let slot = world.spawn((SlotOf(monster), castable)).id();
     refresh(world);
@@ -497,8 +496,7 @@ fn silence_stops_all_but_alchemy_in_the_hands_of_an_alchemist() {
 fn a_pooled_item_cannot_be_used_in_a_fight() {
     let (mut app, party, member) = app();
     let world = app.world_mut();
-    let heal = world.resource::<Catalogs>().spells[SpellId::HEAL_WOUNDS].clone();
-    let castable = crate::game::magic::castable::CastableSpell(heal);
+    let castable = crate::game::magic::castable::CastableSpell(SpellId::HEAL_WOUNDS);
     let item = world.spawn((crate::game::items::Pooled(party), castable)).id();
     let choice = MagicChoice { castable: item, power: 1, aim: Aim::Body(member) };
     refresh(world);

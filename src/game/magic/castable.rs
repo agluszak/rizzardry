@@ -4,14 +4,16 @@
 //!
 //! A member's learned spell is a castable of theirs ([`Learned`]).
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use enum_map::EnumMap;
 
 use crate::content::characters::{Realm, Skill};
-use crate::content::spells::SpellDefinition;
+use crate::content::spells::{SpellDefinition, SpellId};
 use crate::game::actors::{CasterLevels, Skills, UsableSkills};
 use crate::game::characters::draft::{Becomes, Picked};
 use crate::game::characters::{Calling, Condition, Conditions, Training};
+use crate::game::data::Catalogs;
 use crate::game::magic::may;
 use crate::game::magic::{SpellPoints, power, roll};
 
@@ -25,31 +27,37 @@ pub struct CastableOf(pub Entity);
 #[relationship_target(relationship = CastableOf, linked_spawn)]
 pub struct Castables(Vec<Entity>);
 
-/// The spell a castable casts, as content defines it.
-#[derive(Component, Clone, Debug)]
-pub struct CastableSpell(pub SpellDefinition);
+/// The spell a learned or natural castable casts. Items use their own Casts.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct CastableSpell(pub SpellId);
 
-/// A spell its caster has learned: cast from their realm's points.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Learned;
 
-/// A spell learned, as a castable of whoever learns it.
-pub fn learned(spell: &SpellDefinition) -> impl Bundle {
-    (Learned, CastableSpell(spell.clone()))
+pub fn learned(id: SpellId) -> impl Bundle {
+    (Learned, CastableSpell(id))
 }
 
-/// An item that casts is a castable of whoever uses it: its spell, read as
-/// its use is made.
-fn item_casts(
-    made: On<Insert<crate::game::items::Casts>>,
-    items: Query<&crate::game::items::Casts>,
-    content: If<Res<crate::game::data::Catalogs>>,
-    mut commands: Commands,
-) -> Result {
-    let casts = items.get(made.entity)?;
-    let spell = content.spells.get(casts.spell).ok_or("an item casts a spell of the catalog")?;
-    commands.entity(made.entity).insert(CastableSpell(spell.clone()));
-    Ok(())
+#[derive(SystemParam)]
+pub struct SpellSources<'w, 's> {
+    sources: Query<
+        'w,
+        's,
+        (Has<Learned>, AnyOf<(&'static CastableSpell, &'static crate::game::items::Casts)>),
+    >,
+    content: Option<Res<'w, Catalogs>>,
+}
+
+impl SpellSources<'_, '_> {
+    pub fn get(&self, source: Entity) -> Option<(bool, &SpellDefinition)> {
+        let (learned, (spell, item)) = self.sources.get(source).ok()?;
+        let id = spell.map(|spell| spell.0).or_else(|| item.map(|item| item.spell))?;
+        Some((learned, self.content.as_ref()?.spells.get(id)?))
+    }
+
+    pub fn spell(&self, source: Entity) -> Option<&SpellDefinition> {
+        self.get(source).map(|(_, spell)| spell)
+    }
 }
 
 pub fn silenced(spell: &SpellDefinition, conditions: &Conditions, keeps_alchemy: bool) -> bool {
@@ -110,13 +118,10 @@ pub fn repertoire(
         let Ok((mut written, draft, picked)) = actors.get_mut(actor) else { continue };
         let caster = draft.map_or(actor, |draft| draft.0);
         let castables = owned.get(caster).into_iter().flat_map(|owned| owned.iter());
-        let learned = spells.iter_many(castables).flatten().map(|spell| &spell.0);
-        let pending = picked
-            .into_iter()
-            .flat_map(Picked::spells)
-            .filter_map(|id| content.as_ref()?.spells.get(id));
+        let learned = spells.iter_many(castables).flatten().map(|spell| spell.0);
+        let pending = picked.into_iter().flat_map(Picked::spells);
         let mut known = Repertoire::default();
-        for spell in learned.chain(pending) {
+        for spell in learned.chain(pending).filter_map(|id| content.as_ref()?.spells.get(id)) {
             if let Some(realm) = spell.realm {
                 let realm = &mut known.0[realm];
                 realm.count += 1;
@@ -129,15 +134,13 @@ pub fn repertoire(
 
 pub fn plugin(app: &mut App) {
     crate::game::world::aside::follows::<CastableOf>(app);
-    app.add_observer(item_casts);
 }
 
 /// The actor learns these spells, as castables of theirs.
 #[cfg(test)]
 pub fn test_learn(world: &mut World, actor: Entity, spells: &[crate::content::spells::SpellId]) {
     for &id in spells {
-        let spell = world.resource::<crate::game::data::Catalogs>().spells[id].clone();
-        world.spawn((CastableOf(actor), learned(&spell)));
+        world.spawn((CastableOf(actor), learned(id)));
     }
 }
 
@@ -147,6 +150,6 @@ pub fn test_castable(world: &World, actor: Entity, id: crate::content::spells::S
     let owned = world.get::<Castables>(actor).expect("the actor learned spells");
     owned
         .iter()
-        .find(|&castable| world.get::<CastableSpell>(castable).is_some_and(|s| s.0.id == id))
+        .find(|&castable| world.get::<CastableSpell>(castable).is_some_and(|s| s.0 == id))
         .expect("the actor learned the spell")
 }

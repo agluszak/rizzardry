@@ -358,10 +358,10 @@ pub fn accept_magic(
     mut commands: Commands,
     battle: Option<Res<Battle>>,
     mut orders: Query<&mut crate::game::party::Order>,
-    spells: Query<&castable::CastableSpell>,
+    spells: castable::SpellSources,
 ) {
     for &MagicRequest { caster, choice } in requests.read() {
-        let Ok(castable::CastableSpell(spell)) = spells.get(choice.castable) else {
+        let Some(spell) = spells.spell(choice.castable) else {
             commands.trigger(casting::Refused { caster, refusal: may::Refusal::NoItem });
             continue;
         };

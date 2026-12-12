@@ -29,9 +29,7 @@ use crate::game::actors::Skills;
 use crate::game::characters::{Birth, Calling, Condition, Conditions};
 use crate::game::data::Catalogs;
 use crate::game::items::Items;
-use crate::game::magic::castable::{
-    CastableSpell, Castables, Learned, LearnedCaster, affordable, silenced,
-};
+use crate::game::magic::castable::{Castables, LearnedCaster, SpellSources, affordable, silenced};
 use crate::game::magic::casting::{MagicChoice, resolvable, usable_item};
 use crate::game::magic::may::{UseContext, usable_now};
 use crate::game::magic::occasion::Occasion;
@@ -120,9 +118,11 @@ impl MagicView {
     /// Whether a portrait click now aims the spell rather than selects, for
     /// a view not casting at a device: a source is chosen whose spell is
     /// cast at one party member, and none is chosen yet.
-    pub fn wants_member(&self, targeting: &SourceTargeting) -> bool {
+    pub fn wants_member(&self, targeting: &SpellSources) -> bool {
         self.member.is_none()
-            && self.source.is_some_and(|source| targeting.of(source) == Some(Targeting::Ally))
+            && self.source.is_some_and(|source| {
+                targeting.spell(source).map(|spell| spell.targeting) == Some(Targeting::Ally)
+            })
     }
 
     pub fn aim_at(&mut self, member: Entity) {
@@ -132,17 +132,6 @@ impl MagicView {
 
 /// What a chosen source's spell is cast at, read from the caster's items,
 /// the party pool and the catalogs as they are now.
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct SourceTargeting<'w, 's> {
-    learned: Query<'w, 's, &'static CastableSpell>,
-}
-
-impl SourceTargeting<'_, '_> {
-    pub fn of(&self, source: Entity) -> Option<Targeting> {
-        Some(self.learned.get(source).ok()?.0.targeting)
-    }
-}
-
 /// The requested target is a draft; the view retains the actual relationship.
 #[derive(Clone, Copy)]
 pub enum ViewTarget {
@@ -564,7 +553,7 @@ pub(super) struct Sources<'w, 's> {
             Option<&'static Castables>,
         ),
     >,
-    spells: Query<'w, 's, (Has<Learned>, &'static CastableSpell)>,
+    spells: SpellSources<'w, 's>,
     party: Single<'w, 's, Entity, With<PartyRoster>>,
     held: Items<'w, 's>,
 }
@@ -593,7 +582,7 @@ impl Sources<'_, '_> {
     fn offer(&self, view: &MagicView, source: Entity, context: UseContext) -> Option<Offer<'_>> {
         let (user, conditions, attributes, skills, points, _) =
             self.members.get(view.caster).ok()?;
-        let (learned, CastableSpell(spell)) = self.spells.get(source).ok()?;
+        let (learned, spell) = self.spells.get(source)?;
         let suits = usable_now(spell, context);
         let restricted =
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
@@ -919,7 +908,7 @@ pub(super) fn commit_magic_choice(
         Single<(Entity, &avian3d::prelude::Position, &PartyBody), With<PartyRoster>>,
         Items,
     ),
-    learned: Query<&CastableSpell>,
+    learned: SpellSources,
     (conversations, speakers, monsters): (
         Query<crate::game::npcs::conversation::DialogueReadOnly>,
         Query<&crate::game::npcs::Embodies>,
@@ -933,7 +922,7 @@ pub(super) fn commit_magic_choice(
     let (root, mut view, casts_at, conversation_target) = view.into_inner();
     let attempt = casts_at.map(|casts_at| casts_at.0);
     let Some(source) = view.source else { return Ok(()) };
-    let Ok(crate::game::magic::castable::CastableSpell(spell)) = learned.get(source) else {
+    let Some(spell) = learned.spell(source) else {
         return Ok(());
     };
     if !view.items && view.power.is_none() {

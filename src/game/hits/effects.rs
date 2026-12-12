@@ -32,7 +32,7 @@ use crate::game::world::population::SpellBudget;
 #[derive(Clone, Debug)]
 pub struct Strike {
     pub effects: Arc<[EffectSpec]>,
-    pub spell: Option<SpellDefinition>,
+    pub spell: Option<SpellId>,
     pub strength: Strength,
     pub blow: Option<Blow>,
     /// Who does it, and answers for a death it brings
@@ -44,7 +44,7 @@ pub struct Strike {
 impl Strike {
     /// Resolve the authored effects once. Landing reads the deed, never its table again.
     pub fn new(rows: Rows, strength: Strength, by: Option<Entity>, content: &Catalogs) -> Self {
-        let spell = rows.spell().map(|id| content.spells[id].clone());
+        let spell = rows.spell();
         let blow = match rows {
             Rows::Blow(blow) => Some(blow),
             _ => None,
@@ -123,6 +123,7 @@ fn weigh(
         Has<PartyMember>,
     )>,
     kinds: Query<&Kind>,
+    content: Res<Catalogs>,
     trained: Query<(), With<Calling>>,
     difficulty: Res<Difficulty>,
     mut rng: ResMut<GameRng>,
@@ -137,7 +138,7 @@ fn weigh(
         return Ok(Weighed::Missed);
     }
     let spec = spec.clone().pick(&mut rng);
-    let spell = strike.spell.as_ref();
+    let spell = strike.spell.map(|id| &content.spells[id]);
     let rolled = spec.roll.map_or(0, |roll| {
         definitions::roll(roll, strike.strength, strike.blow.as_ref(), spell, &mut rng)
     });
@@ -336,7 +337,12 @@ fn apply(
         }
         K::SpellPurify | K::Enchant(_) | K::SpellEnchant => {
             let strength = strike.strength;
-            let own = || strike.spell.as_ref().expect("only a spell's row is the spell's own");
+            let own = || {
+                strike
+                    .spell
+                    .map(|id| &content.spells[id])
+                    .expect("only a spell's row is the spell's own")
+            };
             let (spell, answers_slowing) = match kind {
                 K::SpellPurify => {
                     laying.purify(victim, magnitude + own().level);
@@ -389,7 +395,9 @@ pub(super) fn lands_on_party(
     let (party, mut inventory, roster) = party.into_inner();
     let victim = party;
     let strike = deed.strike.clone();
-    let own = || strike.spell.as_ref().expect("only a spell's row is the spell's own");
+    let own = || {
+        strike.spell.map(|id| &content.spells[id]).expect("only a spell's row is the spell's own")
+    };
     let mut previous = None;
     for spec in strike.effects.iter().filter(|row| row.on == Whom::Party) {
         if applied::waits(spec, previous) {
@@ -401,7 +409,7 @@ pub(super) fn lands_on_party(
                 roll,
                 strike.strength,
                 strike.blow.as_ref(),
-                strike.spell.as_ref(),
+                strike.spell.map(|id| &content.spells[id]),
                 &mut rng,
             )
         });

@@ -17,7 +17,7 @@ pub use super::aim::reaches;
 use super::may::Refusal;
 use super::reach::{Aim, Marked};
 use super::{Outcome, Strength};
-use crate::content::spells::{SpellDefinition, SpellId, Working};
+use crate::content::spells::{SpellId, Working};
 use crate::game::hits::Effect;
 
 /// An accepted magic action: what it is cast with (a castable: a learned
@@ -112,13 +112,12 @@ pub struct Cast {
 
 fn pay(
     In((caster, castable, power, stamina)): In<(Entity, Entity, u32, u32)>,
-    learned: Query<&super::castable::CastableSpell, With<super::castable::Learned>>,
+    sources: super::castable::SpellSources,
     mut casters: Query<(&mut crate::game::characters::Vitals, Option<&mut super::SpellPoints>)>,
 ) -> Result {
     let (mut vitals, pool) = casters.get_mut(caster)?;
     vitals.tire(stamina);
-    if let (Ok(super::castable::CastableSpell(spell)), Some(mut pool)) =
-        (learned.get(castable), pool)
+    if let (Some((true, spell)), Some(mut pool)) = (sources.get(castable), pool)
         && let Some(realm) = spell.realm
     {
         pool.spend(realm, spell.cost * power);
@@ -138,7 +137,8 @@ pub(super) fn utility(
     world: &mut World,
     caster: Entity,
     choice: MagicChoice,
-    spell: SpellDefinition,
+    spell: SpellId,
+    reach: f32,
     working: Working,
 ) -> Result {
     use super::{dialogue, pointcasts, portals, utilities};
@@ -154,7 +154,7 @@ pub(super) fn utility(
         }
         Working::Lure | Working::Summon => world.run_system_cached_with(
             pointcasts::mark,
-            (caster, choice.aim, spell.reach.metres(), working == Working::Summon),
+            (caster, choice.aim, reach, working == Working::Summon),
         )?,
         Working::Knock | Working::DivineTrap => {
             world.run_system_cached_with(interaction::mark, choice.aim)?
@@ -196,7 +196,7 @@ pub(super) fn utility(
 /// 7): its power, the roll, whatever came of it paid for and practised;
 /// then its working does what it is for, whatever the roll.
 fn work(
-    In((caster, choice, spell, marked)): In<(Entity, MagicChoice, SpellDefinition, Marked)>,
+    In((caster, choice, spell, marked)): In<(Entity, MagicChoice, SpellId, Marked)>,
     means: means::Means,
     content: Res<crate::game::data::Catalogs>,
     underwater: Option<
@@ -205,7 +205,8 @@ fn work(
     mut rng: ResMut<crate::game::rng::GameRng>,
     mut commands: Commands,
 ) -> Option<(Worked, Option<Entity>)> {
-    let powered = match means.power(caster, choice, &spell, &mut rng) {
+    let spell = content.spells.get(spell)?;
+    let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
         Err(bad) => {
             means.bad_performance(caster, choice, bad, &mut commands);
@@ -223,9 +224,9 @@ fn work(
         quenched,
         spell.can_backfire(),
     );
-    let stamina = means.toll(caster, choice, &spell, power, &mut rng);
+    let stamina = means.toll(caster, choice, spell, power, &mut rng);
     commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
-    for (skill, usage) in means.practice(caster, choice, &spell, power) {
+    for (skill, usage) in means.practice(caster, choice, spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
     let item = means.item(choice.castable).map(|_| choice.castable);

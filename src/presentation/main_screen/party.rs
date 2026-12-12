@@ -559,7 +559,7 @@ fn press(
     click: On<PointerClick>,
     mut buttons: Query<&mut SlotButton>,
     roster: Single<Ref<PartyRoster>>,
-    targeting: super::magic_view::SourceTargeting,
+    targeting: crate::game::magic::castable::SpellSources,
     (party, held): (
         Single<Entity, With<crate::game::party::roster::PartyRoster>>,
         crate::game::items::Items,

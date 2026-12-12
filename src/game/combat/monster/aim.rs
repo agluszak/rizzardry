@@ -9,7 +9,7 @@ use super::sight::MakesOutParty;
 use super::slot::Breath;
 use crate::content::spells::Targeting;
 use crate::game::characters::{Conditions, Vitals};
-use crate::game::magic::castable::CastableSpell;
+use crate::game::magic::castable::SpellSources;
 use crate::game::magic::reach::{Aim, blast_radius, in_cone};
 use crate::game::party::roster::PartyMember;
 use crate::game::world::hostility::{self, Allegiances, Side, Stance};
@@ -62,7 +62,8 @@ impl Perception<'_, '_> {
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct Aiming<'w, 's> {
-    slots: Query<'w, 's, (&'static CastableSpell, Has<Breath>)>,
+    breath: Query<'w, 's, (), With<Breath>>,
+    spells: SpellSources<'w, 's>,
     bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,
     neutrals: Query<'w, 's, (&'static Side, &'static Vitals), With<Monster>>,
     laid: crate::game::actors::Laid<'w, 's>,
@@ -82,7 +83,8 @@ impl Aiming<'_, '_> {
         at: Aim,
         bodies: impl Iterator<Item = Entity>,
     ) {
-        let Ok((CastableSpell(spell), breath)) = self.slots.get(slot) else { return };
+        let Some(spell) = self.spells.spell(slot) else { return };
+        let breath = self.breath.contains(slot);
         let works = (!breath).then(|| crate::game::hits::definitions::row(spell)).flatten();
         let (mut total, mut felt) = (0usize, 0usize);
         for body in bodies {
@@ -111,7 +113,7 @@ impl Aiming<'_, '_> {
 
 impl Aiming<'_, '_> {
     pub(crate) fn aims(&self, slot: Entity, monster: Entity, viewed: &Views) -> Vec<Aim> {
-        let Ok((CastableSpell(spell), ..)) = self.slots.get(slot) else { return Vec::new() };
+        let Some(spell) = self.spells.spell(slot) else { return Vec::new() };
         let mut aims = Vec::new();
         let range = spell.reach.metres();
         let mut propose = |aim, body| {
