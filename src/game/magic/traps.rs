@@ -40,7 +40,6 @@ pub(crate) fn discharge(
     let spell = &content.spells[id];
     let grade = trap_kind(trap).grade;
     let sprung = workings::spring(rng, (difficulty, grade), &members, selected);
-    let strike =
-        Strike::new(Rows::Spell(id), power::strength(0, sprung.power, 0, spell), None, content);
+    let strike = Strike::new(Rows::Spell(id), power::strength(0, sprung.power, 0, spell), None);
     (sprung.destroyed, Deed::at(strike, sprung.victims))
 }

@@ -27,6 +27,7 @@ pub enum Rows {
     Backfire(SpellId),
     /// A spell laid that pulses as a round ends.
     Pulse(SpellId),
+    Fountain(crate::content::level::Restores, u32),
     Special(SpecialAttackKind),
     /// A weapon's blow, or harm landing as one.
     Blow(Blow),
@@ -43,7 +44,10 @@ impl Rows {
     pub fn spell(self) -> Option<SpellId> {
         match self {
             Self::Spell(spell) | Self::Backfire(spell) | Self::Pulse(spell) => Some(spell),
-            Self::Special(_) | Self::Blow(_) => None,
+            Self::Fountain(crate::content::level::Restores::Restoration, _) => {
+                Some(SpellId::HEAL_ALL)
+            }
+            Self::Special(_) | Self::Blow(_) | Self::Fountain(..) => None,
         }
     }
 
@@ -61,9 +65,29 @@ impl Rows {
                 }
             }),
             Self::Pulse(spell) => row(spell).map_or(&[], |row| &row.pulse),
+            Self::Fountain(crate::content::level::Restores::Restoration, power) if power != 0 => {
+                Self::Spell(SpellId::HEAL_ALL).effects(content)
+            }
+            Self::Fountain(..) => &[],
             Self::Special(kind) => &super::specials::special(kind).effects,
             Self::Blow(_) => &WEAPON_EFFECTS,
         }
+    }
+    pub(super) fn appended(self) -> Option<EffectSpec> {
+        use crate::content::level::Restores;
+        let Self::Fountain(restores, amount) = self else { return None };
+        let kind = match restores {
+            Restores::Health => EffectKind::Heal,
+            Restores::Stamina => EffectKind::Refresh,
+            Restores::Magic => EffectKind::Replenish,
+            Restores::Restoration => EffectKind::Cleanse,
+        };
+        let roll = (restores != Restores::Restoration).then_some(Roll::Fixed(amount));
+        Some(EffectSpec { kind, roll, ..Default::default() })
+    }
+
+    pub(super) fn blow(self) -> Option<Blow> {
+        if let Self::Blow(blow) = self { Some(blow) } else { None }
     }
 }
 

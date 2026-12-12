@@ -57,6 +57,7 @@ impl Plugin for CombatPlugin {
         .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
         .add_observer(orders::end_party_move)
         .add_observer(count_cast)
+        .add_observer(round_end::count_pulse)
         .add_observer(join_party)
         .add_observer(approach::end_move)
         .add_observer(approach::stop_walking)

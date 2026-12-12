@@ -401,7 +401,7 @@ fn breathe(
             victims.push(other);
         }
     }
-    let strike = effects::Strike::new(rows, breathes.strength, Some(actor), &content);
+    let strike = effects::Strike::new(rows, breathes.strength, Some(actor));
     // Watched before it lands, which it does as it is made.
     commands.spawn_empty().observe(tell_breath).insert(Deed::at(strike, victims));
     Ok(())

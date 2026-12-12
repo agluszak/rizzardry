@@ -292,7 +292,7 @@ pub(super) fn spells_are_heard(
     mut commands: Commands,
 ) -> Result {
     let deed = deeds.get(made.entity)?;
-    let Some(spell) = &deed.strike.spell else { return Ok(()) };
+    let Some(spell) = &deed.strike.rows.spell() else { return Ok(()) };
     let Some(loud) = LOUD.get(&spell.0) else { return Ok(()) };
     let aimed = deed.aimed_at().find_map(|victim| positions.get(victim).ok());
     if let Some(at) = aimed {

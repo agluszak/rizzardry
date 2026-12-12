@@ -202,6 +202,7 @@ fn pulse_clouds(
     mut commands: Commands,
     fights: Query<Option<&Combatants>>,
     pulsing: Query<(&LaidOn, &Pulses)>,
+    content: Res<crate::game::data::Catalogs>,
     vitals: Query<&Vitals>,
     party: Single<(Entity, &Position, &PartyRoster)>,
     reaching: Reaching,
@@ -213,7 +214,7 @@ fn pulse_clouds(
     let mut order: Vec<_> = pulsing.iter().collect();
     order.sort_by_key(|(on, pulses)| (on.0 != party, pulses.pulse.order));
     for (&LaidOn(bearer), Pulses { pulse, strike, .. }) in order {
-        if strike.effects.is_empty() {
+        if strike.rows.effects(&content).is_empty() {
             continue;
         }
         let victims = if pulse.on == Pulsing::AroundParty {
@@ -227,19 +228,23 @@ fn pulse_clouds(
         } else {
             combatants.iter().copied().filter(|&m| m == bearer && alive(m)).collect()
         };
-        // Watched before it lands, which it does as it is made.
-        commands
-            .spawn(crate::game::magic::landed::Magical)
-            .observe(count_pulse)
-            .insert(Deed::at(strike.clone(), victims));
+        commands.spawn((crate::game::magic::landed::Magical, Deed::at(*strike, victims)));
     }
     Ok(())
 }
 
 /// A cloud's pulse that did something to someone keeps the fight going as
 /// an attack would: its deed's own observer.
-fn count_pulse(landed: On<Landed>, round: Option<Single<&mut Round, With<Battle>>>) {
-    if let Some(mut round) = round {
+pub(super) fn count_pulse(
+    landed: On<Landed>,
+    deeds: Query<&Deed>,
+    round: Option<Single<&mut Round, With<Battle>>>,
+) {
+    if let Some(mut round) = round
+        && deeds.get(landed.deed).is_ok_and(|deed| {
+            matches!(deed.strike.rows, crate::game::hits::definitions::Rows::Pulse(_))
+        })
+    {
         round.attacked(landed.affected());
     }
 }

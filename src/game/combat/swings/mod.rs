@@ -22,7 +22,6 @@ use crate::game::actors::{
     Reduction, Skills, Unaware, Unseated, reaches,
 };
 use crate::game::characters::{Calling, Condition, Conditions, Practise, Vitals, skill_available};
-use crate::game::data::Catalogs;
 use crate::game::difficulty::Difficulty;
 use crate::game::hits::definitions::{Blow, Rows};
 use crate::game::hits::effects;
@@ -711,7 +710,6 @@ fn answer(
     arms: Query<&Arms>,
     reductions: Query<&Reduction>,
     mut laying: Laying,
-    content: Res<Catalogs>,
     mut rng: ResMut<GameRng>,
 ) -> Result<Option<(Entity, Option<effects::Strike>)>> {
     if matches!(fate, Fate::Reached { lands: false, .. } | Fate::Missed) {
@@ -728,8 +726,7 @@ fn answer(
         return Ok(Some((actor, None)));
     }
     let blow = Blow { damage: answer, effects: AttackEffects::default(), by_monster: false };
-    let strike =
-        effects::Strike::new(Rows::Blow(blow), Strength::default(), Some(victim), &content);
+    let strike = effects::Strike::new(Rows::Blow(blow), Strength::default(), Some(victim));
     Ok(Some((actor, Some(strike))))
 }
 
@@ -753,7 +750,6 @@ fn blow(
     victims: Query<(&Reduction, &Vitals, Option<&Ordered>, Has<PartyMember>, Has<CombatMove>)>,
     kinds: Query<&crate::game::actors::Kind>,
     round: Single<&Round, With<Battle>>,
-    content: Res<Catalogs>,
     mut rng: ResMut<GameRng>,
     trained: Query<(&Calling, &Abilities)>,
     mut news: MessageWriter<CombatNews>,
@@ -805,7 +801,7 @@ fn blow(
     }
     let blow = Blow { damage, effects: carried, by_monster: arm.word.is_some() };
     let strength = attack::effect_strength(level.0);
-    let strike = effects::Strike::new(Rows::Blow(blow), strength, Some(actor), &content);
+    let strike = effects::Strike::new(Rows::Blow(blow), strength, Some(actor));
     Ok(Some(strike))
 }
 

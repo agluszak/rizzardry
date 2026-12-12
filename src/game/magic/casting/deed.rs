@@ -236,7 +236,7 @@ pub fn cast(
         let to = to.unwrap_or_else(|| reaching.place(victim).feet);
         (victim, flies.then(|| flight(here.eye, to)))
     });
-    let strike = Strike::new(rows, strength, Some(caster), &content);
+    let strike = Strike::new(rows, strength, Some(caster));
     let practice = means.practice(caster, choice, spell, power);
     let recasts =
         learned && choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;

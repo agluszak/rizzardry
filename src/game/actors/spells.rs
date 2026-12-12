@@ -80,7 +80,6 @@ pub struct CombatOnly;
 #[derive(Component, Debug)]
 pub struct Pulses {
     pub pulse: Pulse,
-    pub level: u32,
     pub strike: Strike,
 }
 
@@ -271,8 +270,8 @@ impl Laying<'_, '_> {
                 power::strength(0, laid.power, laid.boost, definition)
             };
             let rows = Rows::Pulse(laid.spell);
-            let strike = Strike::new(rows, strength, None, &self.content);
-            spell.insert(Pulses { pulse, level: definition.level, strike });
+            let strike = Strike::new(rows, strength, None);
+            spell.insert(Pulses { pulse, strike });
         }
         if row(definition).is_some_and(|row| row.absorbs) {
             spell.insert(Absorbs(absorbs));
@@ -322,7 +321,9 @@ impl Laying<'_, '_> {
             if let Some(cloud) = cloud.filter(|cloud| cloud.pulse.on == Pulsing::Bearer) {
                 if let (_, Some(mut turns), _) = self.spells.get_mut(entity).expect("a spell laid")
                 {
-                    turns.wear(entity, strength.saturating_sub(cloud.level), &mut self.commands);
+                    let level =
+                        cloud.strike.rows.spell().map_or(0, |id| self.content.spells[id].level);
+                    turns.wear(entity, strength.saturating_sub(level), &mut self.commands);
                 }
             }
         }

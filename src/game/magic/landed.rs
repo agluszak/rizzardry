@@ -73,7 +73,7 @@ impl Bursts {
         crate::game::hits::definitions::row(burst)?;
         let radius = reach::blast_radius(burst, strength.power);
         let strength = super::power::strength(figure(burst), strength.power, strength.boost, burst);
-        let strike = Strike::new(Rows::Spell(burst.id), strength, owner, content);
+        let strike = Strike::new(Rows::Spell(burst.id), strength, owner);
         Some(Self { strike, radius, against })
     }
 }
@@ -246,11 +246,11 @@ pub fn follow_spell(
             let at = reaching.place(victim).feet;
             let area = Area::Blast { spot: at, origin: at, radius: bursts.radius };
             let taken = reaching.takes(area, None, bursts.against);
-            commands.spawn((Deed::at(bursts.strike.clone(), taken), Magical));
+            commands.spawn((Deed::at(bursts.strike, taken), Magical));
         }
     }
     let (Some(turns), Some(spell)) =
-        (turns, made.strike.spell.and_then(|id| content.spells.get(id)))
+        (turns, made.strike.rows.spell().and_then(|id| content.spells.get(id)))
     else {
         return;
     };
@@ -316,7 +316,7 @@ pub fn follow_spell(
     };
     let figure = |spell: &SpellDefinition| levels.get(source).map_or(0, |l| l.caster_level(spell));
     let strength = super::power::strength(figure(spell), power, strength.boost, spell);
-    let strike = Strike::new(Rows::Spell(spell.id), strength, Some(charged), &content);
+    let strike = Strike::new(Rows::Spell(spell.id), strength, Some(charged));
     let flies = spell.missile.is_some();
     let flights = victims
         .into_iter()

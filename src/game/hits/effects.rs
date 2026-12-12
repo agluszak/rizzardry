@@ -3,11 +3,10 @@
 use super::Impact;
 use bevy::ecs::system::{InMut, InRef};
 use bevy::prelude::*;
-use std::sync::Arc;
 
 use super::applied::{self, Outcome};
 use super::defences;
-use super::definitions::{self, Blow, EffectKind, EffectSpec, Rows, Whom};
+use super::definitions::{self, EffectKind, EffectSpec, Rows, Whom};
 use super::{Damaged, Deed, Effect};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::EquipClass;
@@ -29,39 +28,22 @@ use crate::game::world::population::SpellBudget;
 
 /// One thing landing: the rows it follows at a strength, a weapon's blow
 /// behind them when it is one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Strike {
-    pub effects: Arc<[EffectSpec]>,
-    pub spell: Option<SpellId>,
+    pub rows: Rows,
     pub strength: Strength,
-    pub blow: Option<Blow>,
-    /// Who does it, and answers for a death it brings
-    /// ([`Vitals::hurt`](crate::game::characters::Vitals::hurt)); nobody for
-    /// a cloud's pulse, a trap or a device.
     pub by: Option<Entity>,
 }
 
 impl Strike {
-    /// Resolve the authored effects once. Landing reads the deed, never its table again.
-    pub fn new(rows: Rows, strength: Strength, by: Option<Entity>, content: &Catalogs) -> Self {
-        let spell = rows.spell();
-        let blow = match rows {
-            Rows::Blow(blow) => Some(blow),
-            _ => None,
-        };
-        let effects = rows
-            .effects(content)
-            .iter()
-            .cloned()
-            .filter_map(|row| applied::for_blow(row, blow))
-            .collect();
-        Self { effects, spell, strength, blow, by }
+    pub fn new(rows: Rows, strength: Strength, by: Option<Entity>) -> Self {
+        Self { rows, strength, by }
     }
 }
 
 /// A deed lands its row `row` on a victim, and then the next.
 pub(super) fn land_for_deed(world: &mut World, id: Entity, victim: Entity) -> Result {
-    let strike = world.get::<Deed>(id).ok_or("a deed in flight")?.strike.clone();
+    let strike = world.get::<Deed>(id).ok_or("a deed in flight")?.strike;
     let mut report = Impact::default();
     let result = land(world, &strike, victim, &mut report);
     if let Some(mut deed) = world.get_mut::<Deed>(id) {
@@ -79,7 +61,17 @@ pub(super) fn land(
     report: &mut Impact,
 ) -> Result {
     let mut previous = None;
-    for spec in strike.effects.iter().filter(|spec| spec.on != Whom::Party) {
+    let rows = strike.rows;
+    let mut index = 0;
+    while let Some(spec) = {
+        let content = world.resource::<Catalogs>();
+        let authored = rows.effects(content);
+        if index == authored.len() { rows.appended() } else { authored.get(index).cloned() }
+    } {
+        index += 1;
+        if spec.on == Whom::Party {
+            continue;
+        }
         match world.run_system_cached_with(weigh, (spec, strike, (victim, previous)))? {
             Weighed::Skip => {}
             Weighed::Missed => previous = Some(Outcome::Missed),
@@ -110,8 +102,8 @@ enum Weighed {
 }
 
 fn weigh(
-    (InRef(spec), InRef(strike), In((victim, previous))): (
-        InRef<EffectSpec>,
+    (In(spec), InRef(strike), In((victim, previous))): (
+        In<EffectSpec>,
         InRef<Strike>,
         In<(Entity, Option<Outcome>)>,
     ),
@@ -131,16 +123,18 @@ fn weigh(
 ) -> Result<Weighed> {
     let (vitals, level, standing, (resistances, immune, nature), member) = victims.get(victim)?;
     let kind = kinds.get(victim).ok().map(|kind| kind.0);
-    if !applied::is_for(spec, member, kind) {
+    let blow = strike.rows.blow();
+    let Some(spec) = applied::for_blow(spec, blow) else { return Ok(Weighed::Skip) };
+    if !applied::is_for(&spec, member, kind) {
         return Ok(Weighed::Skip);
     }
-    if applied::waits(spec, previous) {
+    if applied::waits(&spec, previous) {
         return Ok(Weighed::Missed);
     }
-    let spec = spec.clone().pick(&mut rng);
-    let spell = strike.spell.map(|id| &content.spells[id]);
+    let spec = spec.pick(&mut rng);
+    let spell = strike.rows.spell().map(|id| &content.spells[id]);
     let rolled = spec.roll.map_or(0, |roll| {
-        definitions::roll(roll, strike.strength, strike.blow.as_ref(), spell, &mut rng)
+        definitions::roll(roll, strike.strength, strike.rows.blow().as_ref(), spell, &mut rng)
     });
     let alive = !vitals.is_dead();
     let defended = defences::defend(
@@ -339,7 +333,8 @@ fn apply(
             let strength = strike.strength;
             let own = || {
                 strike
-                    .spell
+                    .rows
+                    .spell()
                     .map(|id| &content.spells[id])
                     .expect("only a spell's row is the spell's own")
             };
@@ -394,13 +389,25 @@ pub(super) fn lands_on_party(
     let mut deed = deeds.get_mut(id)?;
     let (party, mut inventory, roster) = party.into_inner();
     let victim = party;
-    let strike = deed.strike.clone();
+    let strike = deed.strike;
     let own = || {
-        strike.spell.map(|id| &content.spells[id]).expect("only a spell's row is the spell's own")
+        strike
+            .rows
+            .spell()
+            .map(|id| &content.spells[id])
+            .expect("only a spell's row is the spell's own")
     };
     let mut previous = None;
-    for spec in strike.effects.iter().filter(|row| row.on == Whom::Party) {
-        if applied::waits(spec, previous) {
+    for spec in strike
+        .rows
+        .effects(&content)
+        .iter()
+        .cloned()
+        .chain(strike.rows.appended())
+        .filter_map(|row| applied::for_blow(row, strike.rows.blow()))
+        .filter(|row| row.on == Whom::Party)
+    {
+        if applied::waits(&spec, previous) {
             previous = Some(Outcome::Missed);
             continue;
         }
@@ -408,8 +415,8 @@ pub(super) fn lands_on_party(
             definitions::roll(
                 roll,
                 strike.strength,
-                strike.blow.as_ref(),
-                strike.spell.map(|id| &content.spells[id]),
+                strike.rows.blow().as_ref(),
+                strike.rows.spell().map(|id| &content.spells[id]),
                 &mut rng,
             )
         });
