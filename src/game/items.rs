@@ -1632,34 +1632,6 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use enumset::EnumSet;
 
-    /// Alike stacks join up to the limit, the emptied one going; stacks the
-    /// party knows differently stay apart.
-    #[test]
-    fn alike_stacks_join_up_to_the_limit() {
-        let (mut world, _, _) = party();
-        let arrows = |world: &mut World, of, identified| {
-            let item = new(world, ARROWS, of);
-            world.get_mut::<Known>(item).unwrap().identified = identified;
-            item
-        };
-        let (quiver, more, strange) = (
-            arrows(&mut world, 70, true),
-            arrows(&mut world, 50, true),
-            arrows(&mut world, 5, false),
-        );
-        world.trigger(Stack { onto: quiver, from: more, limit: u16::MAX });
-        world.trigger(Stack { onto: quiver, from: strange, limit: u16::MAX });
-        world.flush();
-        let count = |world: &World, item| world.get::<Count>(item).map(|count| count.of);
-        assert_eq!((count(&world, quiver), count(&world, more)), (Some(100), Some(20)));
-        assert_eq!(count(&world, strange), Some(5), "not known alike");
-        let spare = arrows(&mut world, 30, true);
-        world.trigger(Stack { onto: spare, from: more, limit: u16::MAX });
-        world.flush();
-        assert_eq!(count(&world, spare), Some(50));
-        assert!(world.get_entity(more).is_err(), "an emptied stack is gone");
-    }
-
     use crate::content::characters::Profession;
     use crate::content::items::ItemCatalog;
     use crate::game::characters::born;
@@ -1762,8 +1734,16 @@ mod tests {
         assert_eq!(pack[..2], [Some(quiver), Some(more)]);
         let count = |world: &World, item| world.get::<Count>(item).unwrap().of;
         assert_eq!((count(&world, quiver), count(&world, more)), (100, 20));
+        let unknown = new(&mut world, ARROWS, 5);
+        world.get_mut::<Known>(unknown).unwrap().identified = false;
+        world.trigger(Give::to_member(unknown, member));
+        let alike = new(&mut world, ARROWS, 5);
+        world.trigger(Give::to_member(alike, member));
+        world.flush();
+        assert_eq!((count(&world, more), count(&world, unknown)), (25, 5));
+        assert!(world.get_entity(alike).is_err(), "an emptied stack is gone");
         // A full pack sends the next thing to the pool.
-        for _ in 2..PACK_SLOTS {
+        for _ in 3..PACK_SLOTS {
             let bow = new(&mut world, BOW, 1);
             world.trigger(Give { told: true, ..Give::to_member(bow, member) });
             world.flush();

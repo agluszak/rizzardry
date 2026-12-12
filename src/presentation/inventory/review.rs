@@ -10,15 +10,13 @@ use crate::game::items::{Cursed, Items};
 use crate::game::party::roster::PartyRoster;
 use crate::presentation::retail_controls::ControlSkin;
 use crate::presentation::retail_controls::FocusRing;
+use crate::presentation::retail_controls::button_art;
 use crate::presentation::screen_art::spawn_picture as picture;
 use crate::presentation::screen_art::visible_if;
-use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Selected;
-use bevy::ui_widgets::{
-    Activate, Button as UiButton, SelectedTab, Tab, TabList, tablist_self_update,
-};
+use bevy::ui_widgets::{Activate, SelectedTab, Tab, TabList, tablist_self_update};
 use bevy::ui_widgets::{SetSliderValue, SliderRange, SliderValue, SliderValueChange};
 use enumset::EnumSet;
 
@@ -148,14 +146,13 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
         };
         commands
             .spawn((
-                UiButton,
-                TabIndex(0),
                 super::ItemActionButton(action),
-                ControlSkin::new(base, base + 1, base + 2, base + 4, base + 3),
-                Picture { sheet: art.item_buttons.clone(), frame: base, bounds: Some(base), at },
+                button_art(
+                    art.item_buttons.clone(),
+                    at,
+                    ControlSkin::new(base, base + 1, base + 2, base + 4, base + 3),
+                ),
                 absolute(at, Vec2::new(44.0, 30.0)),
-                Pickable::default(),
-                FocusRing,
                 ChildOf(root),
             ))
             .observe(super::press_item_action);
@@ -202,15 +199,9 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
     let at = Vec2::new(318.0, -26.0);
     commands
         .spawn((
-            UiButton,
-            TabIndex(0),
-            Hovered::default(),
             InfoToggle,
-            ControlSkin::new(15, 17, 16, 19, 15),
-            Picture { sheet: art.combat_buttons.clone(), frame: 15, bounds: Some(15), at },
+            button_art(art.combat_buttons.clone(), at, ControlSkin::new(15, 17, 16, 19, 15)),
             absolute(at, Vec2::splat(20.0)),
-            Pickable::default(),
-            FocusRing,
             ChildOf(stats),
         ))
         .observe(toggle_info);
@@ -309,26 +300,19 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
         let at = Vec2::new(316.0, y);
         commands
             .spawn((
-                UiButton,
-                TabIndex(0),
-                Hovered::default(),
                 EffectButton(i),
-                ControlSkin::new(
-                    i * 5,
-                    i * 5 + 2,
-                    if i == 2 { 15 } else { i * 5 + 1 },
-                    if i == 2 { 17 } else { i * 5 + 4 },
-                    i * 5 + 3,
-                ),
-                Picture {
-                    sheet: art.effect_filters.clone(),
-                    frame: i * 5,
-                    bounds: Some(i * 5),
+                button_art(
+                    art.effect_filters.clone(),
                     at,
-                },
+                    ControlSkin::new(
+                        i * 5,
+                        i * 5 + 2,
+                        if i == 2 { 15 } else { i * 5 + 1 },
+                        if i == 2 { 17 } else { i * 5 + 4 },
+                        i * 5 + 3,
+                    ),
+                ),
                 absolute(at, Vec2::splat(24.0)),
-                Pickable::default(),
-                FocusRing,
                 ChildOf(stats),
             ))
             .observe(select_filter);

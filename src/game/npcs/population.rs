@@ -49,7 +49,7 @@ pub(super) fn initialize(
 /// A person is made: how they regard the party, the species their body is
 /// of, the character they are in the party if they can join it, and their
 /// stock if they keep one.
-fn spawn_record(
+pub(super) fn spawn_record(
     commands: &mut Commands,
     id: NpcId,
     content: &Catalogs,

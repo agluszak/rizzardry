@@ -2,19 +2,16 @@
 use super::creator_spells::{SpellArt, SpellOption};
 use crate::content::spells::{PowerChoice, SpellId, SpellText, Spellbook};
 use crate::content::ui::SpriteSheet;
-use crate::presentation::retail_controls::{ControlSkin, FocusRing, ScrollWheel, step_scrollbar};
+use crate::presentation::retail_controls::{ControlSkin, ScrollWheel, button_art, step_scrollbar};
 use crate::presentation::screen_art::{BitmapText, Picture, absolute, spawn_picture};
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input_focus::{
-    FocusCause, FocusedInput, InputFocus,
-    tab_navigation::{TabGroup, TabIndex},
-};
+use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, tab_navigation::TabGroup};
 use bevy::picking::{
     events::{PointerClick, PointerRelease},
     pointer::PointerButton,
 };
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button, ModalDialog};
+use bevy::ui_widgets::{Activate, ModalDialog};
 
 #[derive(Component)]
 pub(super) struct SpellInfo {
@@ -68,17 +65,11 @@ pub(super) fn open(
     spawn_picture(&mut commands, root, background, 0, Vec2::new(156., 90.));
     let close = commands
         .spawn((
-            Button,
-            TabIndex(0),
-            FocusRing,
-            ControlSkin::new(0, 1, 4, 4, 0),
-            Picture {
-                sheet: assets.load("retail://data/dialogs/popup_confirmationbuttons.sti"),
-                frame: 0,
-                at: Vec2::new(438., 350.),
-                bounds: Some(0),
-            },
-            Pickable::default(),
+            button_art(
+                assets.load("retail://data/dialogs/popup_confirmationbuttons.sti"),
+                Vec2::new(438., 350.),
+                ControlSkin::new(0, 1, 4, 4, 0),
+            ),
             ChildOf(root),
         ))
         .observe(move |_: On<Activate>, mut commands: Commands| {

@@ -364,7 +364,7 @@ mod tests {
             .insert_resource(Catalogs {
                 items: ItemCatalog(items),
                 npcs: NpcCatalog(vec![definition]),
-                species: MonsterCatalog(vec![Species::default()]),
+                species: MonsterCatalog(vec![Species { npc: Some(NpcId(0)), ..default() }]),
                 ..default()
             })
             .insert_resource(GameRng::seeded(1))
@@ -379,22 +379,14 @@ mod tests {
         let record = world
             .run_system_once(
                 |mut commands: Commands, content: Res<Catalogs>, mut rng: ResMut<GameRng>| {
-                    let record = commands
-                        .spawn((
-                            ActorId(NpcId(0)),
-                            Npc::from_definition(&content.npcs[NpcId(0)]),
-                            Whereabouts::AsPlaced,
-                            Shape(0),
-                        ))
-                        .id();
-                    companion(
+                    super::super::population::spawn_record(
                         &mut commands,
-                        record,
-                        content.npcs[NpcId(0)].character.as_ref().unwrap(),
+                        NpcId(0),
                         &content,
+                        1,
+                        0,
                         &mut rng,
-                    );
-                    record
+                    )
                 },
             )
             .unwrap();

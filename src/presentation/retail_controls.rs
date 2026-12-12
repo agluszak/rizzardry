@@ -166,7 +166,10 @@ pub fn text_viewport(
         .id()
 }
 
-pub(super) fn scroll_text(values: Query<&SliderValue>, mut lines: Query<(&ScrolledLines, &mut Node)>) {
+pub(super) fn scroll_text(
+    values: Query<&SliderValue>,
+    mut lines: Query<(&ScrolledLines, &mut Node)>,
+) {
     for (lines, mut node) in &mut lines {
         let Ok(value) = values.get(lines.slider) else { continue };
         let top = px(-value.0 * lines.line_height);
@@ -321,6 +324,19 @@ pub fn cancel_slider_drag(
         drag.dragging = false;
         captures.release(event.pointer.id);
     }
+}
+
+/// A button whose resting frame supplies its dimensions. Insert a Node
+/// separately when the authored hit rectangle differs from its art.
+pub fn button_art(sheet: Handle<SpriteSheet>, at: Vec2, skin: ControlSkin) -> impl Bundle {
+    (
+        Button,
+        TabIndex(0),
+        FocusRing,
+        Pickable::default(),
+        skin,
+        Picture { sheet, at, frame: skin.normal, bounds: Some(skin.normal) },
+    )
 }
 
 /// Compose the common retail appearance with a native button. The caller owns

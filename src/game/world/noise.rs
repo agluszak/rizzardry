@@ -7,7 +7,7 @@ use bevy_landmass::prelude::AgentTarget3d;
 use super::bidden::Orders;
 use super::facing;
 use super::hostility::Stance;
-use super::identify::{GroupMembers, Leads, MonsterGroup};
+use super::identify::{GroupMembers, Leader, Leads, MonsterGroup};
 use super::population::Monster;
 use super::pursuit::Charging;
 use super::search::Search;
@@ -133,8 +133,7 @@ const FARTHEST: f32 = 250.0;
 /// Once the leader has been to it, it is forgotten. Those fighting or
 /// charging do neither.
 pub(super) fn investigate(
-    mut groups: Query<(Entity, &GroupMembers, Option<&mut Heard>), With<MonsterGroup>>,
-    leading: Query<(), With<Leads>>,
+    mut groups: Query<(Entity, &GroupMembers, &Leader, Option<&mut Heard>), With<MonsterGroup>>,
     mut walkers: Query<
         (&Position, &mut AgentTarget3d, Has<Investigating>),
         (With<Monster>, Without<Combatant>, Without<Charging>),
@@ -150,18 +149,9 @@ pub(super) fn investigate(
     mut commands: Commands,
 ) {
     // The bounds of each closed door's prop.
-    let closed: Vec<(Vec3, Vec3)> = doors
-        .iter()
-        .filter(|(door, _)| !door.open)
-        .filter_map(|(_, children)| {
-            let boxes = children.iter().filter_map(|part| parts.get(part).ok());
-            boxes.map(|b| (b.min, b.max)).reduce(|(lo, hi), (min, max)| (lo.min(min), hi.max(max)))
-        })
-        .collect();
-    for (group, members, heard) in &mut groups {
-        let Some(leader) = members.iter().find(|&member| leading.contains(member)) else {
-            continue;
-        };
+    let mut closed = None;
+    for (group, members, leader, heard) in &mut groups {
+        let leader = leader.member();
         // Whether the way to it is walked, decided once, by the leader.
         let mut heard = heard;
         if let Some(heard) = heard.as_deref_mut()
@@ -173,15 +163,29 @@ pub(super) fn investigate(
                     archipelagos.get(navigation.archipelago_for(body.body.radius)).ok()
                 },
             );
-            let mut doors = 0;
+            let mut crossings = 0;
             let walked = archipelago.and_then(|archipelago| {
+                let closed = closed.get_or_insert_with(|| {
+                    doors
+                        .iter()
+                        .filter(|(door, _)| !door.open)
+                        .filter_map(|(_, children)| {
+                            children
+                                .iter()
+                                .filter_map(|part| parts.get(part).ok())
+                                .map(|b| (b.min, b.max))
+                                .reduce(|(lo, hi), (min, max)| (lo.min(min), hi.max(max)))
+                        })
+                        .collect::<Vec<_>>()
+                });
                 super::navigation::walk_segments(archipelago, from, heard.at, |from, to| {
-                    doors += closed.iter().any(|&(min, max)| crosses(from, to, min, max)) as u32;
+                    crossings +=
+                        closed.iter().any(|&(min, max)| crosses(from, to, min, max)) as u32;
                 })
             });
             let looked = (heard.reach * 1.5).min(FARTHEST);
             heard.walks = Some(walked.is_some_and(|distance| {
-                distance <= looked && distance + DOOR_COST * (doors as f32) < heard.reach
+                distance <= looked && distance + DOOR_COST * (crossings as f32) < heard.reach
             }));
         }
         let heard = heard.as_deref().copied();

@@ -287,8 +287,10 @@ fn root(commands: &mut Commands, state: Session) -> Entity {
     inner
 }
 #[derive(Component)]
-struct MenuItem {
-    index: usize,
+struct MenuItem(usize);
+
+#[derive(Component)]
+struct MenuArt {
     normal: Handle<SpriteSheet>,
     highlighted: Handle<SpriteSheet>,
     pressed: Handle<SpriteSheet>,
@@ -298,11 +300,8 @@ struct MenuItem {
 #[derive(Component, Clone, Default)]
 struct MenuInput;
 #[derive(InputAction)]
-#[action_output(bool)]
-struct MenuUp;
-#[derive(InputAction)]
-#[action_output(bool)]
-struct MenuDown;
+#[action_output(f32)]
+struct MenuMove;
 #[derive(InputAction)]
 #[action_output(bool)]
 struct MenuStart;
@@ -320,6 +319,12 @@ fn main_menu(mut commands: Commands, assets: Res<AssetServer>, mut focus: ResMut
     let highlighted = load("introtext_highlight");
     let pressed = load("introtext_depressed");
     let unavailable = load("introtext_unavailable");
+    commands.entity(root).insert(MenuArt {
+        normal: normal.clone(),
+        highlighted,
+        pressed,
+        unavailable: unavailable.clone(),
+    });
     spawn_picture(&mut commands, root, load("intro_bg_text"), 0, Vec2::ZERO);
     // Retail's hit rectangles are narrower than the shared artwork origin.
     for (frame, (x, y, width, action)) in [
@@ -339,13 +344,7 @@ fn main_menu(mut commands: Commands, assets: Res<AssetServer>, mut focus: ResMut
             Hovered::default(),
             absolute(Vec2::new(x, y), Vec2::new(width, 45.)),
             Pickable::default(),
-            MenuItem {
-                index: frame,
-                normal: normal.clone(),
-                highlighted: highlighted.clone(),
-                pressed: pressed.clone(),
-                unavailable: unavailable.clone(),
-            },
+            MenuItem(frame),
             ChildOf(root),
         ));
         if let Some(action) = action {
@@ -383,79 +382,57 @@ fn main_menu(mut commands: Commands, assets: Res<AssetServer>, mut focus: ResMut
         ChildOf({root})
         ContextPriority::<MenuInput>::new(1)
         Actions<MenuInput> [
-            InputBindingAction::<MenuUp>::new() ActionSettings { consume_input: true, require_reset: true } Bindings [ Binding(KeyCode::ArrowUp) ]
-            -- InputBindingAction::<MenuDown>::new() ActionSettings { consume_input: true, require_reset: true } Bindings [ Binding(KeyCode::ArrowDown) ]
+            InputBindingAction::<MenuMove>::new() ActionSettings { consume_input: true, require_reset: true } Bindings [ Binding(KeyCode::ArrowDown) -- Binding(KeyCode::ArrowUp) ~Negate::all() ]
             -- InputBindingAction::<MenuStart>::new() ActionSettings { consume_input: true, require_reset: true } Bindings [ Binding(KeyCode::KeyS) ]
             -- InputBindingAction::<MenuOptions>::new() ActionSettings { consume_input: true, require_reset: true } Bindings [ Binding(KeyCode::KeyO) ]
             -- InputBindingAction::<MenuExit>::new() ActionSettings { consume_input: true, require_reset: true } Bindings [ Binding(KeyCode::Escape) Binding(KeyCode::KeyX) Binding(KeyCode::KeyE) ]
         ]
         on(|_: On<Start<MenuOptions>>, mut menu: ResMut<NextState<MenuPage>>, mut screen: ResMut<NextState<Screen>>| {menu.set(MenuPage::Options);screen.set(Screen::Options);})
-        on(menu_up)
-        on(menu_down)
+        on(move_menu_focus)
         on(|_: On<Start<MenuStart>>, mut next: ResMut<NextState<Session>>| { next.set(Session::Creation); })
         on(|_: On<Start<MenuExit>>, mut exit: MessageWriter<AppExit>| { exit.write(AppExit::Success); })
     });
 }
 
 fn move_menu_focus(
-    forwards: bool,
-    focus: &mut InputFocus,
-    buttons: &Query<(Entity, &MenuItem), Without<InteractionDisabled>>,
+    event: On<Start<MenuMove>>,
+    mut focus: ResMut<InputFocus>,
+    buttons: Query<(Entity, &MenuItem), Without<InteractionDisabled>>,
 ) {
-    let mut entries: Vec<_> = buttons.iter().map(|(entity, item)| (item.index, entity)).collect();
+    let mut entries: Vec<_> = buttons.iter().map(|(entity, item)| (item.0, entity)).collect();
     entries.sort_unstable_by_key(|entry| entry.0);
     if entries.is_empty() {
         return;
     }
     let current = entries.iter().position(|(_, entity)| Some(*entity) == focus.get()).unwrap_or(0);
-    let next = if forwards {
-        (current + 1) % entries.len()
-    } else {
-        (current + entries.len() - 1) % entries.len()
-    };
-    focus.set(entries[next].1, bevy::input_focus::FocusCause::Navigated);
-}
-
-fn menu_up(
-    _: On<Start<MenuUp>>,
-    mut focus: ResMut<InputFocus>,
-    buttons: Query<(Entity, &MenuItem), Without<InteractionDisabled>>,
-) {
-    move_menu_focus(false, &mut focus, &buttons);
-}
-
-fn menu_down(
-    _: On<Start<MenuDown>>,
-    mut focus: ResMut<InputFocus>,
-    buttons: Query<(Entity, &MenuItem), Without<InteractionDisabled>>,
-) {
-    move_menu_focus(true, &mut focus, &buttons);
+    let offset = if event.value > 0.0 { 1 } else { entries.len() - 1 };
+    focus.set(
+        entries[(current + offset) % entries.len()].1,
+        bevy::input_focus::FocusCause::Navigated,
+    );
 }
 
 fn paint_menu(
     focus: Res<InputFocus>,
-    buttons: Query<(
-        Entity,
-        &MenuItem,
-        &Hovered,
-        Has<Pressed>,
-        Has<InteractionDisabled>,
-        &Children,
-    )>,
+    art: Single<&MenuArt>,
+    buttons: Query<
+        (Entity, &Hovered, Has<Pressed>, Has<InteractionDisabled>, &Children),
+        With<MenuItem>,
+    >,
     mut pictures: Query<&mut Picture>,
 ) {
-    let hovered_button = buttons.iter().find_map(|(entity, _, hovered, _, disabled, _)| {
+    let hovered_button = buttons.iter().find_map(|(entity, hovered, _, disabled, _)| {
         (hovered.get() && !disabled).then_some(entity)
     });
-    for (entity, item, hovered, pressed, disabled, children) in &buttons {
+    for (entity, hovered, pressed, disabled, children) in &buttons {
         let sheet = if disabled {
-            &item.unavailable
+            &art.unavailable
         } else if pressed {
-            &item.pressed
+            &art.pressed
         } else if hovered.get() || (hovered_button.is_none() && focus.get() == Some(entity)) {
-            &item.highlighted
+            &art.highlighted
         } else {
-            &item.normal
+            &art.normal
         };
         for child in children.iter() {
             if let Ok(mut picture) = pictures.get_mut(child)

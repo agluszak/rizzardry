@@ -781,7 +781,6 @@ fn draw_header_hands(
     content: If<Res<Catalogs>>,
     members: Query<(&crate::game::characters::Birth, &crate::game::actors::Armour)>,
     held: Items,
-    art: Res<InventoryArt>,
     mut parts: Query<(&HeaderHand, &mut Visibility, Option<&mut Picture>, Option<&mut BitmapText>)>,
 ) {
     let catalog = &content.items;
@@ -791,66 +790,44 @@ fn draw_header_hands(
         .and_then(|item| held.id(item))
         .is_some_and(|id| catalog[id].two_handed);
     for (part, mut visibility, picture, text) in &mut parts {
-        let mut source = None;
-        let mut path = None;
-        let mut value = None;
-        let mut shown = true;
-        match *part {
-            HeaderHand::Background => {
-                source = Some(Picture {
-                    sheet: art.column.clone(),
-                    frame: if two_handed { 2 } else { 0 },
-                    at: Vec2::new(129.0, 11.0),
-                    ..default()
-                })
-            }
-            HeaderHand::Hand(off) => {
-                shown = !(off && two_handed);
-                let slot = if off { EquipSlot::Secondary } else { EquipSlot::Primary };
-                let item = worn(slot).and_then(|item| held.id(item)).map(|id| &catalog[id]);
-                let (hand_path, frame, x) = if let Some(item) = item {
-                    (item.image.clone(), 2, 132.0)
+        let off = matches!(*part, HeaderHand::Hand(true) | HeaderHand::Count(true));
+        let item = worn(if off { EquipSlot::Secondary } else { EquipSlot::Primary });
+        visibility.set_if_neq(visible_if(!(off && two_handed)));
+        match (*part, picture, text) {
+            (HeaderHand::Background, Some(mut picture), _) => {
+                picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(if two_handed {
+                    2
                 } else {
-                    (
+                    0
+                });
+            }
+            (HeaderHand::Hand(_), Some(mut picture), _) => {
+                let (path, frame, x) = match item.and_then(|e| held.id(e)) {
+                    Some(id) => (crate::content::paths::retail(&catalog[id].image), 2, 132.),
+                    None => (
                         format!(
-                            "data/main interface/{}.sti",
+                            "retail://data/main interface/{}.sti",
                             empty_hands(birth.race)[usize::from(off)]
                         ),
                         0,
-                        133.0,
-                    )
+                        133.,
+                    ),
                 };
-                path = Some(crate::content::paths::retail(&hand_path));
-                source = Some(Picture {
-                    sheet: default(),
-                    frame,
-                    at: Vec2::new(x, if off { 58.0 } else { 34.0 }),
-                    ..default()
-                });
-            }
-            HeaderHand::Count(off) => {
-                shown = !(off && two_handed);
-                let slot = if off { EquipSlot::Secondary } else { EquipSlot::Primary };
-                value = Some(
-                    worn(slot)
-                        .and_then(|item| held.count(item))
-                        .map_or_else(String::new, |count| count.to_string()),
-                );
-            }
-            HeaderHand::Armour => value = Some(armour.average.to_string()),
-        }
-        visibility.set_if_neq(visible_if(shown));
-        if let (Some(mut picture), Some(mut source)) = (picture, source) {
-            if let Some(path) = path {
                 show_sheet(&mut picture, &assets, path);
-                source.sheet = picture.sheet.clone();
+                picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(frame);
+                picture.reborrow().map_unchanged(|p| &mut p.at.x).set_if_neq(x);
             }
-            picture.set_if_neq(source);
-        }
-        if let (Some(mut text), Some(value)) = (text, value)
-            && text.value != value
-        {
-            text.value = value;
+            (HeaderHand::Count(_), _, Some(mut text)) => {
+                let value =
+                    item.and_then(|e| held.count(e)).map_or_else(String::new, |n| n.to_string());
+                text.reborrow().map_unchanged(|text| &mut text.value).set_if_neq(value);
+            }
+            (HeaderHand::Armour, _, Some(mut text)) => {
+                text.reborrow()
+                    .map_unchanged(|text| &mut text.value)
+                    .set_if_neq(armour.average.to_string());
+            }
+            _ => {}
         }
     }
 }

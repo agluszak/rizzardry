@@ -4,17 +4,13 @@ use crate::content::characters::{Attribute, Skill};
 use crate::content::ui::SpriteSheet;
 use crate::game::characters::governing;
 use crate::game::party::roster::PartyRoster;
+use crate::presentation::screen_art::BitmapText;
 use crate::presentation::screen_art::spawn_picture as image;
-use crate::presentation::screen_art::{BitmapText, Picture};
-use bevy::input_focus::{
-    FocusCause, InputFocus,
-    tab_navigation::{TabGroup, TabIndex},
-};
+use bevy::input_focus::{FocusCause, InputFocus, tab_navigation::TabGroup};
 use bevy::picking::events::PointerClick;
-use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button, ModalDialog, SelectedTab};
+use bevy::ui_widgets::{Activate, ModalDialog, SelectedTab};
 use bevy_enhanced_input::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -173,14 +169,12 @@ pub(super) fn open_info(
     let at = Vec2::new(438.0, 335.0);
     let close_button = commands
         .spawn((
-            Button,
-            TabIndex(0),
-            Hovered::default(),
             CloseButton,
-            crate::presentation::retail_controls::FocusRing,
-            crate::presentation::retail_controls::ControlSkin::new(0, 1, 4, 4, 0),
-            Pickable::default(),
-            Picture { sheet: art.info_buttons.clone(), frame: 0, at, bounds: Some(0) },
+            crate::presentation::retail_controls::button_art(
+                art.info_buttons.clone(),
+                at,
+                crate::presentation::retail_controls::ControlSkin::new(0, 1, 4, 4, 0),
+            ),
             absolute(at, Vec2::splat(30.0)),
             ChildOf(root),
         ))

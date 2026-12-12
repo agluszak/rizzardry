@@ -190,17 +190,11 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         let path = if answer.is_some() { "popup_confirmationbuttons" } else { "popup_splititem" };
         let button = world
             .spawn((
-                Button,
-                FocusRing,
-                TabIndex(0),
-                Pickable::default(),
-                Picture {
-                    sheet: assets.load(format!("retail://data/dialogs/{path}.sti")),
-                    frame: first,
+                crate::presentation::retail_controls::button_art(
+                    assets.load(format!("retail://data/dialogs/{path}.sti")),
                     at,
-                    bounds: Some(first),
-                },
-                ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
+                    ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
+                ),
                 ChildOf(panel),
             ))
             .observe(move |_: On<Activate>, mut commands: Commands| {

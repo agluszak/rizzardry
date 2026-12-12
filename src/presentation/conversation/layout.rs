@@ -1,5 +1,6 @@
 //! Retained retail conversation layout and its input observers.
 use super::*;
+use crate::presentation::retail_controls::button_art;
 
 fn bitmap(world: &mut World, parent: Entity, value: String, width: f32) -> Entity {
     let font = world
@@ -39,28 +40,23 @@ fn panel(world: &mut World, parent: Entity, at: Vec2, size: Vec2, frame: usize) 
     picture(world, e, "npc_bottompanel", frame, Vec2::ZERO);
     e
 }
-fn button(world: &mut World, parent: Entity, text: &str) -> Entity {
+fn action(world: &mut World, parent: Entity, text: &str, at: Vec2, size: Vec2) -> Entity {
     let e = world
         .spawn((
             Button,
             FocusRing,
             TabIndex(0),
-            Node { min_height: px(12), flex_shrink: 0.0, ..default() },
+            Node {
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..absolute(at, size)
+            },
+            bevy::picking::hover::Hovered::default(),
             ChildOf(parent),
         ))
         .id();
-    bitmap(world, e, text.into(), 0.0);
-    e
-}
-fn action(world: &mut World, parent: Entity, text: &str, at: Vec2, size: Vec2) -> Entity {
-    let e = button(world, parent, text);
-    let mut node = absolute(at, size);
-    node.justify_content = JustifyContent::Center;
-    node.align_items = AlignItems::Center;
-    world.entity_mut(e).insert(node);
-    if let Some(label) = world.get::<Children>(e).and_then(|c| c.first().copied()) {
-        world.entity_mut(label).insert(ZIndex(1));
-    }
+    let label = bitmap(world, e, text.into(), 0.0);
+    world.entity_mut(label).insert(ZIndex(1));
     let frames = if size == Vec2::new(67., 16.) {
         Some((10, 12, 11))
     } else if size == Vec2::new(123., 16.) {
@@ -74,7 +70,6 @@ fn action(world: &mut World, parent: Entity, text: &str, at: Vec2, size: Vec2) -
     }
     // Normal button wells are already in the panel artwork; avoid scaling
     // a pressed-state sprite into an unrelated control's hit rectangle.
-    world.entity_mut(e).insert(bevy::picking::hover::Hovered::default());
     e
 }
 fn scroll_arrows(world: &mut World, parent: Entity, target: Entity, at: Vec2, gap: f32) {
@@ -83,17 +78,11 @@ fn scroll_arrows(world: &mut World, parent: Entity, target: Entity, at: Vec2, ga
     for (dy, step, first) in [(0., -1., 20), (gap, 1., 25)] {
         world
             .spawn((
-                Button,
-                FocusRing,
-                TabIndex(0),
-                Picture {
-                    sheet: sheet.clone(),
-                    frame: first,
-                    at: at + Vec2::Y * dy,
-                    bounds: Some(first),
-                },
-                ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
-                Pickable::default(),
+                button_art(
+                    sheet.clone(),
+                    at + Vec2::Y * dy,
+                    ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
+                ),
                 ChildOf(parent),
             ))
             .observe(move |_: On<Activate>, mut scrolls: Query<&mut ScrollPosition>| {
@@ -258,30 +247,19 @@ fn build_actions(world: &mut World, group: Entity, trade: bool) {
             let first = i * 5;
             let x = [7., 25., 43., 62., 80., 98.][i];
             world.spawn((
-                Button,
-                FocusRing,
-                TabIndex(0),
                 filter,
-                Pickable::default(),
-                Picture {
-                    sheet: sheet.clone(),
-                    frame: first,
-                    at: Vec2::new(x, 70.),
-                    bounds: Some(first),
-                },
-                ControlSkin::new(first, first + 2, first + 1, first + 4, first + 3),
+                button_art(
+                    sheet.clone(),
+                    Vec2::new(x, 70.),
+                    ControlSkin::new(first, first + 2, first + 1, first + 4, first + 3),
+                ),
                 ChildOf(left),
             ));
         }
         let sheet =
             world.resource::<AssetServer>().load("retail://data/npc interaction/npc_buttons.sti");
         world.spawn((
-            Button,
-            FocusRing,
-            TabIndex(0),
-            Pickable::default(),
-            Picture { sheet, frame: 0, at: Vec2::new(114., 71.), bounds: Some(0) },
-            ControlSkin::new(0, 1, 4, 2, 3),
+            button_art(sheet, Vec2::new(114., 71.), ControlSkin::new(0, 1, 4, 2, 3)),
             ModeFocus(true),
             Mode(self::Mode::Talk),
             ChildOf(left),
@@ -304,20 +282,14 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     world.get_mut::<BitmapText>(price).unwrap().justify = bevy::text::Justify::Right;
     world
         .spawn((
-            Button,
-            FocusRing,
-            TabIndex(0),
             QuantityControl,
-            Pickable::default(),
-            Picture {
-                sheet: world
+            button_art(
+                world
                     .resource::<AssetServer>()
                     .load("retail://data/npc interaction/npc_buttons.sti"),
-                frame: 30,
-                at: Vec2::new(53., 54.),
-                bounds: Some(30),
-            },
-            ControlSkin::new(30, 31, 34, 32, 33),
+                Vec2::new(53., 54.),
+                ControlSkin::new(30, 31, 34, 32, 33),
+            ),
             ChildOf(right),
         ))
         .observe(move |_: On<Activate>, mut commands: Commands| {
@@ -397,10 +369,10 @@ fn build_topics(world: &mut World, group: Entity) {
         .spawn((
             absolute(Vec2::new(476., 283.), Vec2::new(141., 18.)),
             BackgroundColor(Color::BLACK),
+            TopicList,
             ChildOf(group),
         ))
         .id();
-    world.entity_mut(topics).insert(TopicList);
     let rows = world
         .spawn((
             ScrollArea,
@@ -414,10 +386,11 @@ fn build_topics(world: &mut World, group: Entity) {
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
+            TopicRows,
+            ZIndex(1),
             ChildOf(topics),
         ))
         .id();
-    world.entity_mut(rows).insert((TopicRows, ZIndex(1)));
     scroll_arrows(world, topics, rows, Vec2::new(126., 3.), 8.);
     let filters = panel(world, group, Vec2::new(476., 303.), Vec2::new(141., 55.), 5);
     let sort =
@@ -491,12 +464,11 @@ fn build_topics(world: &mut World, group: Entity) {
                 .load("retail://data/npc interaction/npc_buttons.sti");
             world
                 .spawn((
-                    Button,
-                    FocusRing,
-                    TabIndex(0),
-                    Pickable::default(),
-                    Picture { sheet, frame, at, bounds: Some(frame) },
-                    ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
+                    button_art(
+                        sheet,
+                        at,
+                        ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
+                    ),
                     ChildOf(input_panel),
                 ))
                 .id()
@@ -600,12 +572,11 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
                 ChildOf(centre),
             ))
             .id();
+        scroll_arrows(world, centre, list, Vec2::new(298., 4.), 71.);
         if trade {
             world.entity_mut(list).insert(TradeList);
-            scroll_arrows(world, centre, list, Vec2::new(298., 4.), 71.);
         } else {
             world.entity_mut(list).insert(Summary);
-            scroll_arrows(world, centre, list, Vec2::new(298., 4.), 71.);
             let overlay = world
                 .spawn((
                     ChoiceOverlay,
@@ -632,7 +603,6 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
                     ChildOf(overlay),
                 ))
                 .id();
-            let assets = world.resource::<AssetServer>().clone();
             crate::presentation::screen_art::spawn_dialog_frame(
                 &mut world.commands(),
                 &assets,

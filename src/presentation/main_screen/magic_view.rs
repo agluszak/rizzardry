@@ -174,10 +174,8 @@ pub(super) struct RealmIcon(Realm);
 #[derive(Component, Clone, Copy)]
 pub(super) struct Row(usize, Option<Source>);
 
-#[derive(Component, Clone, Copy)]
-pub(super) struct RowText(usize);
-#[derive(Component, Clone, Copy)]
-pub(super) struct RowCost(usize);
+#[derive(Component)]
+pub(super) struct RowLabel(usize, bool);
 #[derive(Component, Clone, Copy)]
 pub(super) struct Pip(u32);
 #[derive(Component)]
@@ -334,21 +332,11 @@ fn spawn_view(
             .spawn((Picture { sheet: sheet.clone(), frame, at, bounds: None }, ChildOf(root)))
             .id()
     };
-    let button = |commands: &mut Commands,
-                  sheet: &Handle<SpriteSheet>,
-                  at: Vec2,
-                  size: Vec2,
-                  skin: ControlSkin| {
+    let button = |commands: &mut Commands, sheet: &Handle<SpriteSheet>, at, size, skin| {
         commands
             .spawn((
-                UiButton,
-                TabIndex(0),
-                FocusRing,
-                Hovered::default(),
-                skin,
-                Picture { sheet: sheet.clone(), frame: skin.normal, at, bounds: None },
+                crate::presentation::retail_controls::button_art(sheet.clone(), at, skin),
                 absolute(at, size),
-                Pickable::default(),
                 ChildOf(root),
             ))
             .id()
@@ -366,7 +354,7 @@ fn spawn_view(
     let rows_at = if items { Vec2::new(168.0, 366.0) } else { Vec2::new(234.0, 366.0) };
     let rows_width = if items { 284.0 } else { 162.0 };
     // The view's first focus: its cancel button, which every view has.
-    let cancel = if items {
+    if items {
         commands
             .spawn((
                 UiButton,
@@ -404,15 +392,6 @@ fn spawn_view(
             Visibility::Hidden,
             ChildOf(root),
         ));
-        let cancel = button(
-            commands,
-            &art.cancel,
-            Vec2::new(584.0, 364.0),
-            Vec2::splat(27.0),
-            ControlSkin::new(4, 5, 6, 6, 7),
-        );
-        commands.entity(cancel).observe(cancel_view);
-        cancel
     } else {
         for (frame, x) in [(0, 23.0), (1, 230.0), (2, 420.0)] {
             picture(commands, &art.spell_panels, frame, Vec2::new(x, 358.0));
@@ -466,16 +445,15 @@ fn spawn_view(
             text(art, Vec2::new(434.0, 371.0), 34.0, bevy::text::Justify::Center),
             ChildOf(root),
         ));
-        let cancel = button(
-            commands,
-            &art.cancel,
-            Vec2::new(570.0, 364.0),
-            Vec2::splat(27.0),
-            ControlSkin::new(4, 5, 6, 6, 7),
-        );
-        commands.entity(cancel).observe(cancel_view);
-        cancel
-    };
+    }
+    let cancel = button(
+        commands,
+        &art.cancel,
+        Vec2::new(if items { 584.0 } else { 570.0 }, 364.0),
+        Vec2::splat(27.0),
+        ControlSkin::new(4, 5, 6, 6, 7),
+    );
+    commands.entity(cancel).observe(cancel_view);
     for i in 0..ROWS {
         let at = rows_at + Vec2::Y * ROW_HEIGHT * i as f32;
         commands
@@ -490,9 +468,9 @@ fn spawn_view(
                 ChildOf(root),
             ))
             .observe(choose_row);
-        commands.spawn((RowText(i), text(art, at, rows_width, left), ChildOf(root)));
+        commands.spawn((RowLabel(i, false), text(art, at, rows_width, left), ChildOf(root)));
         commands.spawn((
-            RowCost(i),
+            RowLabel(i, true),
             text(art, at, rows_width, bevy::text::Justify::Right),
             ChildOf(root),
         ));
@@ -692,14 +670,13 @@ pub(super) fn draw_magic_view(
     ),
     mut captions: Query<
         &mut BitmapText,
-        (With<Caption>, Without<CostLabel>, Without<RowText>, Without<RowCost>, Without<RealmText>),
+        (With<Caption>, Without<CostLabel>, Without<RowLabel>, Without<RealmText>),
     >,
     mut parts: ParamSet<(
-        Query<(&RealmButton, Has<Selected>, Entity)>,
+        Query<(&RealmButton, Has<Selected>, Entity, Has<bevy::ui::InteractionDisabled>)>,
         Query<(&RealmText, &mut BitmapText)>,
         Query<(&mut Row, &mut Visibility, &Hovered)>,
-        Query<(&RowText, &mut BitmapText)>,
-        Query<(&RowCost, &mut BitmapText)>,
+        Query<(&RowLabel, &mut BitmapText)>,
         Query<(&Pip, &Hovered, &mut Picture, &mut Visibility), (Without<Row>, Without<RealmIcon>)>,
         Query<&mut BitmapText, With<CostLabel>>,
         Query<
@@ -723,7 +700,7 @@ pub(super) fn draw_magic_view(
         if view.realm.is_none() {
             view.realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
         }
-        for (button, selected, entity) in &parts.p0() {
+        for (button, selected, entity, disabled) in &parts.p0() {
             let wanted = view.realm == Some(button.0);
             crate::presentation::retail_controls::set_selected(
                 &mut commands,
@@ -735,7 +712,7 @@ pub(super) fn draw_magic_view(
                 &mut commands,
                 entity,
                 points.most(button.0) > 0,
-                false,
+                disabled,
             );
         }
         let step = (time.elapsed_secs() / 0.05) as usize;
@@ -793,26 +770,19 @@ pub(super) fn draw_magic_view(
         }
     };
     for (row, mut label) in &mut parts.p3() {
-        let (value, colour) = offers
-            .get(row.0 + offset)
-            .map_or((String::new(), None), |o| (sources.label(o, items), palette(row.0, o)));
-        if label.value != value {
-            label.value = value;
-        }
-        if label.palette != colour {
-            label.palette = colour;
-        }
-    }
-    for (row, mut label) in &mut parts.p4() {
-        let (value, colour) = offers.get(row.0 + offset).map_or((String::new(), None), |o| {
-            (if view.items { String::new() } else { o.spell.cost.to_string() }, palette(row.0, o))
-        });
-        if label.value != value {
-            label.value = value;
-        }
-        if label.palette != colour {
-            label.palette = colour;
-        }
+        let (value, colour) = offers.get(row.0 + offset).map_or_else(
+            || (String::new(), None),
+            |offer| {
+                let value = match (row.1, view.items) {
+                    (false, _) => sources.label(offer, items),
+                    (true, false) => offer.spell.cost.to_string(),
+                    (true, true) => String::new(),
+                };
+                (value, palette(row.0, offer))
+            },
+        );
+        label.reborrow().map_unchanged(|label| &mut label.value).set_if_neq(value);
+        label.reborrow().map_unchanged(|label| &mut label.palette).set_if_neq(colour);
     }
     let spell = offers.iter().find(|o| chosen(o)).map(|o| o.spell);
     // Pips: as many lit as the chosen power, rated by failure chance;
@@ -820,7 +790,7 @@ pub(super) fn draw_magic_view(
     if !view.items {
         let trained = figures.get(view.caster).ok();
         let affordable = spell.map_or(0, |spell| affordable(spell, points));
-        for (pip, hovered, mut picture, mut visibility) in &mut parts.p5() {
+        for (pip, hovered, mut picture, mut visibility) in &mut parts.p4() {
             let index = pip.0 as usize;
             let shown = match (pip.0, spell.map(|s| s.power)) {
                 (7, Some(PowerChoice::ChosenOrRepeat)) => context != UseContext::Combat,
@@ -862,7 +832,7 @@ pub(super) fn draw_magic_view(
             (Some(spell), Some(power)) => spell.cost_at(power).to_string(),
             _ => String::new(),
         };
-        for mut label in &mut parts.p6() {
+        for mut label in &mut parts.p5() {
             if label.value != cost {
                 label.value.clone_from(&cost);
             }
@@ -873,7 +843,7 @@ pub(super) fn draw_magic_view(
             .and_then(Source::item)
             .and_then(|s| sources.held.id(s))
             .map(|id| &items[id]);
-        for (mut picture, mut visibility) in &mut parts.p7() {
+        for (mut picture, mut visibility) in &mut parts.p6() {
             visibility.set_if_neq(visible_if(icon.is_some()));
             if let Some(definition) = icon {
                 let sheet = assets.load(crate::content::paths::retail(&definition.image));

@@ -72,9 +72,6 @@ pub struct PartySlot {
 }
 
 #[derive(Component)]
-pub struct PartyWidgetsBuilt;
-
-#[derive(Component)]
 pub struct PartyMemberView {
     member: Entity,
     portrait: bool,
@@ -116,8 +113,21 @@ fn part_picture(kind: Part, at: Vec2) -> impl Scene {
 #[derive(Component, Clone, Default)]
 pub struct Splats;
 
-pub fn portraits() -> impl SceneList {
-    (0..8_usize).map(|slot| bsn! { @layer() SlotPortrait({slot}) }).collect::<Vec<_>>()
+pub fn portraits(assets: &AssetServer) -> impl SceneList {
+    let back = assets.load(crate::content::paths::sheet("main interface/pback"));
+    let dragon = assets.load(crate::content::paths::sheet("main interface/dragons"));
+    (0..8_usize)
+        .map(|slot| {
+            let y = row_y(slot);
+            let x = menu_x(slot);
+            bsn! { @layer() SlotPortrait({slot}) Children [
+                @layer() template(move |_| Ok(EmptySlot(slot))) Children [
+                    @picture(back.clone(), 0, Vec2::new(x + 20., y))
+                    -- @picture(dragon.clone(), 0, Vec2::new(x + 23., y))
+                ]
+            ] }
+        })
+        .collect::<Vec<_>>()
 }
 
 pub fn slots() -> impl SceneList {
@@ -133,12 +143,11 @@ pub fn build_party_parts(
     mut commands: Commands,
     layout: Res<ScreenLayout>,
     art: Res<MainScreenArt>,
-    assets: Res<AssetServer>,
     slots: PortraitSlots,
     members: Query<(), With<crate::game::party::roster::PartyMember>>,
     views: Query<(Entity, &PartyMemberView, &ChildOf)>,
     roots: Query<
-        (Entity, Option<&PartySlot>, Option<&SlotPortrait>, Has<PartyWidgetsBuilt>),
+        (Entity, Option<&PartySlot>, Option<&SlotPortrait>),
         Or<(With<PartySlot>, With<SlotPortrait>)>,
     >,
 ) {
@@ -148,19 +157,8 @@ pub fn build_party_parts(
             commands.entity(entity).despawn();
         }
     }
-    for (root, overlay, portrait, built) in &roots {
+    for (root, overlay, portrait) in &roots {
         let slot = overlay.map_or_else(|| portrait.unwrap().0, |slot| slot.slot);
-        if portrait.is_some() && !built {
-            commands.entity(root).insert(PartyWidgetsBuilt);
-            let back = assets.load(crate::content::paths::sheet("main interface/pback"));
-            let dragon = assets.load(crate::content::paths::sheet("main interface/dragons"));
-            commands
-                .spawn_scene(bsn! { @layer() template(move |_| Ok(EmptySlot(slot))) Children [
-                    @picture(back,0,Vec2::new(menu_x(slot)+20.,row_y(slot)))
-                    -- @picture(dragon,0,Vec2::new(menu_x(slot)+23.,row_y(slot)))
-                ] })
-                .insert(ChildOf(root));
-        }
         let Some(member) = slots.member(slot).filter(|e| members.contains(*e)) else {
             continue;
         };

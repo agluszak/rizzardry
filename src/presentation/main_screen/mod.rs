@@ -281,6 +281,7 @@ fn update_frame(
 /// Build once. Decorations may be hidden, but controls retain their identities.
 fn build_frame(
     mut commands: Commands,
+    assets: Res<AssetServer>,
     layout: Res<ScreenLayout>,
     art: Res<MainScreenArt>,
     screens: Query<(), With<MainScreen>>,
@@ -327,7 +328,7 @@ fn build_frame(
         Children [
             @screen() Pickable::IGNORE Children [
                 {masks}
-                -- @layer() template(|_| Ok(FrameVisibility::Closed(true))) Children [{party::portraits()}]
+                -- @layer() template(|_| Ok(FrameVisibility::Closed(true))) Children [{party::portraits(&assets)}]
                 -- {columns}
                 -- {parts}
                 -- {party::slots()}
