@@ -13,7 +13,7 @@ use crate::{
         world::{
             level::{LevelOwned, PlayedLevel},
             obstacles::WorldObstacles,
-            particles::{EmissionSpent, Emitter},
+            particles::Emitter,
         },
     },
 };
@@ -47,22 +47,18 @@ pub(super) fn plugin(app: &mut App) {
     let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Rectangle::new(1.0, 1.0));
     // Sprites inherit visibility through their particle from the emitter.
     app.register_required_components::<Emitter, Visibility>();
-    app.insert_resource(ParticleMesh(mesh)).add_observer(track_emission).add_systems(
+    app.register_required_components::<Emitter, Emission>();
+    app.insert_resource(ParticleMesh(mesh)).add_systems(
         Update,
         (
             move_particles,
             // Settled before a departing level is set aside.
-            emit_particles.before(crate::game::world::particles::switch_off_spent),
+            emit_particles.before(crate::game::GameplaySet::LevelActivation),
             attach_sprites,
             animate_particles,
         )
             .chain(),
     );
-}
-
-/// An emitter's births are counted from its arrival.
-fn track_emission(add: On<Add<Emitter>>, mut commands: Commands) {
-    commands.entity(add.entity).insert(Emission::default());
 }
 
 fn expired(lifetime: &ParticleLifetime, age: Duration) -> bool {
@@ -138,17 +134,16 @@ fn move_particles(
 fn emit_particles(
     time: Res<Time<Virtual>>,
     definitions: PlayedLevel,
-    mut emitters: Query<(Entity, &LevelOwned, &Emitter, &mut Emission, Option<&Children>)>,
+    mut emitters: Query<(Entity, &LevelOwned, &mut Emitter, &mut Emission, Option<&Children>)>,
     particles: Query<&Particle>,
     party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     mut rng: ResMut<PresentationRng>,
-    mut spent_emitters: MessageWriter<EmissionSpent>,
     mut commands: Commands,
 ) {
     let eye = party.map(|party| PartyBody::eye(*party));
     let now = time.elapsed();
-    for (entity, owner, emitter, mut emission, produced) in &mut emitters {
-        let Some(config) = config(&definitions, owner, emitter) else { continue };
+    for (entity, owner, mut emitter, mut emission, produced) in &mut emitters {
+        let Some(config) = config(&definitions, owner, &emitter) else { continue };
         if !emitter.emitting() || matches!(config.emission, ParticleEmission::None) {
             emission.last = None;
             continue;
@@ -158,7 +153,7 @@ fn emit_particles(
         };
         // Its births spent, it is switched off (retail `SubmitToRenderer`).
         if spent(&emission) {
-            spent_emitters.write(EmissionSpent(entity));
+            emitter.set_active(false);
             continue;
         }
         // Turned on: its schedule starts now (retail `SetActive`).
@@ -263,7 +258,7 @@ fn emit_particles(
         // The final birth spends it in the same update (retail
         // `SubmitToRenderer` checks right after `Update`).
         if spent(&emission) {
-            spent_emitters.write(EmissionSpent(entity));
+            emitter.set_active(false);
         }
     }
 }

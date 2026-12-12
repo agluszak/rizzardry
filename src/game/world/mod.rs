@@ -91,7 +91,6 @@ impl Plugin for WorldPlugin {
             .add_message::<items::TakeItem>()
             .add_message::<items::DropHeld>()
             .add_message::<population::Birth>()
-            .add_message::<particles::EmissionSpent>()
             .add_message::<crate::game::automap::CommitNote>()
             .add_plugins((interaction::plugin, encounters::plugin, triggers::plugin))
             .add_observer(interaction::end_attempts)
@@ -115,7 +114,6 @@ impl Plugin for WorldPlugin {
                         .chain()
                         .after(GameplaySet::Bodies)
                         .before(GameplaySet::Combat),
-                    particles::switch_off_spent.before(GameplaySet::LevelActivation),
                     population::give_birth.run_if(level::level_active).before(GameplaySet::Combat),
                     population::come.run_if(level::level_active).before(GameplaySet::Combat),
                     search::toggle_search.run_if(level::level_active).after(level::activate_level),
