@@ -108,8 +108,14 @@ pub(super) enum SearchAs {
 #[derive(Clone, Copy)]
 struct Way {
     arm: usize,
-    mode: AttackMode,
     target: Entity,
+    modes: enumset::EnumSet<AttackMode>,
+}
+
+enum Search {
+    Strike(Attack),
+    Wait,
+    Nobody { evaded: bool, nearest: Option<Entity> },
 }
 
 fn practise(
@@ -144,82 +150,98 @@ pub(super) fn begin(
             SearchAs::Monster => false,
             SearchAs::Member { fellows } | SearchAs::Insane { member: fellows } => fellows,
         };
-        let (found, evaded, nearest) =
-            world.run_system_cached_with(seek, (actor, stance, fellows))?;
-        match (found, as_actor) {
-            (Some((slot, ways)), how) => {
-                match how {
+        let search = world.run_system_cached_with(seek, (actor, stance, fellows, fights))?;
+        match search {
+            Search::Strike(_) | Search::Wait => {
+                match as_actor {
                     SearchAs::Member { .. } => {
                         let (): () =
                             world.run_system_cached_with(super::other_set::found, actor)?;
                     }
                     SearchAs::Insane { .. } => {
-                        world.run_system_cached_with(super::action::turned_berserk, actor)?
+                        world.run_system_cached_with(super::action::turned_berserk, actor)?;
                     }
                     SearchAs::Monster => {}
                 }
-                let (): () =
-                    world.run_system_cached_with(pick, (actor, fights, stance, slot, ways))?;
+                let (): () = match search {
+                    Search::Strike(attack) => {
+                        world.run_system_cached_with(open, (attack, stance))?
+                    }
+                    _ => world.run_system_cached_with(wait, actor)?,
+                };
             }
-            (None, SearchAs::Monster) => {
-                let (): () = world.run_system_cached_with(close_in, (actor, nearest))?;
-            }
-            (None, SearchAs::Member { .. }) => {
-                let (): () = world
-                    .run_system_cached_with(super::other_set::nobody, (actor, fights, evaded))?;
-            }
-            (None, SearchAs::Insane { .. }) => {
-                world.run_system_cached_with(super::action::fit_instead, (actor, evaded))?;
-            }
+            Search::Nobody { evaded, nearest } => match as_actor {
+                SearchAs::Monster => {
+                    let (): () = world.run_system_cached_with(close_in, (actor, nearest))?;
+                }
+                SearchAs::Member { .. } => {
+                    let (): () = world.run_system_cached_with(
+                        super::other_set::nobody,
+                        (actor, fights, evaded),
+                    )?;
+                }
+                SearchAs::Insane { .. } => {
+                    world.run_system_cached_with(super::action::fit_instead, (actor, evaded))?;
+                }
+            },
         }
         Ok(())
     });
 }
 
-/// Whom it looks for among the living combatants, or its maker's fellow
-/// members. Anyone not under orders misses a party member with chance
-/// `Stealth * 75 / 100` percent.
+/// Search in hand order. Ordered actors prefer healthy targets within the
+/// party's reach and then the nearest; monsters weigh each viable mode
+/// equally, alongside waiting when allowed. Roll Stealth once per target.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn seek(
-    In((actor, seeks, fellows)): In<(Entity, Stance, bool)>,
+    In((actor, seeks, fellows, fights)): In<(Entity, Stance, bool, Fights)>,
     mut commands: Commands,
     actors: Query<(Allegiances, Has<Ordered>)>,
-    candidates: Query<(&Vitals, Allegiances, &Skills)>,
+    candidates: Query<(&Vitals, Allegiances, &Skills, &Conditions, Option<&Arms>)>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     roster: Single<&PartyRoster>,
-    weapons: Query<(Option<&AttacksLeft>, &Arms)>,
+    mut weapons: Query<(Option<&mut AttacksLeft>, &Arms)>,
     npcs: Query<(), With<Embodies>>,
     trained: Query<(&Calling, &Abilities)>,
     places: Places,
     formation: Single<&Formation>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
-) -> Result<(Option<(WeaponSlot, Vec<Way>)>, bool, Option<Entity>)> {
+) -> Result<Search> {
+    use crate::game::party::formation::Row;
     let (standing, ordered) = actors.get(actor)?;
-    let among: Vec<Entity> = match fellows {
-        true => roster.iter().collect(),
-        false => fight.map_or(vec![], |fight| fight.entities().to_vec()),
-    };
+    let combatants = fight.map_or(&[][..], Combatants::entities);
+    let at = places.of(actor);
     let mut sought = Vec::new();
-    for other in among.into_iter().filter(|&o| o != actor) {
-        let (their, theirs, skills) = candidates.get(other)?;
+    let mut nearest = None;
+    for other in fellows
+        .then(|| roster.iter())
+        .into_iter()
+        .flatten()
+        .chain((!fellows).then_some(combatants).into_iter().flatten().copied())
+        .filter(|&entity| entity != actor)
+    {
+        let (their, theirs, skills, ailing, arms) = candidates.get(other)?;
         if their.is_dead() || hostility::between(standing.standing(), theirs.standing()) != seeks {
             continue;
         }
         let stealth = skills[Skill::Stealth];
         let lost = !ordered && roster.contains(&other) && rng.below(100) < stealth * 75 / 100;
-        sought.push((other, lost));
+        let there = places.of(other);
+        let distance = at.feet.distance_squared(there.feet);
+        if nearest.is_none_or(|(_, best): (_, f32)| distance.total_cmp(&best).is_lt()) {
+            nearest = Some((other, distance));
+        }
+        let side = at.quadrant(there.feet);
+        let reached = arms.and_then(Arms::longest).is_some()
+            && (side == Row::Rear
+                || (!formation.occupied(side) && formation.occupied(Row::Center)));
+        sought.push((other, lost, there, (ailing.worst(), !reached)));
     }
-    let (left, held) = weapons.get(actor)?;
-    let at = places.of(actor);
-    let nearest = || {
-        sought.iter().map(|&(other, _)| other).min_by(|&a, &b| {
-            let to = |other| at.feet.distance_squared(places.of(other).feet);
-            to(a).total_cmp(&to(b))
-        })
-    };
-    let Some(left) = left else {
-        return Ok((None, false, nearest()));
+    let nearest = nearest.map(|(target, _)| target);
+    let (left, held) = weapons.get_mut(actor)?;
+    let Some(mut left) = left else {
+        return Ok(Search::Nobody { evaded: false, nearest });
     };
     let mut evaded = Vec::new();
     let mut found = None;
@@ -232,10 +254,9 @@ fn seek(
             if weapon.hand != slot {
                 continue;
             }
-            for &(other, lost) in &sought {
-                let there = places.of(other);
+            for &(other, lost, ref there, rating) in &sought {
                 if (ordered && npcs.contains(other))
-                    || !reaches(&formation, (actor, &at), (other, &there), weapon.reach)
+                    || !reaches(&formation, (actor, &at), (other, there), weapon.reach)
                     || (!ordered && !obstacles.clear(at.eye, there.centre))
                 {
                     continue;
@@ -246,7 +267,13 @@ fn seek(
                     }
                     continue;
                 }
-                ways.extend(weapon.modes.iter().map(|mode| Way { arm, mode, target: other }));
+                if !weapon.modes.is_empty() {
+                    ways.push((
+                        Way { arm, target: other, modes: weapon.modes },
+                        rating,
+                        at.gap(there),
+                    ));
+                }
             }
         }
         if !ways.is_empty() {
@@ -258,79 +285,44 @@ fn seek(
     for member in evaded.into_iter().filter(|_| rng.below(2) == 0) {
         practise(member, Skill::Stealth, &trained, &mut commands);
     }
-    let closest = if found.is_none() { nearest() } else { None };
-    Ok((found, missed, closest))
-}
-
-/// The way it strikes. A member under orders strikes whoever is in the
-/// lowest condition (a sound one before a hurt one), then one in reach of
-/// the party (armed, and on its rear side, or on a side nobody holds while
-/// its centre is held), then the nearest, ties keeping the fight's order
-/// (retail `CompareMonsterTargetCandidates`), in the berserk mode under a
-/// Berserk order and otherwise in one of the arm's modes. For anyone else
-/// every way to strike has an equal chance, and so has waiting, for one that
-/// may hold back (retail `ChooseMonsterTarget`). The hand's attacks go down
-/// by one, and the attack is made: it opens, is announced and swings.
-#[allow(clippy::type_complexity)]
-fn pick(
-    In((actor, fights, stance, slot, ways)): In<(Entity, Fights, Stance, WeaponSlot, Vec<Way>)>,
-    mut commands: Commands,
-    mut actors: Query<(&mut AttacksLeft, Has<Ordered>)>,
-    arms: Query<&Arms>,
-    candidates: Query<(&Conditions, &Arms)>,
-    places: Places,
-    formation: Single<&Formation>,
-    mut rng: ResMut<GameRng>,
-) -> Result {
-    use crate::game::party::formation::Row;
-    let (mut left, ordered) = actors.get_mut(actor)?;
-    let at = places.of(actor);
-    let picked = if ordered {
-        let mut best = None;
-        for &way in &ways {
-            let there = places.of(way.target);
-            let (ailing, reach) = candidates.get(way.target)?;
-            let side = at.quadrant(there.feet);
-            let reached = reach.longest().is_some()
-                && (side == Row::Rear
-                    || (!formation.occupied(side) && formation.occupied(Row::Center)));
-            let score = (ailing.worst(), !reached, at.gap(&there));
-            if best.is_none_or(|(_, (condition, unreachable, gap))| {
-                score
-                    .0
-                    .cmp(&condition)
-                    .then(score.1.cmp(&unreachable))
-                    .then(score.2.total_cmp(&gap))
-                    .is_lt()
-            }) {
-                best = Some((way, score));
-            }
-        }
-        let (best, _) = best.expect("ways are found only when there is one");
+    let Some((slot, ways)) = found else {
+        return Ok(Search::Nobody { evaded: missed, nearest });
+    };
+    let choice = if ordered {
+        let (way, ..) = ways
+            .into_iter()
+            .min_by(|(_, a, gap), (_, b, other)| a.cmp(b).then_with(|| gap.total_cmp(other)))
+            .unwrap();
         let mode = if fights.berserk {
             AttackMode::Berserk
         } else {
-            attack::choose_mode(&mut rng, arms.get(actor)?.get(best.arm)?.modes)
+            attack::choose_mode(&mut rng, way.modes)
         };
-        Some(Way { mode, ..best })
+        Some((way, mode))
     } else {
-        let waits = usize::from(fights.waits);
-        let pick = rng.below((ways.len() + waits) as u32) as usize;
-        (pick >= waits).then(|| ways[pick - waits])
+        let waits = fights.waits as usize;
+        let count = ways.iter().map(|(way, ..)| way.modes.len()).sum::<usize>();
+        let pick = rng.below((count + waits) as u32) as usize;
+        pick.checked_sub(waits).and_then(|mut pick| {
+            ways.into_iter().find_map(|(way, ..)| {
+                let mode = way.modes.iter().nth(pick);
+                pick = pick.saturating_sub(way.modes.len());
+                Some((way, mode?))
+            })
+        })
     };
-    let Some(Way { arm, mode, target }) = picked else {
-        commands.entity(actor).insert(Waited);
-        super::turn::finish(&mut commands, actor);
-        commands.trigger(Exerted { actor, effort: Effort::Wait });
-        return Ok(());
+    let Some((Way { arm, target, .. }, mode)) = choice else {
+        return Ok(Search::Wait);
     };
     left.due = slot;
     left.left[slot] -= 1;
-    commands.run_system_cached_with(
-        open,
-        (Attack { actor, arm, target, mode, fury: fights.berserk }, stance),
-    );
-    Ok(())
+    Ok(Search::Strike(Attack { actor, arm, target, mode, fury: fights.berserk }))
+}
+
+fn wait(In(actor): In<Entity>, mut commands: Commands) {
+    commands.entity(actor).insert(Waited);
+    super::turn::finish(&mut commands, actor);
+    commands.trigger(Exerted { actor, effort: Effort::Wait });
 }
 
 /// With nobody to strike, one that walks and has not moved closes in: on
