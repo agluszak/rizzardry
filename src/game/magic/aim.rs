@@ -16,7 +16,7 @@ use crate::game::combat::{Battle, Combatants};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{self, Allegiances, Stance, Standing};
-use crate::game::world::identify::{GroupMember, GroupMembers, Leader};
+use crate::game::world::identify::{GroupMember, Leader};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::{Monster, Untargetable};
 
@@ -136,7 +136,6 @@ pub struct Reaching<'w, 's> {
     roster: Single<'w, 's, &'static PartyRoster>,
     monsters: Query<'w, 's, &'static Monster>,
     members: Query<'w, 's, &'static GroupMember>,
-    groups: Query<'w, 's, &'static GroupMembers>,
     leaders: Query<'w, 's, &'static Leader>,
     fight: Option<Single<'w, 's, &'static Combatants, With<Battle>>>,
     places: Places<'w, 's>,
@@ -353,17 +352,17 @@ impl Reaching<'_, '_> {
         match area {
             Area::Group(first) => {
                 let side = self.stands.get(first).map(|(standing, _)| standing.stance()).ok();
-                let group: Vec<Entity> = match self.roster.contains(&first) {
-                    true => self.roster.iter().collect(),
-                    false => self
-                        .members
-                        .get(first)
-                        .and_then(|member| self.groups.get(member.0))
-                        .map_or_else(|_| vec![first], |members| members.iter().collect()),
-                };
+                let party = self.roster.contains(&first);
+                let group = self.members.get(first).ok().map(|member| member.0);
                 let mut mates = self.living(whose, Against::Everyone, |mate| {
                     mate != first
-                        && group.contains(&mate)
+                        && if party {
+                            self.roster.contains(&mate)
+                        } else {
+                            group.is_some_and(|group| {
+                                self.members.get(mate).is_ok_and(|member| member.0 == group)
+                            })
+                        }
                         && self.stands.get(mate).is_ok_and(|(s, _)| Some(s.stance()) == side)
                 });
                 mates.insert(0, first);
