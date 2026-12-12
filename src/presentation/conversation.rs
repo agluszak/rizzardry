@@ -201,17 +201,8 @@ struct Choices {
 struct ChoiceOverlay;
 #[derive(Component)]
 struct ChoiceCaption(bool);
-#[derive(Clone, PartialEq)]
-enum Answer {
-    Reply(String),
-    Price(bool),
-}
-/// An answer offered in the dialog.
-#[derive(Component, PartialEq)]
-struct Choice {
-    index: usize,
-    answer: Answer,
-}
+#[derive(Component)]
+struct Choice(usize);
 
 #[derive(Component)]
 pub(crate) struct TopicInput;
@@ -600,6 +591,7 @@ fn row_button(
 fn activate_row(
     event: On<Activate>,
     choices: Query<&Choice>,
+    questions: Query<&Asked>,
     rows: Query<&TradeRow>,
     topics: Query<&TopicRow>,
     views: Query<(Entity, &ConversationView)>,
@@ -608,9 +600,15 @@ fn activate_row(
 ) {
     let Ok((root, view)) = views.single() else { return };
     if let Ok(choice) = choices.get(event.entity) {
-        let reply = match &choice.answer {
-            Answer::Reply(text) => Reply::Word(text.clone()),
-            Answer::Price(accept) => Reply::Accept(*accept),
+        let reply = match questions.get(view.0) {
+            Ok(Asked::Options { words, typed: false, .. }) => {
+                let Some(word) = words.get(choice.0) else { return };
+                Reply::Word(word.clone())
+            }
+            Ok(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) if choice.0 < 2 => {
+                Reply::Accept(choice.0 == 0)
+            }
+            _ => return,
         };
         commands.trigger(crate::game::npcs::conversation::Answer { conversation: view.0, reply });
     } else if let Ok(&TradeRow { source, quantity }) = rows.get(event.entity) {
@@ -636,10 +634,7 @@ fn sync_choices(
         (Entity, &Choices, &ChildOf, &mut Node, Option<&Children>),
         (With<Choices>, Without<ChoiceOverlay>, Without<Choice>),
     >,
-    mut choices: Query<
-        (&mut Choice, &Children, &mut Node),
-        (Without<Choices>, Without<ChoiceOverlay>),
-    >,
+    mut choices: Query<(&Choice, &Children, &mut Node), (Without<Choices>, Without<ChoiceOverlay>)>,
     mut labels: Query<(&mut BitmapText, Option<&ChoiceCaption>)>,
 ) {
     for (list, art, parent, mut node, children) in &mut lists {
@@ -649,21 +644,14 @@ fn sync_choices(
         };
         let (_, session) = (views.root(), views.session());
         let asked = questions.get(session).ok();
-        let answers: Vec<(String, Answer)> = match asked {
-            // A typed answer goes through the topic input instead.
-            Some(Asked::Options { words, typed: false, .. }) => {
-                words.iter().map(|w| (w.clone(), Answer::Reply(w.clone()))).collect()
-            }
-            Some(Asked::Price { .. }) => vec![
-                (string(0x7df, "Pay"), Answer::Price(true)),
-                (string(0x7e0, "Decline"), Answer::Price(false)),
-            ],
-            // Retail's confirmation dialogs for giving all the party's gold
-            // and for turning on the person.
-            Some(Asked::GiveAll { .. } | Asked::Attack) => {
-                vec![("OK".into(), Answer::Price(true)), ("Cancel".into(), Answer::Price(false))]
-            }
-            _ => vec![],
+        let yes_no = match asked {
+            Some(Asked::Price { .. }) => [string(0x7df, "Pay"), string(0x7e0, "Decline")],
+            _ => ["OK".to_owned(), "Cancel".to_owned()],
+        };
+        let answers: &[String] = match asked {
+            Some(Asked::Options { words, typed: false, .. }) => words,
+            Some(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) => &yes_no,
+            _ => &[],
         };
         let Ok((overlay, mut overlay_node)) = overlays.get_mut(parent.parent()) else {
             continue;
@@ -688,7 +676,7 @@ fn sync_choices(
         }
         let price = matches!(asked, Some(Asked::Price { .. }));
         let button_width = sheets.get(font).map_or(70., |f| {
-            answers.iter().map(|(t, _)| f.text_width(t)).max().unwrap_or(0) as f32 + 6.
+            answers.iter().map(|t| f.text_width(t)).max().unwrap_or(0) as f32 + 6.
         });
         let width = if price {
             (button_width * 2. + 50.).max(200.)
@@ -735,7 +723,7 @@ fn sync_choices(
         let old: Vec<_> = children
             .into_iter()
             .flatten()
-            .filter_map(|e| choices.get(*e).ok().map(|(c, _, _)| (*e, c.index)))
+            .filter_map(|e| choices.get(*e).ok().map(|(c, _, _)| (*e, c.0)))
             .collect();
         for (entity, index) in &old {
             if *index >= answers.len() {
@@ -743,8 +731,7 @@ fn sync_choices(
             }
         }
         let left = (width - ((button_width + 10.) * answers.len() as f32 - 10.)) / 2.;
-        for (index, (label, answer)) in answers.into_iter().enumerate() {
-            let value = Choice { index, answer };
+        for (index, label) in answers.iter().enumerate() {
             let mut layout = absolute(
                 Vec2::new(
                     left + index as f32 * (button_width + 10.),
@@ -755,20 +742,19 @@ fn sync_choices(
             layout.justify_content = JustifyContent::Center;
             layout.align_items = AlignItems::Center;
             if let Some((entity, _)) = old.iter().find(|(_, i)| *i == index) {
-                if let Ok((mut choice, children, mut node)) = choices.get_mut(*entity) {
-                    choice.set_if_neq(value);
+                if let Ok((_, children, mut node)) = choices.get_mut(*entity) {
                     node.set_if_neq(layout);
                     if let Some(child) = children.first()
                         && let Ok((mut text, _)) = labels.get_mut(*child)
-                        && text.value != label
+                        && text.value != *label
                     {
-                        text.value = label;
+                        text.value.clone_from(label);
                     }
                 }
             } else {
-                let (entity, text) = row_button(&mut commands, list, font.clone(), label);
+                let (entity, text) = row_button(&mut commands, list, font.clone(), label.clone());
                 commands.entity(text).insert(BitmapInk { foreground: 4, shadow: Some(5) });
-                commands.entity(entity).insert((value, layout));
+                commands.entity(entity).insert((Choice(index), layout));
             }
         }
     }
