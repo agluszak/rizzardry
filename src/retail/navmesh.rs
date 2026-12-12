@@ -2,7 +2,7 @@
 
 use super::oct::read_collision;
 use super::prop::PROP_COLLIDABLE;
-use super::prop_loader::{part_transforms, record_collision};
+use super::prop_loader::{parts, record_collision};
 use super::pvl::compiled_level_end;
 use super::sections::read_sections;
 use crate::bytes::{Bytes, DecodeError};
@@ -15,8 +15,7 @@ pub fn level_collision(octree: &[u8], level: &[u8]) -> Result<CollisionMesh, Dec
     let sections = read_sections(&mut Bytes::new(&level[compiled_level_end(level)?..]))?;
     let props = sections.props.iter().chain(&sections.bitmaps);
     for prop in props.filter(|p| p.flags & PROP_COLLIDABLE != 0) {
-        for (part, (transform, _)) in prop.parts.iter().zip(part_transforms(prop)) {
-            let record = &part.mesh.frames[part.mesh.first_frame];
+        for (record, _, transform) in parts(prop) {
             collision.append(&record_collision(record), &transform, false);
         }
     }

@@ -5,7 +5,7 @@
 use clap::Parser;
 use rizzardry::bytes::Bytes;
 use rizzardry::retail::links::{level_links, teleport_arrival};
-use rizzardry::retail::prop_loader::part_transforms;
+use rizzardry::retail::prop_loader::parts;
 use rizzardry::retail::sections::read_sections;
 use rizzardry::retail::space::retail_position;
 use rizzardry::retail::trigger::{TriggerKind, action};
@@ -89,11 +89,9 @@ fn main() {
         if args.props {
             let sections = read_sections(&mut Bytes::new(&data[level.end..])).unwrap();
             for prop in sections.props.iter().chain(&sections.bitmaps) {
-                let keys: Vec<usize> = prop
-                    .parts
-                    .iter()
-                    .map(|p| p.path.as_ref().or(prop.path.as_ref()).map_or(0, Vec::len))
-                    .collect();
+                let (keys, rest): (Vec<_>, Vec<_>) = parts(prop)
+                    .map(|(_, path, t)| (path.len(), format!("{:.1}", t.translation)))
+                    .unzip();
                 let trigger = prop.trigger.as_ref().map(|t| match &t.kind {
                     TriggerKind::Item(item) => format!(
                         "{} actions {:#x}/{:#x}/{:#x} recipients {:?} data {:?} door {:?}",
@@ -107,10 +105,6 @@ fn main() {
                     ),
                     other => format!("{} {other:?}", t.name),
                 });
-                let rest: Vec<String> = part_transforms(prop)
-                    .iter()
-                    .map(|(t, _)| format!("{:.1}", t.translation))
-                    .collect();
                 println!(
                     "  {:?} at {rest:?} flags {:#x} fps {} parts {} keys {keys:?} trigger {trigger:?}",
                     prop.name,

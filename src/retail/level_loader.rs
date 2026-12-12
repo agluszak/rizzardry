@@ -15,7 +15,8 @@ use super::oct::read_collision;
 use super::population::{LockKind, LockRecord, read_locks, read_placements, read_world_items};
 use super::prop::{PROP_COLLIDABLE, Prop};
 use super::prop_loader::{
-    PropLighting, key_transform, level_lighting, part_transforms, record_collision, record_meshes,
+    PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
+    record_meshes,
 };
 use super::pvl::{CompiledMesh, MaterialRecord, compiled_level_end, read_compiled_level};
 use super::sections::LevelSections;
@@ -539,10 +540,7 @@ pub(super) async fn build_props(
     let mut props = Vec::new();
     for (prop_index, prop) in source.enumerate() {
         let mut parts = Vec::new();
-        for (part_index, (part, (transform, _))) in
-            prop.parts.iter().zip(part_transforms(prop)).enumerate()
-        {
-            let record = &part.mesh.frames[part.mesh.first_frame];
+        for (part_index, (record, _, transform)) in prop_parts(prop).enumerate() {
             let mut part_materials = Vec::with_capacity(record.materials.len());
             for (index, material) in record.materials.iter().enumerate() {
                 let label = format!("prop/{prop_index}/{part_index}/material/{index}");
@@ -762,14 +760,15 @@ impl AssetLoader for PvlDefinitionLoader {
                 collidable: prop.flags & PROP_COLLIDABLE != 0,
                 face_camera: prop.face_camera,
                 frames_per_second: prop.frames_per_second,
-                parts: prop
-                    .parts
-                    .iter()
-                    .zip(part_transforms(prop))
-                    .map(|(part, (transform, keys))| PropModelPart {
+                parts: prop_parts(prop)
+                    .map(|(record, path, transform)| PropModelPart {
                         transform,
-                        keys,
-                        collision: record_collision(&part.mesh.frames[part.mesh.first_frame]),
+                        keys: if path.len() > 1 {
+                            path.iter().map(key_transform).collect()
+                        } else {
+                            vec![]
+                        },
+                        collision: record_collision(record),
                     })
                     .collect(),
                 wraps: prop.wraps,

@@ -54,18 +54,16 @@ pub fn key_transform(key: &PathKey) -> Transform {
     }
 }
 
-/// Each detailed part's rest transform and its path poses.
-pub fn part_transforms(prop: &Prop) -> Vec<(Transform, Vec<Transform>)> {
-    prop.parts
-        .iter()
-        .map(|part| match part.path.as_deref().or(prop.path.as_deref()) {
-            Some(path) if !path.is_empty() => {
-                let keys: Vec<Transform> = path.iter().map(key_transform).collect();
-                (keys[0], if keys.len() > 1 { keys } else { vec![] })
-            }
-            _ => (Transform::from_translation(retail_position(prop.location)), vec![]),
-        })
-        .collect()
+/// Each part's first mesh and effective path, without filling a second list.
+pub fn parts(prop: &Prop) -> impl Iterator<Item = (&MeshRecord, &[PathKey], Transform)> {
+    prop.parts.iter().map(|part| {
+        let path = part.path.as_deref().or(prop.path.as_deref()).unwrap_or_default();
+        let rest = path.first().map_or_else(
+            || Transform::from_translation(retail_position(prop.location)),
+            key_transform,
+        );
+        (&part.mesh.frames[part.mesh.first_frame], path, rest)
+    })
 }
 
 /// One mesh per material, in part-local space. Dynamic lights are never baked.
