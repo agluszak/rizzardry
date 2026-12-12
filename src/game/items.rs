@@ -671,62 +671,197 @@ pub struct Put {
     pub at: Place,
 }
 
-fn put(
-    event: On<Put>,
-    mut curses: Query<Option<&mut Cursed>, With<Item>>,
-    parties: Query<Entity, With<Party>>,
-    items: Items,
-    members: Query<(), With<PartyMember>>,
-    mut commands: Commands,
-) -> Result {
-    let item = event.item;
-    let was_mine = items.pooled(item)
-        || items.in_hand.contains(item)
-        || items.bearer(item).is_some_and(|member| members.contains(member));
-    let acquired = !was_mine && is_party_place(event.at, &members);
-    commands
-        .entity(item)
-        .remove::<(CarriedBy, Pooled, InHand, Stowed, Lying, Hidden, LevelOwned, Transform)>();
-    match event.at {
+fn put(event: On<Put>, mut commands: Commands) {
+    let Put { item, at } = *event;
+    commands.queue(move |world: &mut World| {
+        let party = match at {
+            Place::Pool { .. } | Place::Hand => {
+                world.query_filtered::<Entity, With<Party>>().single(world).ok()
+            }
+            _ => None,
+        };
+        put_at(world, item, at, party, false);
+    });
+}
+
+/// Move only the current location. Keep Bevy's relationship indices and
+/// ordered pool up to date at the point the item changes hands.
+fn party_owns(item: &EntityWorldMut) -> bool {
+    item.contains::<Pooled>()
+        || item.contains::<InHand>()
+        || item
+            .get::<CarriedBy>()
+            .is_some_and(|carry| item.world().get::<PartyMember>(carry.member).is_some())
+}
+
+fn put_at(world: &mut World, item: Entity, at: Place, party: Option<Entity>, already_owned: bool) {
+    let Ok(mut moved) = world.get_entity_mut(item) else { return };
+    let was_mine = already_owned || party_owns(&moved);
+    let mine = match at {
+        Place::Carried { member, .. } => moved.world().get::<PartyMember>(member).is_some(),
+        Place::Hand | Place::Pool { .. } => true,
+        _ => false,
+    };
+    let acquired = (mine && !was_mine).then(|| moved.get::<Item>().map(|item| item.0)).flatten();
+    if let Some(carried) = moved.get::<CarriedBy>() {
+        if !matches!(at, Place::Carried { member, .. } if member == carried.member) {
+            moved.remove::<CarriedBy>();
+        }
+    } else if moved.contains::<Pooled>() {
+        if !matches!(at, Place::Pool { .. }) {
+            moved.remove::<Pooled>();
+        }
+    } else if moved.contains::<InHand>() {
+        if at != Place::Hand {
+            moved.remove::<InHand>();
+        }
+    } else if moved.contains::<Stowed>() {
+        if !matches!(at, Place::Container(_)) {
+            moved.remove::<Stowed>();
+        }
+    } else if moved.contains::<Lying>() {
+        if matches!(at, Place::Ground { .. }) {
+            moved.remove::<Hidden>();
+        } else {
+            moved.remove::<(Lying, Hidden, LevelOwned, Transform)>();
+        }
+    }
+    match at {
         Place::Carried { member, at } => {
             if matches!(at, CarriedAt::Worn(_))
-                && let Some(mut curse) = curses.get_mut(item)?
+                && let Some(mut curse) = moved.get_mut::<Cursed>()
             {
                 curse.released = false;
             }
-            commands.entity(item).insert(CarriedBy { member, at });
+            moved.insert(CarriedBy { member, at });
         }
         Place::Pool { row } => {
-            commands.entity(parties.single()?).insert_related::<Pooled>(row, &[item]);
+            world.entity_mut(party.expect("the party")).insert_related::<Pooled>(row, &[item]);
         }
         Place::Hand => {
-            commands.entity(item).insert(InHand(parties.single()?));
+            moved.insert(InHand(party.expect("the party")));
         }
         Place::Container(container) => {
-            commands.entity(item).insert(Stowed(container));
+            moved.insert(Stowed(container));
         }
         Place::Ground { level, at } => {
-            commands.entity(item).insert((
-                Lying,
-                LevelOwned(level),
-                Transform::from_translation(at),
-            ));
+            moved.insert((Lying, LevelOwned(level), Transform::from_translation(at)));
         }
     }
-    if acquired && let Some(id) = items.id(item) {
-        commands.trigger(Acquired(id));
+    if let Some(id) = acquired {
+        world.trigger(Acquired(id));
     }
-    Ok(())
 }
 
-/// A part of a stack, taken as an item of its own: `amount` of it, with the
-/// facts of the whole copied and in the same place. The whole is left with
-/// the rest. A proper part only.
-pub fn split(commands: &mut Commands, stack: Entity, amount: u16) -> Entity {
-    let part = commands.entity(stack).clone_and_spawn().id();
-    commands.entity(part).entry::<Count>().and_modify(move |mut count| count.of = amount);
-    commands.trigger(Lose { item: stack, amount });
-    part
+/// Move a proper part without ever putting a copy into the source's slot.
+fn split_at(
+    world: &mut World,
+    stack: Entity,
+    amount: u16,
+    at: Place,
+    party: Option<Entity>,
+) -> Entity {
+    let mut source = world.entity_mut(stack);
+    let was_mine = party_owns(&source);
+    let id = *source.get::<Item>().expect("a stack");
+    let known = *source.get::<Known>().expect("an item");
+    let curse = source.get::<Cursed>().copied();
+    source.get_mut::<Count>().expect("a stack").of -= amount;
+    let mut piece = world.spawn((id, known, Count { of: amount }));
+    if let Some(curse) = curse {
+        piece.insert(curse);
+    }
+    let piece = piece.id();
+    put_at(world, piece, at, party, was_mine);
+    piece
+}
+
+/// Buy from these exact stacks or bundles. Plan the placement once, then
+/// apply it: a full pool cannot leave a partially settled purchase.
+pub(crate) fn buy(
+    world: &mut World,
+    party: Entity,
+    sources: &[(Entity, u16)],
+    id: ItemId,
+    limit: u16,
+) -> bool {
+    let rows = world.get::<Pool>(party).map_or(&[][..], |pool| pool.0.as_slice());
+    let mut free = POOL_LIMIT.saturating_sub(rows.len());
+    let (mut rows, mut room): (Vec<_>, std::collections::VecDeque<_>) = rows
+        .iter()
+        .filter(|_| limit > 0)
+        .filter_map(|&row| {
+            let count = world.get::<Count>(row)?;
+            (world.get::<Item>(row)?.0 == id && world.get::<Known>(row)?.identified)
+                .then_some((row, space(limit, count.of)))
+        })
+        .unzip();
+    let mut plan = Vec::new();
+    for &(source, amount) in sources {
+        let mut left = amount;
+        let mut merges = Vec::new();
+        // New rows enter at the top, like any delivery to the pool.
+        for (index, open) in room.iter_mut().enumerate() {
+            if left == 0 {
+                break;
+            }
+            let into = left.min(*open);
+            if into != 0 {
+                merges.push((index, into));
+                left -= into;
+                *open -= into;
+            }
+        }
+        if left > 0 {
+            if free == 0 {
+                return false;
+            }
+            free -= 1;
+            room.push_front(space(limit, left));
+        }
+        plan.push((source, merges, left));
+    }
+    for (source, merges, left) in plan {
+        let mut moved = 0;
+        for (target, units) in merges {
+            world.get_mut::<Count>(rows[target]).expect("a stack").of += units;
+            moved += units;
+        }
+        let mut item = world.entity_mut(source);
+        let remaining = if let Some(mut count) = item.get_mut::<Count>() {
+            count.of -= moved;
+            count.of
+        } else {
+            1
+        };
+        if remaining == 0 {
+            item.despawn();
+        } else if left != 0 {
+            let at = Place::Pool { row: 0 };
+            let row = if left < remaining {
+                split_at(world, source, left, at, Some(party))
+            } else {
+                put_at(world, source, at, Some(party), false);
+                source
+            };
+            rows.insert(0, row);
+        }
+    }
+    true
+}
+
+pub(crate) fn sell(world: &mut World, item: Entity, amount: u16, merchant: Entity, capacity: u16) {
+    let at = Place::Container(merchant);
+    let sold = if world.get::<Count>(item).is_some_and(|count| amount < count.of) {
+        split_at(world, item, amount, at, None)
+    } else {
+        put_at(world, item, at, None, false);
+        item
+    };
+    world.get_mut::<Known>(sold).expect("an item").identified = true;
+    if let Some(mut charges) = world.get_mut::<Charges>(sold) {
+        charges.left = capacity;
+    }
 }
 
 /// A gun or a charged thing is loaded from what loads it (retail
@@ -876,8 +1011,24 @@ fn receive(
     if *left > 0
         && let Some(at) = vacant
     {
-        let moved = if leave > 0 { split(commands, item, *left) } else { item };
-        commands.trigger(Put { item: moved, at });
+        let amount = *left;
+        if leave > 0 {
+            commands.queue(move |world: &mut World| {
+                let party = if matches!(at, Place::Pool { .. }) {
+                    Some(
+                        world
+                            .query_filtered::<Entity, With<Party>>()
+                            .single(world)
+                            .expect("the party"),
+                    )
+                } else {
+                    None
+                };
+                split_at(world, item, amount, at, party);
+            });
+        } else {
+            commands.trigger(Put { item, at });
+        }
         *left = 0;
     }
     *left < before
@@ -1588,14 +1739,6 @@ fn distribute_pool(pool_weight: u32, loads: &mut [(u32, Option<u32>)]) {
 /// The party has just acquired this item. Moving it within the party is not an acquisition.
 #[derive(Event, Clone, Copy, Debug)]
 pub(crate) struct Acquired(pub ItemId);
-
-fn is_party_place(place: Place, members: &Query<(), With<PartyMember>>) -> bool {
-    match place {
-        Place::Carried { member, .. } => members.contains(member),
-        Place::Hand | Place::Pool { .. } => true,
-        _ => false,
-    }
-}
 
 fn joined_party(joined: On<Add<PartyMember>>, items: Items, mut commands: Commands) {
     for id in items.carried(joined.entity).filter_map(|item| items.id(item)) {

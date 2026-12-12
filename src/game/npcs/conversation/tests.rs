@@ -164,6 +164,56 @@ fn friend() -> NpcDefinition {
     NpcDefinition { source_name: "Rosa".into(), disposition: 80, ..default() }
 }
 
+#[test]
+fn buying_a_stack_moves_and_charges_only_the_confirmed_quantity() {
+    use crate::content::items::{EquipClass, ItemCatalog, ItemDefinition, ItemId, QuantityKind};
+    use crate::game::items::{Count, Item, Known, POOL_LIMIT, Pooled, Stowed};
+    use crate::game::npcs::trade::{MerchantStock, Pricing, TradeSource};
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut scene = scene(friend());
+    scene.begin();
+    let (party, merchant) = (scene.party, scene.person);
+    let world = scene.world();
+    world.resource_mut::<Catalogs>().items = ItemCatalog(vec![ItemDefinition {
+        class: EquipClass::Potion,
+        quantity: QuantityKind::Stack,
+        stack_limit: 10,
+        value: 20,
+        ..default()
+    }]);
+    world.entity_mut(merchant).insert(MerchantStock::default());
+    let stack = (Item(ItemId(0)), Known { identified: true, ..default() });
+    let old = world.spawn((stack, Count { of: 9 }, Pooled(party))).id();
+    let shelf = world.spawn((stack, Count { of: 8 }, Stowed(merchant))).id();
+    let filler: Vec<_> =
+        (1..POOL_LIMIT).map(|_| world.spawn((Item(ItemId(1)), Pooled(party))).id()).collect();
+    let (offer, ..) = world
+        .run_system_once(move |market: Pricing| {
+            market.quote_split(merchant, TradeSource::Stock(shelf), 4).unwrap()
+        })
+        .unwrap();
+
+    scene.act(|conversation| TradeQuote { conversation, offer });
+    assert_eq!(scene.gold(), 500, "an unfillable sale does not charge");
+    assert_eq!(scene.world().get::<Count>(old).unwrap().of, 9);
+    assert_eq!(scene.world().get::<Count>(shelf).unwrap().of, 8);
+
+    scene.world().despawn(filler[0]);
+    scene.act(|conversation| TradeQuote { conversation, offer });
+    assert_eq!(scene.gold(), 500 - offer.gold);
+    let world = scene.world();
+    assert_eq!(world.get::<Count>(shelf).unwrap().of, 4);
+    assert_eq!(world.get::<Stowed>(shelf), Some(&Stowed(merchant)));
+    assert_eq!(world.get::<Count>(old).unwrap().of, 10);
+    let rows = world
+        .run_system_once(move |items: crate::game::items::Items| items.pool(party).to_vec())
+        .unwrap();
+    assert_eq!(rows.len(), POOL_LIMIT);
+    assert_eq!(world.get::<Count>(rows[0]).unwrap().of, 3);
+    assert!(world.get::<Stowed>(rows[0]).is_none());
+}
+
 /// A friend greets the party; a topic with a price is asked for and said
 /// once paid, the price less a five-hundredth for each point of the party's
 /// best Communication; a topic that gives gold gives it after its line and

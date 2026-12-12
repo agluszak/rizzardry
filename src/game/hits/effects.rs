@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use super::applied::{self, Outcome};
 use super::defences;
 use super::definitions::{self, EffectKind, EffectSpec, Rows, Whom};
-use super::{Damaged, Deed, Effect};
+use super::{Damaged, Effect};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::EquipClass;
 use crate::content::spells::{SpellDefinition, SpellId};
@@ -39,19 +39,6 @@ impl Strike {
     pub fn new(rows: Rows, strength: Strength, by: Option<Entity>) -> Self {
         Self { rows, strength, by }
     }
-}
-
-/// Keep the same accumulated report as each victim's effects settle.
-pub(super) fn land_for_deed(world: &mut World, id: Entity, victim: Entity) -> Result {
-    let (strike, mut report) = {
-        let mut deed = world.get_mut::<Deed>(id).ok_or("a deed in flight")?;
-        (deed.strike, std::mem::take(&mut deed.report))
-    };
-    let result = land(world, &strike, victim, &mut report);
-    if let Some(mut deed) = world.get_mut::<Deed>(id) {
-        deed.report = report;
-    }
-    result
 }
 
 /// Apply each row before weighing the next against the victim's live state.
@@ -334,8 +321,7 @@ fn land_row(
 /// that heat takes from, and the purse.
 #[allow(clippy::type_complexity)]
 pub(super) fn lands_on_party(
-    In(id): In<Entity>,
-    mut deeds: Query<&mut Deed>,
+    (InRef(strike), InMut(report)): (InRef<Strike>, InMut<Impact>),
     party: Single<(Entity, &mut PartyInventory, &PartyRoster)>,
     mut members: Query<(&Vitals, &mut SpellPoints)>,
     mut laying: Laying,
@@ -345,10 +331,8 @@ pub(super) fn lands_on_party(
     mut commands: Commands,
 ) -> Result {
     use EffectKind as K;
-    let mut deed = deeds.get_mut(id)?;
     let (party, mut inventory, roster) = party.into_inner();
     let victim = party;
-    let strike = deed.strike;
     let own = || {
         strike
             .rows
@@ -391,18 +375,18 @@ pub(super) fn lands_on_party(
                         continue;
                     }
                     let amount = pool.drain(magnitude, &mut rng);
-                    deed.report.effects.push(Effect::Drained { victim: member, amount });
+                    report.effects.push(Effect::Drained { victim: member, amount });
                 }
             }
             K::SpellPurify => {
                 laying.purify(party, magnitude + own().level);
-                deed.report.effects.push(Effect::Purified { victim });
+                report.effects.push(Effect::Purified { victim });
             }
             K::SpellEnchant => {
                 let spell = own().id;
                 let laid =
                     lay(&mut laying, party, spell, magnitude, strike.strength, &content, &mut rng);
-                deed.report.effects.push(if laid {
+                report.effects.push(if laid {
                     Effect::Enchanted { victim, spell }
                 } else {
                     Effect::Nothing { victim }
@@ -411,13 +395,13 @@ pub(super) fn lands_on_party(
             K::Burn => {
                 let pool = held.pool(party).iter().copied();
                 let burnt = scorch(pool, &held, magnitude, &mut rng, &mut commands);
-                deed.report.effects.extend(burnt);
+                report.effects.extend(burnt);
             }
             K::LoseGold => {
                 // A percent of the purse, at most all of it.
                 let amount = inventory.gold * magnitude.min(100) / 100;
                 inventory.gold -= amount;
-                deed.report.effects.push(Effect::GoldLost { amount });
+                report.effects.push(Effect::GoldLost { amount });
             }
             K::Dispel => laying.dispel(party),
             _ => unreachable!("not an effect on the party itself"),

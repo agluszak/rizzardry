@@ -27,7 +27,6 @@ use crate::game::actors::spells::{LaidOn, Pulses};
 use crate::game::actors::time::{Elapsed, Mending, Pace};
 use crate::game::characters::Condition;
 use crate::game::characters::Vitals;
-use crate::game::hits::{Deed, Landed};
 use crate::game::magic::aim::{Against, Area, Reaching};
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::PartyRoster;
@@ -244,25 +243,17 @@ fn pulse_clouds(
         } else {
             (combatants.contains(&bearer) && alive(bearer)).then_some(bearer).into_iter().collect()
         };
-        commands.spawn((crate::game::magic::landed::Magical, Deed::at(*strike, victims)));
+        let strike = *strike;
+        commands.queue(move |world: &mut World| -> Result {
+            let effects = crate::game::hits::resolve(world, strike, victims)?;
+            if let Some(mut round) = world.get_mut::<Round>(fight) {
+                round.attacked(crate::game::hits::affected(&effects));
+            }
+            crate::game::magic::landed::report(world, effects);
+            Ok(())
+        });
     }
     Ok(())
-}
-
-/// A cloud's pulse that did something to someone keeps the fight going as
-/// an attack would: its deed's own observer.
-pub(super) fn count_pulse(
-    landed: On<Landed>,
-    deeds: Query<&Deed>,
-    round: Option<Single<&mut Round, With<Battle>>>,
-) {
-    if let Some(mut round) = round
-        && deeds.get(landed.deed).is_ok_and(|deed| {
-            matches!(deed.strike.rows, crate::game::hits::definitions::Rows::Pulse(_))
-        })
-    {
-        round.attacked(landed.affected());
-    }
 }
 
 /// The fight is over when no hostile stays in it, or nobody attacked or

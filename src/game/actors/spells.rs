@@ -20,7 +20,7 @@ use crate::game::data::Catalogs;
 use crate::game::hits::definitions::{Rows, row};
 use crate::game::hits::effects::Strike;
 use crate::game::magic::{Strength, power};
-use crate::game::party::roster::{PartyMember, PartyRoster};
+use crate::game::party::roster::PartyMember;
 
 /// A spell laid: which, and the power and boost it was cast at. Razor Cloak
 /// and Eye for an Eye lose a point of power each time they answer.
@@ -162,61 +162,29 @@ fn bonus(laid: Enchantment, row: &WhileLaid) -> Bonus {
     }
 }
 
-/// Invalidates derived figures without copying party enchantment totals onto actors.
-#[derive(Component, Default, Clone, Copy, Debug)]
-pub struct SpellInputs;
+/// The relationship already records what changed. A last spell or a party
+/// seat can disappear entirely, so include removals in the same read.
+#[derive(SystemParam)]
+pub(super) struct SpellChanges<'w, 's> {
+    changed: Query<'w, 's, (), Changed<Spells>>,
+    removed: RemovedComponents<'w, 's, Spells>,
+    membership: Query<'w, 's, Ref<'static, PartyMember>>,
+    left: RemovedComponents<'w, 's, PartyMember>,
+}
 
-fn invalidate(
-    bearer: Entity,
-    rosters: &Query<&PartyRoster>,
-    changed: &mut Query<&mut SpellInputs, Allow<Disabled>>,
-) {
-    if let Ok(roster) = rosters.get(bearer) {
-        for member in roster.iter() {
-            if let Ok(mut inputs) = changed.get_mut(member) {
-                inputs.set_changed();
-            }
+impl SpellChanges<'_, '_> {
+    pub fn for_actor(&mut self) -> impl Fn(Entity) -> bool + '_ {
+        let removed: bevy::ecs::entity::EntityHashSet = self.removed.read().collect();
+        let left: bevy::ecs::entity::EntityHashSet = self.left.read().collect();
+        move |actor| {
+            let changed = |bearer| self.changed.contains(bearer) || removed.contains(&bearer);
+            changed(actor)
+                || left.contains(&actor)
+                || self
+                    .membership
+                    .get(actor)
+                    .is_ok_and(|member| member.is_changed() || changed(member.0))
         }
-    } else if let Ok(mut inputs) = changed.get_mut(bearer) {
-        inputs.set_changed();
-    }
-}
-
-pub(super) fn added(
-    event: On<Insert<LaidOn>>,
-    on: Query<&LaidOn, Allow<Disabled>>,
-    rosters: Query<&PartyRoster>,
-    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
-) -> Result {
-    invalidate(on.get(event.entity)?.0, &rosters, &mut changed);
-    Ok(())
-}
-
-pub(super) fn removed(
-    event: On<Discard<LaidOn>>,
-    on: Query<&LaidOn, Allow<Disabled>>,
-    rosters: Query<&PartyRoster>,
-    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
-) -> Result {
-    invalidate(on.get(event.entity)?.0, &rosters, &mut changed);
-    Ok(())
-}
-
-pub(super) fn joined(
-    event: On<Insert<PartyMember>>,
-    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
-) {
-    if let Ok(mut inputs) = changed.get_mut(event.entity) {
-        inputs.set_changed();
-    }
-}
-
-pub(super) fn left(
-    event: On<Remove<PartyMember>>,
-    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
-) {
-    if let Ok(mut inputs) = changed.get_mut(event.entity) {
-        inputs.set_changed();
     }
 }
 
@@ -560,6 +528,36 @@ mod tests {
     }
 
     /// The rows give each amount as the rule works it out.
+    #[test]
+    fn the_last_party_enchantment_leaves_a_members_attributes() {
+        use crate::game::actors::{Attributes, Settle};
+        use crate::game::characters::Vitals;
+        use crate::game::party::roster::Party;
+
+        let mut app = App::new();
+        app.add_plugins(crate::game::actors::plugin);
+        app.init_resource::<Catalogs>();
+        let world = app.world_mut();
+        let party = world.spawn(Party).id();
+        let actor = world.spawn((Vitals::full(30, 30), PartyMember(party))).id();
+        world.run_schedule(Settle);
+        let before = world.get::<Attributes>(actor).unwrap()[Attribute::Strength];
+        let mut bonus = Bonus::default();
+        bonus.attributes[Attribute::Strength] = 15;
+        let spell = world
+            .spawn((
+                Enchantment { spell: SpellId::SUPERMAN, power: 3, boost: 0 },
+                bonus,
+                LaidOn(party),
+            ))
+            .id();
+        world.run_schedule(Settle);
+        assert_eq!(world.get::<Attributes>(actor).unwrap()[Attribute::Strength], before + 15);
+        world.despawn(spell);
+        world.run_schedule(Settle);
+        assert_eq!(world.get::<Attributes>(actor).unwrap()[Attribute::Strength], before);
+    }
+
     #[test]
     fn what_a_row_adds_is_worked_out_from_the_cast() {
         // Armorplate: half the power, rounded up, raised by the boost, rounded.

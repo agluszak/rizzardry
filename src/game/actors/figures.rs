@@ -10,7 +10,7 @@ use enum_map::EnumMap;
 use enumset::EnumSet;
 
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
-use super::spells::{Laid, SpellInputs};
+use super::spells::{Laid, SpellChanges};
 use super::time::Mending;
 use super::{Attributes, Level, Mastery, Reduction, Resistances, Skills, UsableSkills};
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
@@ -39,18 +39,18 @@ pub(super) fn follow_calling(
 #[allow(clippy::type_complexity)]
 pub(super) fn attributes(
     laid: Laid,
-    mut actors: Query<
-        (Entity, &Abilities, &Conditions, &Traits, &Mastery, &mut Attributes),
-        Or<(
-            Changed<Abilities>,
-            Changed<SpellInputs>,
-            Changed<Conditions>,
-            Changed<Traits>,
-            Changed<Calling>,
-        )>,
+    mut actors: Query<(Entity, &Abilities, &Conditions, &Traits, &Mastery, &mut Attributes)>,
+    changed: Query<
+        Entity,
+        Or<(Changed<Abilities>, Changed<Conditions>, Changed<Traits>, Changed<Calling>)>,
     >,
+    mut spells: SpellChanges,
 ) {
+    let affected = spells.for_actor();
     for (actor, base, conditions, traits, mastery, mut written) in &mut actors {
+        if !changed.contains(actor) && !affected(actor) {
+            continue;
+        }
         // Only a member has a trait that eases a condition; a monster's
         // conditions are never eased (`Gameplay Mods.cpp:417`).
         written.set_if_neq(Attributes::affected(
@@ -153,15 +153,16 @@ pub(super) fn resistances(
             Changed<UsableSkills>,
             Changed<Skills>,
             Changed<Attributes>,
-            Changed<SpellInputs>,
         )>,
     >,
     (items, mut redressed): (Items, Redressed),
     laid: Laid,
+    mut spells: SpellChanges,
 ) {
     let dressed = redressed.wearers();
+    let affected = spells.for_actor();
     for (entity, (nature, traits), trained, a, mut written) in &mut actors {
-        if !changed.contains(entity) && !dressed.contains(&entity) {
+        if !changed.contains(entity) && !dressed.contains(&entity) && !affected(entity) {
             continue;
         }
         use crate::game::characters::resistance;
@@ -205,17 +206,17 @@ pub(super) fn resistances(
 /// Damage reduction from nature, training and spells.
 pub(super) fn reduction(
     laid: Laid,
-    mut actors: Query<
-        (
-            Entity,
-            &Nature,
-            &Traits,
-            Option<(&Calling, &UsableSkills, &Attributes, &Skills)>,
-            &mut Reduction,
-        ),
+    mut actors: Query<(
+        Entity,
+        &Nature,
+        &Traits,
+        Option<(&Calling, &UsableSkills, &Attributes, &Skills)>,
+        &mut Reduction,
+    )>,
+    changed: Query<
+        (),
         Or<(
             Changed<Nature>,
-            Changed<SpellInputs>,
             Changed<Traits>,
             Changed<Calling>,
             Changed<UsableSkills>,
@@ -223,8 +224,13 @@ pub(super) fn reduction(
             Changed<Skills>,
         )>,
     >,
+    mut spells: SpellChanges,
 ) {
+    let affected = spells.for_actor();
     for (actor, nature, traits, trained, mut reduction) in &mut actors {
+        if !changed.contains(actor) && !affected(actor) {
+            continue;
+        }
         let trained = trained.map_or(0, |(calling, usable, a, skills)| {
             trained_reduction(
                 traits.0,

@@ -232,11 +232,12 @@ fn wake(
 pub struct Destination {
     pub start: PartyStart,
     pub entry: Entry,
+    speakers: Option<crate::game::npcs::LevelSpeakers>,
 }
 
 impl Destination {
     pub fn new(level: Level, start: PartyStart, entry: Entry) -> (Level, Self) {
-        (level, Destination { start, entry })
+        (level, Destination { start, entry, speakers: None })
     }
 }
 
@@ -323,10 +324,11 @@ fn build_world(
     root: Entity,
     geometry: &LevelDefinition,
     tables: &LootTables,
+    speakers: crate::game::npcs::LevelSpeakers,
 ) {
     let props: Vec<_> =
         geometry.props.iter().map(|_| commands.spawn(LevelOwned(root)).id()).collect();
-    spawn_devices(commands, root, geometry, &props, tables);
+    spawn_devices(commands, root, geometry, &props, tables, speakers.devices);
     let collider = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
         .expect("a level's collision builds");
     commands.entity(root).insert((
@@ -382,7 +384,17 @@ pub fn activate_level(
         // A level the party has been to is not loaded or built again: it is
         // the played level already, or it is set aside and wakes.
         let known = built.iter().find(|(_, built, _)| built.path == level.path);
-        if known.is_none() && !prepare(level, &mut bodies, &geometry, &shared, &mut npcs, &assets) {
+        if known.is_none()
+            && !prepare(
+                level,
+                &mut bodies,
+                &geometry,
+                &shared,
+                &mut npcs,
+                &assets,
+                &mut destination.speakers,
+            )
+        {
             continue;
         }
         let catalogs = shared.catalogs.as_deref().expect("prepared");
@@ -410,7 +422,13 @@ pub fn activate_level(
             break;
         }
         let geometry = geometry.get(&level.definition).expect("prepared");
-        build_world(&mut commands, root, geometry, &catalogs.loot);
+        build_world(
+            &mut commands,
+            root,
+            geometry,
+            &catalogs.loot,
+            destination.speakers.take().expect("prepared"),
+        );
         let navigation = navigation::install(&mut commands, root, geometry);
         population::populate(
             &mut commands,
@@ -440,6 +458,7 @@ fn prepare(
     shared: &SharedData,
     npcs: &mut crate::game::npcs::NpcPopulation,
     assets: &AssetServer,
+    speakers: &mut Option<crate::game::npcs::LevelSpeakers>,
 ) -> bool {
     let failed = |handle: UntypedAssetId| {
         matches!(assets.get_load_state(handle), Some(LoadState::Failed(_)))
@@ -454,7 +473,7 @@ fn prepare(
         return false;
     };
     let species = &catalogs.species;
-    if !npcs.prepare(catalogs, geometry, assets) {
+    if !npcs.prepare(catalogs, geometry, assets, speakers) {
         return false;
     }
     if bodies.0.is_empty() {

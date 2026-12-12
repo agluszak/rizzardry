@@ -5,7 +5,6 @@ use bevy::prelude::*;
 
 use crate::content::level::{Fountain, Restores};
 use crate::game::characters::Vitals;
-use crate::game::hits::Deed;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::magic::Strength;
@@ -76,10 +75,13 @@ pub(super) fn drink(
     let value = if water.restores == Restores::Restoration { power } else { water.amount };
     let strike =
         Strike::new(Rows::Fountain(water.restores, value), Strength { power, ..default() }, None);
-    commands.spawn(Deed::at(
-        strike,
-        roster.iter().filter(|&entity| bodies.get(entity).is_ok_and(|body| !body.is_dead())),
-    ));
+    let drinkers = roster
+        .iter()
+        .filter(|&entity| bodies.get(entity).is_ok_and(|body| !body.is_dead()))
+        .collect();
+    commands.queue(move |world: &mut World| {
+        crate::game::hits::resolve(world, strike, drinkers).map(drop)
+    });
     outcomes.write(TriggerEffect::FountainUsed { at: supply.at });
     commands.trigger(Committed { device, doing });
     Ok(())

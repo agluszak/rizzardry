@@ -117,11 +117,6 @@ impl Deed {
         self.targets.iter().map(|&(victim, _)| victim)
     }
 
-    /// A deed that reaches its victims at once.
-    pub fn at(strike: Strike, victims: impl IntoIterator<Item = Entity>) -> Self {
-        Self::flying(strike, victims.into_iter().map(|victim| (victim, None)))
-    }
-
     /// A deed that reaches each victim at once or after its missile's
     /// flight in seconds.
     pub fn flying(
@@ -159,8 +154,12 @@ pub struct Landed {
 impl Landed {
     /// Whether it did anything to anyone.
     pub fn affected(&self) -> bool {
-        self.effects.iter().any(|effect| !matches!(effect, Effect::Nothing { .. }))
+        affected(&self.effects)
     }
+}
+
+pub(crate) fn affected(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| !matches!(effect, Effect::Nothing { .. }))
 }
 
 /// A deed is made: it lands on those it reaches at once.
@@ -186,48 +185,67 @@ pub fn fly(mut commands: Commands, mut deeds: Query<(Entity, &mut Deed)>, time: 
 /// A deed lands on those it has reached (retail `FinishSpellEffectTargets`),
 /// each in turn; its party effects land once, with the first member
 /// reached. Once nobody is left to reach it has landed, and is gone.
-fn arrive(
-    In(id): In<Entity>,
-    mut commands: Commands,
-    mut deeds: Query<&mut Deed>,
-    members: Query<(), With<PartyMember>>,
-    bodies: Query<(), With<crate::game::characters::Vitals>>,
-) -> Result {
+fn arrive(In(id): In<Entity>, mut commands: Commands, mut deeds: Query<&mut Deed>) -> Result {
     let mut deed = deeds.get_mut(id)?;
-    let Deed { targets, party_reached, .. } = &mut *deed;
+    let mut due = Vec::new();
     let mut flying = false;
-    for (victim, flight) in targets {
+    for (victim, flight) in &mut deed.targets {
         let Some(timer) = flight else { continue };
         if !timer.duration().is_zero() && !timer.is_finished() {
             flying = true;
-            continue;
-        }
-        *flight = None;
-        if !bodies.contains(*victim) {
-            continue;
-        }
-        let (deed, victim) = (id, *victim);
-        commands.queue(move |world: &mut World| effects::land_for_deed(world, deed, victim));
-        if members.contains(victim) && !*party_reached {
-            *party_reached = true;
-            commands.run_system_cached_with(effects::lands_on_party, deed);
+        } else {
+            *flight = None;
+            due.push(*victim);
         }
     }
-    if !flying {
-        commands.run_system_cached_with(reached, id);
-    }
+    let strike = deed.strike;
+    let mut report = std::mem::take(&mut deed.report);
+    let mut party_reached = deed.party_reached;
+    commands.queue(move |world: &mut World| {
+        let result = land_on(world, &strike, due, &mut report, &mut party_reached);
+        if flying {
+            if let Some(mut deed) = world.get_mut::<Deed>(id) {
+                deed.report = report;
+                deed.party_reached = party_reached;
+            }
+        } else if world.get::<Deed>(id).is_some() {
+            world.trigger(Landed { deed: id, effects: report.effects, harm: report.harm });
+            world.despawn(id);
+        }
+        result
+    });
     Ok(())
 }
 
-/// A deed has reached everyone it was aimed at: it has landed, and is gone.
-fn reached(In(id): In<Entity>, mut deeds: Query<&mut Deed>, mut commands: Commands) -> Result {
-    let mut deed = deeds.get_mut(id)?;
-    commands.trigger(Landed {
-        deed: id,
-        effects: std::mem::take(&mut deed.report.effects),
-        harm: deed.report.harm,
-    });
-    commands.entity(id).despawn();
+/// An immediate action has no entity, timer, or flight-completion observer.
+pub(crate) fn resolve(
+    world: &mut World,
+    strike: Strike,
+    victims: Vec<Entity>,
+) -> Result<Vec<Effect>> {
+    let mut report = Impact::default();
+    land_on(world, &strike, victims, &mut report, &mut false)?;
+    Ok(report.effects)
+}
+
+fn land_on(
+    world: &mut World,
+    strike: &Strike,
+    victims: Vec<Entity>,
+    report: &mut Impact,
+    party_reached: &mut bool,
+) -> Result {
+    for victim in victims {
+        if world.get::<crate::game::characters::Vitals>(victim).is_none() {
+            continue;
+        }
+        effects::land(world, strike, victim, report)?;
+        if !*party_reached && world.get::<PartyMember>(victim).is_some() {
+            *party_reached = true;
+            let () =
+                world.run_system_cached_with(effects::lands_on_party, (strike, &mut *report))?;
+        }
+    }
     Ok(())
 }
 

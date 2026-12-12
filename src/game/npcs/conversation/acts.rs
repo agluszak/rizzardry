@@ -694,24 +694,30 @@ pub(super) fn invite(
 pub(super) fn trade(
     trade: On<TradeQuote>,
     mut talks: Query<Dialogue>,
-    market: trade::Pricing,
-    mut purse: Single<(Entity, &mut PartyInventory)>,
+    party: Single<Entity, With<Party>>,
     mut commands: Commands,
 ) -> Result {
-    let mut talk = talks.get_mut(trade.conversation)?;
+    let talk = talks.get_mut(trade.conversation)?;
     if !talk.idle() {
         return Ok(());
     }
-    let outcome = if trade.offer.merchant != talk.conversation.actor {
-        Outcome::TradeRefused(TradeError::StaleSelection)
-    } else {
-        let (party, ref mut inventory) = *purse;
-        match market.settle(party, inventory, trade.offer, &mut commands) {
+    let party = *party;
+    let TradeQuote { conversation, offer } = *trade;
+    let correct_merchant = offer.merchant == talk.conversation.actor;
+    commands.queue(move |world: &mut World| {
+        let settled = if correct_merchant {
+            trade::settle(world, party, offer)
+        } else {
+            Err(TradeError::StaleSelection)
+        };
+        let outcome = match settled {
             Ok(()) => Outcome::Traded,
             Err(error) => Outcome::TradeRefused(error),
+        };
+        if let Some(mut talk) = world.get_mut::<Conversation>(conversation) {
+            talk.transcript.push(TranscriptLine::Told(outcome));
         }
-    };
-    talk.conversation.transcript.push(TranscriptLine::Told(outcome));
+    });
     Ok(())
 }
 

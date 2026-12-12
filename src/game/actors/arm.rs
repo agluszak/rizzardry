@@ -10,7 +10,7 @@ use crate::content::items::{ItemDefinition, QuantityKind, WEAPONS, WeaponKind};
 use crate::content::species::{AttackWord, MonsterKind, Reach};
 use crate::game::characters::{Calling, skill_available};
 use crate::game::inventory::WeaponSlot;
-use crate::game::items::{Burden, Items, Strength, missile, weapon_skill};
+use crate::game::items::{Burden, Items, Redressed, Strength, missile, weapon_skill};
 
 /// The sound class of a blow with nothing in hand (retail's class 9).
 const FIST_SOUND: u8 = 9;
@@ -209,6 +209,9 @@ fn strength_divisor(weapon: Option<&ItemDefinition>, slot: WeaponSlot, bonus: bo
     Some(if bonus && slot == WeaponSlot::Secondary { divisor * 2 } else { divisor })
 }
 
+/// Keep the shared hand figures until their inputs change. The two hands
+/// are one calculation: each can use the other's weapon or ammunition.
+#[allow(clippy::type_complexity)]
 fn write_hands(
     mut members: Query<(
         Entity,
@@ -220,11 +223,27 @@ fn write_hands(
         &Traits,
         &Burden,
     )>,
-    held: Items,
-) -> Result {
+    changed: Query<
+        (),
+        Or<(
+            Changed<Attributes>,
+            Changed<Skills>,
+            Changed<Calling>,
+            Changed<super::Abilities>,
+            Changed<Traits>,
+            Changed<Burden>,
+        )>,
+    >,
+    (held, mut redressed): (Items, Redressed),
+) {
+    let dressed = redressed.wearers();
     for (member, mut arms, a, skills, calling, abilities, traits, burden) in &mut members {
-        let Arms::Hands(hands) = &mut *arms else { continue };
-        let [main, off] = hands.as_mut();
+        if !arms.is_added() && !changed.contains(member) && !dressed.contains(&member) {
+            continue;
+        }
+        let Arms::Hands(hands) = &*arms else { continue };
+        let mut next = (**hands).clone();
+        let [main, off] = &mut next;
         let get = |slot: WeaponSlot| {
             let entity = held.worn(member, slot.equip())?;
             let definition = held.definition(entity)?;
@@ -423,8 +442,12 @@ fn write_hands(
             };
             *hand = now;
         }
+        if *hands.as_ref() != next
+            && let Arms::Hands(hands) = &mut *arms
+        {
+            **hands = next;
+        }
     }
-    Ok(())
 }
 
 impl Arms {

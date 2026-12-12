@@ -193,6 +193,63 @@ fn playing() -> (App, Entity) {
     (app, level)
 }
 
+#[test]
+fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
+    use crate::content::level::{TriggerAction, TriggerDefinition, TriggerUse};
+    use crate::content::npcs::{DialogueScript, NpcDefinition, NpcId};
+    use crate::game::npcs::{ActorId, NpcAssets, NpcSpeaker};
+    use crate::game::world::triggers::DeviceNames;
+
+    let mut app = app();
+    with_data(&mut app);
+    let level = spawn_level(&mut app, floor());
+    let world = app.world_mut();
+    let definition = world.get::<Level>(level).unwrap().definition.clone();
+    world.resource_mut::<Assets<LevelDefinition>>().get_mut(&definition).unwrap().triggers.push(
+        TriggerDefinition {
+            name: "_VoIcE".into(),
+            usable: true,
+            once: false,
+            fire_linked: false,
+            initial: TriggerUse { action: TriggerAction::Nothing, message: None },
+            alternate: None,
+            fallback: None,
+            alternate_toggles: false,
+            recipients: vec![],
+            sound: None,
+            sound_on_commit: false,
+            required_states: vec![],
+            state_change: None,
+            initial_state: None,
+            range: (0.0, 0.0),
+            door: None,
+            lock: None,
+            place: None,
+            loot_table: None,
+        },
+    );
+    let id = NpcId(0);
+    world.resource_mut::<Catalogs>().npcs.0.push(NpcDefinition {
+        source_name: "voice".into(),
+        voice_script: true,
+        ..default()
+    });
+    let missing = world.resource::<Assets<DialogueScript>>().reserve_handle();
+    world.resource_mut::<NpcAssets>().scripts.insert(id, missing.clone());
+    app.update();
+    assert!(!is_played(&app, level), "the authored speaker is not ready");
+    app.world_mut()
+        .resource_mut::<Assets<DialogueScript>>()
+        .insert(missing.id(), DialogueScript { quotes: vec![] })
+        .unwrap();
+    app.update();
+    let device = app.world().get::<DeviceNames>(level).unwrap().named("_voice").unwrap();
+    let speaker = app.world().get::<NpcSpeaker>(device).unwrap().0;
+    assert_eq!(app.world().get::<ActorId>(speaker).unwrap().0, id);
+    assert_eq!(revisit(&mut app), level);
+    assert_eq!(app.world().get::<NpcSpeaker>(device).unwrap().0, speaker);
+}
+
 /// Leave the test level through the real travel boundary for another that the
 /// party has never been to, which commits.
 fn leave(app: &mut App) {
