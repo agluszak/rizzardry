@@ -6,12 +6,11 @@ use enumset::EnumSet;
 use super::{Attributes, Skills, Traits};
 use crate::content::characters::{Attribute, BodyPart, Skill, Trait};
 use crate::content::items::{AttackEffect, AttackEffects, AttackMode, Dice};
+use crate::content::items::{ItemDefinition, QuantityKind, WEAPONS, WeaponKind};
 use crate::content::species::{AttackWord, MonsterKind, Reach};
 use crate::game::characters::{Calling, skill_available};
 use crate::game::inventory::WeaponSlot;
-use crate::game::items::{
-    Burden, Charges, Fit, Items, Launcher, Missile, Strength, Weapon, Weight, partners,
-};
+use crate::game::items::{Burden, Items, Strength, missile, weapon_skill};
 
 /// The sound class of a blow with nothing in hand (retail's class 9).
 const FIST_SOUND: u8 = 9;
@@ -153,31 +152,34 @@ fn unarmed_dice(martial_arts: u32) -> Dice {
     Dice { base, count, sides }
 }
 
-#[derive(bevy::ecs::query::QueryData)]
-struct HeldWeapon {
+struct HeldWeapon<'a> {
     entity: Entity,
-    fit: Fit,
-    weapon: Option<&'static Weapon>,
-    launcher: Option<&'static Launcher>,
-    missile: Option<&'static Missile>,
-    charges: Option<&'static Charges>,
-    weight: &'static Weight,
+    definition: &'a ItemDefinition,
+    weapon: Option<(Skill, bool)>,
+    launcher: Option<&'static WeaponKind>,
+    charges: Option<u16>,
 }
 
-impl HeldWeaponItem<'_, '_> {
-    /// A shield or ammunition alone cannot attack. A launcher needs a
-    /// compatible missile opposite it, and a gun needs shots.
+impl HeldWeapon<'_> {
     fn grip(&self, other: Option<&Self>, primary: bool) -> Grip {
-        let Some(weapon) = self.weapon else { return Grip::Idle };
+        let Some((_, ranged)) = self.weapon else { return Grip::Idle };
         let ammunition = other.filter(|other| {
-            other.missile.is_some()
+            missile(other.definition)
                 && (other.weapon.is_none()
                     || (primary && self.launcher.is_some_and(|l| l.fires_weapons)))
         });
-        if weapon.ranged
-            && ((weapon.shots && self.charges.is_some_and(|charges| charges.left == 0))
+        let item = self.definition;
+        if ranged
+            && ((item.quantity == QuantityKind::Shots && self.charges == Some(0))
                 || (self.launcher.is_some()
-                    && !ammunition.is_some_and(|ammo| partners(&self.fit, &ammo.fit))))
+                    && !ammunition.is_some_and(|ammo| {
+                        crate::game::items::takes(
+                            item.id,
+                            item.kind,
+                            ammo.definition.kind,
+                            ammo.definition.class,
+                        )
+                    })))
         {
             Grip::Idle
         } else {
@@ -188,8 +190,18 @@ impl HeldWeaponItem<'_, '_> {
 
 /// How strength counts: not at all for modern weapons, by half when
 /// thrown, lashed or shot, and a bonus by half again in the off hand.
-fn strength_divisor(weapon: Option<&Weapon>, slot: WeaponSlot, bonus: bool) -> Option<i32> {
-    let divisor = match weapon.map(|weapon| weapon.strength) {
+fn strength_divisor(weapon: Option<&ItemDefinition>, slot: WeaponSlot, bonus: bool) -> Option<i32> {
+    let strength = weapon.map(|weapon| {
+        if !weapon.attack_modes.is_subset(AttackMode::Throw | AttackMode::Lash | AttackMode::Shoot)
+        {
+            Strength::Full
+        } else if WEAPONS.kind(weapon.kind).is_some_and(|row| row.unaided) {
+            Strength::None
+        } else {
+            Strength::Half
+        }
+    });
+    let divisor = match strength {
         Some(Strength::None) => return None,
         Some(Strength::Half) => 2,
         _ => 1,
@@ -209,17 +221,24 @@ fn write_hands(
         &Burden,
     )>,
     held: Items,
-    items: Query<HeldWeapon>,
 ) -> Result {
     for (member, mut arms, a, skills, calling, abilities, traits, burden) in &mut members {
         let Arms::Hands([main, off]) = &mut *arms else { continue };
         let get = |slot: WeaponSlot| {
-            held.worn(member, slot.equip()).map(|item| items.get(item)).transpose()
+            let entity = held.worn(member, slot.equip())?;
+            let definition = held.definition(entity)?;
+            Some(HeldWeapon {
+                entity,
+                definition,
+                weapon: weapon_skill(definition),
+                launcher: WEAPONS.kind(definition.kind).filter(|row| row.launcher),
+                charges: held.charges(entity),
+            })
         };
-        let (main_item, off_item) = (get(WeaponSlot::Primary)?, get(WeaponSlot::Secondary)?);
-        let combat = |item: Option<&HeldWeaponItem>| match item {
+        let (main_item, off_item) = (get(WeaponSlot::Primary), get(WeaponSlot::Secondary));
+        let combat = |item: Option<&HeldWeapon>| match item {
             None => Some(false),
-            Some(item) => item.weapon.map(|weapon| weapon.ranged),
+            Some(item) => item.weapon.map(|(_, ranged)| ranged),
         };
         let main_grip =
             main_item.as_ref().map_or(Grip::Fist, |main| main.grip(off_item.as_ref(), true));
@@ -233,15 +252,17 @@ fn write_hands(
         } else {
             off_item.as_ref().map_or(Grip::Fist, |off| off.grip(main_item.as_ref(), false))
         };
-        let main_weapon = main_item.as_ref().and_then(|item| main_grip.weapon().and(item.weapon));
-        let off_weapon = off_item.as_ref().and_then(|item| off_grip.weapon().and(item.weapon));
+        let main_weapon = main_item.as_ref().and_then(|item| main_grip.weapon().map(|_| item));
+        let off_weapon = off_item.as_ref().and_then(|item| off_grip.weapon().map(|_| item));
         let martial = skills[Skill::MartialArts];
         let fist = unarmed_dice(martial);
         let kick = Dice { base: fist.base + 2, ..fist };
         // A punch uses what the off hand actually holds, even if it can't
         // attack with it (retail `ResolveCharacterAttackDamage`).
         let punch = off_item.as_ref().map_or(fist, |item| {
-            item.weapon.map(|w| w.dice).or_else(|| item.missile.map(|m| m.dice)).unwrap_or_default()
+            (item.weapon.is_some() || missile(item.definition))
+                .then_some(item.definition.damage)
+                .unwrap_or_default()
         });
         let [strength, dexterity, senses, speed] =
             [Attribute::Strength, Attribute::Dexterity, Attribute::Senses, Attribute::Speed]
@@ -255,20 +276,21 @@ fn write_hands(
             let slot = hand.hand;
             let primary = slot == WeaponSlot::Primary;
             let item = item.filter(|_| grip.weapon().is_some());
-            let (weapon, launcher) = item.map_or((None, None), |item| (item.weapon, item.launcher));
+            let weapon = item.map(|item| item.definition);
+            let launcher = item.and_then(|item| item.launcher);
             let dual = weapon.is_some() && other.is_some();
             let ammunition = match grip {
-                Grip::Weapon { ammunition: Some(_), .. } => partner.and_then(|item| item.missile),
+                Grip::Weapon { ammunition: Some(_), .. } => partner.map(|item| item.definition),
                 _ => None,
             };
             let shot = ammunition.filter(|_| launcher.is_some());
-            let skill = weapon.map_or(Skill::MartialArts, |w| w.skill);
-            let ranged = weapon.is_some_and(|w| w.ranged);
+            let (skill, ranged) =
+                item.and_then(|item| item.weapon).unwrap_or((Skill::MartialArts, false));
             let modern = skill == Skill::ModernWeapon;
-            let sling = weapon.is_some_and(|w| w.sling);
+            let sling = weapon.and_then(|w| WEAPONS.kind(w.kind)).is_some_and(|row| row.sling);
             let reach = weapon.map_or(Reach::Touch, |w| w.reach);
             let dice = match grip {
-                Grip::Weapon { .. } => shot.map_or_else(|| weapon.unwrap().dice, |m| m.dice),
+                Grip::Weapon { .. } => shot.map_or_else(|| weapon.unwrap().damage, |m| m.damage),
                 Grip::Fist if primary => kick,
                 Grip::Fist => fist,
                 Grip::Idle => Dice::default(),
@@ -281,7 +303,7 @@ fn write_hands(
                         EnumSet::only(AttackMode::Punch)
                     }
                 },
-                |w| w.modes,
+                |w| w.attack_modes,
             );
             let effects = weapon.map_or_else(
                 || {
@@ -297,8 +319,8 @@ fn write_hands(
                 let combat = if ranged { Skill::RangedCombat } else { Skill::CloseCombat };
                 let mut score = ((skills[combat] + skills[skill] * 2) * 2 / 3) as i32;
                 let mut divisor = 20;
-                if let Some(other) = other {
-                    score += skills[other.skill] as i32 >> 1;
+                if let Some((skill, _)) = other.and_then(|other| other.weapon) {
+                    score += skills[skill] as i32 >> 1;
                     divisor = 25;
                 }
                 let mut dual_penalty = 0;
@@ -311,8 +333,8 @@ fn write_hands(
                 let handling = score * 10 / divisor;
                 let physical = calling.physical_levels();
                 let felt = |penalty| if modern { penalty / 2 } else { penalty };
-                to_hit = weapon.map_or(0, |w| w.to_hit) + ammunition.map_or(0, |m| m.to_hit);
-                damage = launcher.map_or(0, |l| l.damage);
+                to_hit = weapon.map_or(0, |w| w.hit_bonus) + ammunition.map_or(0, |m| m.hit_bonus);
+                damage = weapon.filter(|_| launcher.is_some()).map_or(0, |w| w.damage.base * 10);
                 if let Some(divisor) = strength_divisor(weapon, slot, strength > 50) {
                     let above = strength - 50;
                     to_hit += above / (divisor * 10);
@@ -336,9 +358,12 @@ fn write_hands(
                 } else {
                     1 + (score > 74) as u32
                 };
-                initiative = weapon.map_or(handling / 10, |w| w.initiative);
+                initiative = weapon.map_or(handling / 10, |w| w.damage_bonus);
                 let score = (speed + initiative * 10 + shared) / 3;
-                let most = if main_weapon.is_some_and(|w| w.single_swing) {
+                let most = if main_weapon
+                    .and_then(|w| WEAPONS.kind(w.definition.kind))
+                    .is_some_and(|row| row.single_swing)
+                {
                     1
                 } else {
                     1 + (score > 66) as u32 + (score > 99) as u32
@@ -372,14 +397,14 @@ fn write_hands(
                 attacks,
                 initiative,
                 swings,
-                loaded: shot.map(|shot| shot.modes),
+                loaded: shot.map(|shot| shot.attack_modes),
                 critical,
                 trains: match (ranged, thrown_criticals) {
                     (false, _) => &[Skill::CriticalStrike, Skill::PowerStrike],
                     (true, true) => &[Skill::EagleEye, Skill::CriticalStrike],
                     (true, false) => &[Skill::EagleEye],
                 },
-                heft: item.map(|item| item.weight.0),
+                heft: weapon.map(|item| item.weight),
                 modern,
                 fatigue_pierces: !modern,
                 sword: skill == Skill::Sword,
@@ -496,6 +521,18 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(crate::game::actors::plugin).init_resource::<crate::game::rng::GameRng>();
         let world = app.world_mut();
+        let mut definitions = Vec::new();
+        for &(_, definition) in worn {
+            let id = definition.id.0 as usize;
+            if id >= definitions.len() {
+                definitions.resize_with(id + 1, ItemDefinition::default);
+            }
+            definitions[id] = definition.clone();
+        }
+        world.insert_resource(crate::game::data::Catalogs {
+            items: crate::content::items::ItemCatalog(definitions),
+            ..default()
+        });
         let member = world.spawn(born("A", Race::Human, Gender::Male, profession)).id();
         train(&mut world.get_mut::<Training>(member).unwrap());
         for &(slot, definition) in worn {

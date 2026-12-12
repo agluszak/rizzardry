@@ -28,7 +28,7 @@ use crate::game::hits::definitions::{Blow, Rows};
 use crate::game::hits::effects;
 use crate::game::hits::{Effect, strike_now};
 use crate::game::inventory::WeaponSlot;
-use crate::game::items::{Burden, Items, Missile, Spend, Weapon};
+use crate::game::items::{Burden, Items, Spend, missile, weapon_skill};
 use crate::game::magic::Strength;
 use crate::game::npcs::Embodies;
 use crate::game::party::formation::Formation;
@@ -862,7 +862,6 @@ fn pay_for_swing(
     mut commands: Commands,
     arms: Query<&Arms>,
     mut turns: Query<&mut AttacksLeft>,
-    strikers: Query<(Option<&Weapon>, Option<&Missile>)>,
     held: Items,
     attackers: Query<(&Conditions, &Modifiers, Option<&Burden>)>,
     mut rng: ResMut<GameRng>,
@@ -885,12 +884,14 @@ fn pay_for_swing(
     let ranged = arm
         .grip
         .and_then(Grip::weapon)
-        .and_then(|item| strikers.get(item).ok())
-        .is_some_and(|(weapon, _)| weapon.is_some_and(|weapon| weapon.ranged));
+        .and_then(|item| held.definition(item))
+        .and_then(weapon_skill)
+        .is_some_and(|(_, ranged)| ranged);
     let slot = if loaded { arm.hand.other() } else { arm.hand };
     let Some(item) = held.worn(actor, slot.equip()).filter(|_| ranged) else { return Ok(false) };
-    let kept = strikers.get(item).is_ok_and(|(weapon, missile)| {
-        weapon.is_some_and(|weapon| weapon.casts) || missile.is_some_and(|missile| missile.kept)
+    let kept = held.definition(item).is_some_and(|item| {
+        (weapon_skill(item).is_some() && item.spell.is_some())
+            || (missile(item) && item.never_depletes)
     });
     if kept && !loaded {
         return Ok(false);

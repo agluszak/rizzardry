@@ -14,10 +14,9 @@ use enumset::EnumSet;
 
 use crate::content::characters::{Attribute, Gender, Profession, Race, Realm, Skill};
 use crate::content::items::{
-    AttackEffects, AttackMode, Dice, EquipClass, ItemCatalog, ItemDefinition, ItemId, ItemKind,
-    QuantityKind, Recipe, WEAPONS,
+    EquipClass, ItemCatalog, ItemDefinition, ItemId, ItemKind, QuantityKind, Recipe, WEAPONS,
 };
-use crate::content::species::{MonsterKind, Reach};
+use crate::content::species::Reach;
 use crate::game::actors::{Attributes, Nature, Skills};
 use crate::game::characters::{Birth, Calling, Identity, Practise, Training, Vitals};
 use crate::game::combat::Battle;
@@ -191,70 +190,24 @@ pub enum Strength {
     None,
 }
 
-/// It strikes: what a hand holding it fights with.
-#[derive(Component, Clone, Debug, PartialEq)]
-pub struct Weapon {
-    /// The skill it is fought with.
-    pub skill: Skill,
-    /// Its blows are ranged combat, not close combat.
-    pub ranged: bool,
-    pub reach: Reach,
-    pub dice: Dice,
-    /// The ways it strikes.
-    pub modes: EnumSet<AttackMode>,
-    /// What its blows may do besides damage.
-    pub effects: AttackEffects,
-    /// The monster kind it slays for an extra die.
-    pub slays: Option<MonsterKind>,
-    /// What it adds to the rating to hit.
-    pub to_hit: i32,
-    /// What it adds to initiative.
-    pub initiative: i32,
-    /// Swings it adds to each attack.
-    pub extra_swings: i32,
-    /// How it sounds swung and striking, if at all.
-    pub sound_class: Option<u8>,
-    pub strength: Strength,
-    /// An attack with it is one swing, whatever the wielder's speed.
-    pub single_swing: bool,
-    /// A sling, which the kill chance of a thrown weapon and of a shot weigh
-    /// differently.
-    pub sling: bool,
-    /// Using it casts its spell, which has its own charges to spend.
-    pub casts: bool,
-    /// It counts shots, and with none left it cannot strike.
-    pub shots: bool,
+/// How this item fights, if it is a weapon. The rest is on its definition.
+pub(crate) fn weapon_skill(item: &ItemDefinition) -> Option<(Skill, bool)> {
+    use EquipClass::*;
+    if !matches!(item.class, ShortWeapon | ExtendedWeapon | RangedWeapon | ThrownWeapon) {
+        return None;
+    }
+    let skill = item.weapon_skill?;
+    if skill as usize <= Skill::Shield as usize || skill == Skill::MartialArts {
+        Some((skill, false))
+    } else if matches!(skill, Skill::ModernWeapon | Skill::Bow | Skill::ThrowingAndSling) {
+        Some((skill, true))
+    } else {
+        None
+    }
 }
 
-/// It shoots what the other hand holds: what it adds to the damage of that,
-/// in percent.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Launcher {
-    pub damage: i32,
-    /// It fires a thrown weapon held in the other hand too, which then
-    /// strikes nothing of its own.
-    pub fires_weapons: bool,
-}
-
-/// What may be held beside it as its ammunition.
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Takes(pub Vec<crate::content::items::Ammunition>);
-
-/// The kind whose shots reload it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LoadedBy(pub ItemKind);
-
-/// It is shot from a launcher or thrown: what it adds to the launcher's
-/// dice, effects, slaying and rating, and whether it survives the shot.
-#[derive(Component, Clone, Debug, PartialEq)]
-pub struct Missile {
-    pub dice: Dice,
-    pub effects: AttackEffects,
-    pub slays: Option<MonsterKind>,
-    pub to_hit: i32,
-    pub modes: EnumSet<AttackMode>,
-    /// It is not used up when thrown.
-    pub kept: bool,
+pub(crate) fn missile(item: &ItemDefinition) -> bool {
+    matches!(item.class, EquipClass::Ammunition | EquipClass::ThrownWeapon)
 }
 
 /// It guards rather than strikes.
@@ -372,14 +325,6 @@ pub struct Casts {
     pub users: Users,
 }
 
-/// Heat can take it: a potion, a scroll or a book, told of by its class.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Flammable(pub EquipClass);
-
-/// How hard an item is to identify.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Obscure(pub u8);
-
 /// Make an item from its definition: `amount` of it, or that many charges,
 /// as its kind counts them. A count of nothing means one (retail's legacy
 /// zero counts); no charges is a valid state. It is nowhere until it is
@@ -396,7 +341,6 @@ pub fn make(
         Known { identified: identified || definition.auto_identify, ..default() },
         Weight(definition.weight),
         Kind(definition.kind),
-        Obscure(definition.identify_difficulty),
     ));
     if counted {
         item.insert(Count { of: amount.max(1), limit: u16::from(definition.stack_limit) });
@@ -430,39 +374,8 @@ pub fn shape(item: &mut EntityCommands, definition: &ItemDefinition) {
     if let Some(wearable) = wearable(definition) {
         item.insert(wearable);
     }
-    if let Some(weapon) = weapon(definition) {
-        item.insert(weapon);
-    }
-    // What its kind takes and how it is loaded, from the weapons table.
-    let row = WEAPONS.kind(definition.kind);
-    if let Some(row) = row.filter(|row| row.launcher) {
-        item.insert(Launcher {
-            damage: definition.damage.base * 10,
-            fires_weapons: row.fires_weapons,
-        });
-    }
-    let takes = WEAPONS.takes(definition.id, definition.kind);
-    if !takes.is_empty() {
-        item.insert(Takes(takes.to_vec()));
-    }
-    if let Some(ammunition) = row.and_then(|row| row.loaded_by) {
-        item.insert(LoadedBy(ammunition));
-    }
-    if matches!(definition.class, EquipClass::Ammunition | EquipClass::ThrownWeapon) {
-        item.insert(Missile {
-            dice: definition.damage,
-            effects: definition.effects,
-            slays: definition.slays,
-            to_hit: definition.hit_bonus,
-            modes: definition.attack_modes,
-            kept: definition.never_depletes,
-        });
-    }
     if definition.class == EquipClass::Shield {
         item.insert(Shield);
-    }
-    if matches!(definition.class, EquipClass::Potion | EquipClass::Scroll | EquipClass::Spellbook) {
-        item.insert(Flammable(definition.class));
     }
     if let Some(cast) = definition.spell {
         item.insert(Casts {
@@ -484,54 +397,6 @@ pub fn shape(item: &mut EntityCommands, definition: &ItemDefinition) {
     {
         item.insert(protection);
     }
-}
-
-/// What strikes, if an item of this definition does: a weapon fought with a
-/// close or ranged combat skill.
-fn weapon(definition: &ItemDefinition) -> Option<Weapon> {
-    use EquipClass::*;
-    if !matches!(definition.class, ShortWeapon | ExtendedWeapon | RangedWeapon | ThrownWeapon) {
-        return None;
-    }
-    let skill = definition.weapon_skill?;
-    let ranged = if skill as usize <= Skill::Shield as usize || skill == Skill::MartialArts {
-        false
-    } else if matches!(skill, Skill::ModernWeapon | Skill::Bow | Skill::ThrowingAndSling) {
-        true
-    } else {
-        return None;
-    };
-    // Strength helps what is swung, by half what is only thrown, lashed or
-    // shot, and not at all the guns among those.
-    let row = WEAPONS.kind(definition.kind);
-    let strength = if !definition
-        .attack_modes
-        .is_subset(AttackMode::Throw | AttackMode::Lash | AttackMode::Shoot)
-    {
-        Strength::Full
-    } else if row.is_some_and(|row| row.unaided) {
-        Strength::None
-    } else {
-        Strength::Half
-    };
-    Some(Weapon {
-        skill,
-        ranged,
-        reach: definition.reach,
-        dice: definition.damage,
-        modes: definition.attack_modes,
-        effects: definition.effects,
-        slays: definition.slays,
-        to_hit: definition.hit_bonus,
-        initiative: definition.damage_bonus,
-        extra_swings: definition.extra_swings,
-        sound_class: definition.sound_class,
-        strength,
-        single_swing: row.is_some_and(|row| row.single_swing),
-        sling: row.is_some_and(|row| row.sling),
-        casts: definition.spell.is_some(),
-        shots: definition.quantity == QuantityKind::Shots,
-    })
 }
 
 /// Where an item of this definition may be worn, if it is worn at all.
@@ -612,7 +477,8 @@ pub struct Items<'w, 's> {
             &'static Weight,
         ),
     >,
-    uses: Query<'w, 's, (Option<&'static Casts>, &'static Obscure, Option<&'static Flammable>)>,
+    uses: Query<'w, 's, &'static Casts>,
+    catalog: Option<Res<'w, Catalogs>>,
     carried: Query<'w, 's, &'static CarriedBy>,
     pooled: Query<'w, 's, &'static Pooled>,
     in_hand: Query<'w, 's, &'static InHand>,
@@ -729,17 +595,21 @@ impl Items<'_, '_> {
 
     /// The spell using an item casts, if it casts one.
     pub fn casts(&self, item: Entity) -> Option<&Casts> {
-        self.uses.get(item).ok()?.0
+        self.uses.get(item).ok()
     }
 
-    /// How hard an item is to identify.
+    pub fn definition(&self, item: Entity) -> Option<&ItemDefinition> {
+        self.catalog.as_ref()?.items.get(self.id(item)?)
+    }
+
     pub fn obscurity(&self, item: Entity) -> Option<u8> {
-        self.uses.get(item).ok().map(|(_, obscure, _)| obscure.0)
+        Some(self.definition(item)?.identify_difficulty)
     }
 
-    /// The class heat destroys it as, if it burns.
     pub fn flammable(&self, item: Entity) -> Option<EquipClass> {
-        self.uses.get(item).ok()?.2.map(|flammable| flammable.0)
+        let class = self.definition(item)?.class;
+        matches!(class, EquipClass::Potion | EquipClass::Scroll | EquipClass::Spellbook)
+            .then_some(class)
     }
 
     /// What the party knows of an item.
@@ -893,18 +763,19 @@ pub struct Fit {
     pub item: &'static Item,
     pub kind: &'static Kind,
     pub wear: &'static Wearable,
-    pub takes: Option<&'static Takes>,
 }
 
 /// Whether `other` may be held with the ranged weapon `ranged` as what it
 /// shoots (retail `CompatiblePartnerItems`): one of the kinds it takes.
 pub fn partners(ranged: &FitItem, other: &FitItem) -> bool {
-    ranged.takes.is_some_and(|takes| {
-        takes.0.iter().any(|ammunition| {
-            ammunition.kind == other.kind.0
-                && ammunition.class.is_none_or(|class| class == other.wear.class)
-        })
-    })
+    takes(ranged.item.0, ranged.kind.0, other.kind.0, other.wear.class)
+}
+
+pub(crate) fn takes(id: ItemId, kind: ItemKind, ammo: ItemKind, class: EquipClass) -> bool {
+    WEAPONS
+        .takes(id, kind)
+        .iter()
+        .any(|entry| entry.kind == ammo && entry.class.is_none_or(|needed| needed == class))
 }
 
 /// Whether two items can share a weapon set (retail `CanHoldItemsTogether`):
@@ -1265,7 +1136,7 @@ fn swap(
     party: Single<Entity, With<Party>>,
     items: Items,
     fit: Query<Fit>,
-    things: Query<(&Kind, Option<&Cursed>, Has<Charges>, Option<&LoadedBy>)>,
+    things: Query<(&Kind, Option<&Cursed>, Has<Charges>)>,
     members: Query<((&Calling, &Birth), &Attributes, &Skills, &Vitals), With<PartyMember>>,
     mut refused: MessageWriter<Refused>,
     mut commands: Commands,
@@ -1319,13 +1190,13 @@ fn swap(
 
 /// Whether `ammunition` is what loads `gun`.
 fn loads(
-    things: &Query<(&Kind, Option<&Cursed>, Has<Charges>, Option<&LoadedBy>)>,
+    things: &Query<(&Kind, Option<&Cursed>, Has<Charges>)>,
     gun: Entity,
     ammunition: Entity,
 ) -> bool {
-    let (_, _, charged, loaded_by) = things.get(gun).expect("an item");
+    let (kind, _, charged) = things.get(gun).expect("an item");
     let (ammunition, ..) = things.get(ammunition).expect("an item");
-    charged && loaded_by.is_some_and(|loaded_by| loaded_by.0 == ammunition.0)
+    charged && WEAPONS.kind(kind.0).and_then(|row| row.loaded_by) == Some(ammunition.0)
 }
 
 /// The hand meets something a member carries: a slot they wear in, or one
@@ -1338,7 +1209,7 @@ fn carry(
     held: Option<Entity>,
     items: &Items,
     fit: &Query<Fit>,
-    things: &Query<(&Kind, Option<&Cursed>, Has<Charges>, Option<&LoadedBy>)>,
+    things: &Query<(&Kind, Option<&Cursed>, Has<Charges>)>,
     members: &Query<((&Calling, &Birth), &Attributes, &Skills, &Vitals), With<PartyMember>>,
     commands: &mut Commands,
 ) -> Result<(), Refusal> {
@@ -1688,17 +1559,15 @@ pub struct Identify {
 
 fn identify(
     event: On<Identify>,
-    shown: Query<(&Known, Option<&Obscure>)>,
+    items: Items,
     roster: Single<&PartyRoster, With<Party>>,
     members: Query<(&Skills, Has<crate::game::actors::Lucid>)>,
     mut commands: Commands,
 ) -> Result {
-    let (&known, obscure) = shown.get(event.item)?;
-    // What is not obscure was never unknown.
-    let Some(&Obscure(difficulty)) = obscure else { return Ok(()) };
-    if known.identified {
+    let Some(known) = items.known(event.item).filter(|known| !known.identified) else {
         return Ok(());
-    }
+    };
+    let Some(difficulty) = items.obscurity(event.item) else { return Ok(()) };
     let (mut identified, mut binding) = (false, false);
     for attempting in roster.iter() {
         let (skills, lucid) = members.get(attempting)?;
