@@ -101,7 +101,7 @@ pub(super) fn spell_text(
 ) -> Result<crate::content::spells::SpellText, super::LoadError> {
     crate::retail::strings::read_messages(bytes)
         .map(crate::content::spells::SpellText)
-        .ok_or_else(super::text_loader::malformed_messages)
+        .ok_or_else(super::strings::malformed_messages)
 }
 
 #[cfg(test)]

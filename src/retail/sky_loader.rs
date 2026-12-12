@@ -7,12 +7,12 @@ use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
 use super::LoadError;
-use super::level_loader::{LoadedTextures, build_props, load_material};
+use super::level_loader::{LoadedTextures, build_props, record_parts};
 use super::mesh_record::read_mesh_record;
-use super::prop_loader::{PropLighting, record_meshes};
+use super::prop_loader::PropLighting;
 use super::sections::read_uncompiled_sections;
 use crate::bytes::Bytes;
-use crate::content::level::{LevelGeometry, LevelPart};
+use crate::content::level::LevelGeometry;
 use crate::content::surface::Playback;
 
 #[derive(Default, TypePath)]
@@ -34,46 +34,22 @@ impl AssetLoader for LvlLoader {
         let mut bytes = Bytes::new(&data);
         let record = read_mesh_record(&mut bytes)?;
         let sections = read_uncompiled_sections(&mut bytes)?;
-        let directory = "bitmaps";
         let mut textures = LoadedTextures::default();
         // The sky is drawn as authored, unlit by the level.
         let lighting = PropLighting { ambient: Vec3::ONE, offset: Vec3::ZERO };
 
-        let mut materials = Vec::with_capacity(record.materials.len());
-        for (index, material) in record.materials.iter().enumerate() {
-            let label = format!("material/{index}");
-            materials.push(
-                load_material(context, label, directory, &mut textures, index, material).await,
-            );
-        }
-        // Only the dome gradients are driven by the game clock.
-        for surface in &mut materials {
-            surface.animation.playback = Playback::Manual;
-        }
-        // The dome's vertices are already in sky space around the origin,
-        // where the sky camera sits; its record placement is the dome's
-        // pivot vertex, not a transform to apply.
-        let mut parts = Vec::new();
-        for (material, mesh, vertex_lighting) in
-            record_meshes(&record, &lighting, |m| materials[m].emission)
-        {
-            let mesh = context.add_labeled_asset(format!("mesh/{material}"), mesh);
-            parts.push(LevelPart {
-                mesh,
-                surface: materials[material].clone(),
-                lighting: vertex_lighting,
-            });
-        }
-        let props = sections.props.iter().chain(&sections.bitmaps);
-        let props = build_props(
+        // The dome's gradients follow the clock; its vertices are already in sky space.
+        let parts = record_parts(
             context,
-            // The sky world's props run no triggers.
-            props,
-            directory,
+            "",
+            &record,
             &mut textures,
-            &lighting,
+            Some(&lighting),
+            Some(Playback::Manual),
         )
         .await;
+        let props = sections.props.iter().chain(&sections.bitmaps);
+        let props = build_props(context, props, &mut textures, &lighting).await;
         Ok(LevelGeometry { parts, props, ..default() })
     }
 

@@ -40,7 +40,6 @@ pub mod spells;
 pub mod stci;
 pub mod sti_loader;
 pub mod strings;
-pub mod text_loader;
 pub mod texture_loader;
 pub mod trigger;
 
@@ -157,7 +156,11 @@ impl Plugin for RetailPlugin {
             .init_asset::<crate::content::spells::SpellText>()
             .register_asset_loader(Decode(&["dbs"], spells::spell_text))
             .init_asset::<crate::content::ui::TextTable>()
-            .init_asset_loader::<text_loader::TextLoader>();
+            .register_asset_loader(Decode(&["msg"], |bytes| {
+                Ok(crate::content::ui::TextTable(
+                    strings::read_messages(bytes).ok_or_else(strings::malformed_messages)?,
+                ))
+            }));
     }
 }
 

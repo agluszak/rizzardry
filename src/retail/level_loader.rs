@@ -528,12 +528,39 @@ fn build_part(
     Some((mesh, lighting))
 }
 
+/// A retail mesh record becomes one labeled mesh per used material.
+pub(super) async fn record_parts(
+    context: &mut LoadContext<'_>,
+    prefix: &str,
+    record: &super::mesh_record::MeshRecord,
+    textures: &mut LoadedTextures,
+    lighting: Option<&PropLighting>,
+    playback: Option<Playback>,
+) -> Vec<LevelPart> {
+    let mut surfaces = Vec::new();
+    for (index, material) in record.materials.iter().enumerate() {
+        let label = format!("{prefix}material/{index}");
+        let mut surface = load_material(context, label, "bitmaps", textures, index, material).await;
+        if let Some(playback) = playback {
+            surface.animation.playback = playback;
+        }
+        surfaces.push(surface);
+    }
+    record_meshes(record, lighting, |i| surfaces[i].emission)
+        .into_iter()
+        .map(|(material, mesh, lighting)| LevelPart {
+            mesh: context.add_labeled_asset(format!("{prefix}mesh/{material}"), mesh),
+            surface: surfaces[material].clone(),
+            lighting,
+        })
+        .collect()
+}
+
 /// Build placed props: their part meshes and materials, lit for their rest
 /// pose, with the identity of their own embedded trigger.
 pub(super) async fn build_props(
     context: &mut LoadContext<'_>,
     source: impl Iterator<Item = &Prop>,
-    directory: &str,
     textures: &mut LoadedTextures,
     lighting: &PropLighting,
 ) -> Vec<PropVisual> {
@@ -541,25 +568,9 @@ pub(super) async fn build_props(
     for (prop_index, prop) in source.enumerate() {
         let mut parts = Vec::new();
         for (part_index, (record, _, transform)) in prop_parts(prop).enumerate() {
-            let mut part_materials = Vec::with_capacity(record.materials.len());
-            for (index, material) in record.materials.iter().enumerate() {
-                let label = format!("prop/{prop_index}/{part_index}/material/{index}");
-                part_materials.push(
-                    load_material(context, label, directory, textures, index, material).await,
-                );
-            }
-            let mut meshes = Vec::new();
-            for (material, mesh, lighting) in
-                record_meshes(record, lighting, |m| part_materials[m].emission)
-            {
-                let label = format!("prop/{prop_index}/{part_index}/mesh/{material}");
-                let mesh = context.add_labeled_asset(label, mesh);
-                meshes.push(LevelPart {
-                    mesh,
-                    surface: part_materials[material].clone(),
-                    lighting,
-                });
-            }
+            let prefix = format!("prop/{prop_index}/{part_index}/");
+            let meshes =
+                record_parts(context, &prefix, record, textures, Some(lighting), None).await;
             parts.push(PropVisualPart { transform, meshes });
         }
         props.push(PropVisual { name: prop.name.clone(), face_camera: prop.face_camera, parts });
@@ -614,7 +625,7 @@ impl AssetLoader for PvlLoader {
         let level_lighting = level_lighting(&sections.lights, sections.environment_offset);
         let lighting = PropLighting { ambient, offset: level_lighting.offset };
         let props = sections.props.iter().chain(&sections.bitmaps);
-        let props = build_props(context, props, directory, &mut textures, &lighting).await;
+        let props = build_props(context, props, &mut textures, &lighting).await;
         let mut particles = Vec::with_capacity(sections.particles.len());
         for (index, particle) in sections.particles.iter().enumerate() {
             let surface = load_material(
