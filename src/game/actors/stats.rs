@@ -106,23 +106,14 @@ impl Attributes {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Level(pub u32);
 
-/// What tiredness takes off an actor's aim and armour, by the share of its
-/// stamina spent (retail `FatigueArmorPenalty`): a figure written as its
-/// stamina changes.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Fatigue(pub i32);
-
-impl Fatigue {
-    /// With this percent of stamina spent: 0 under half, then 5, 10, 20 and
-    /// 40 from 50, 70, 85 and 95.
-    pub fn of_spent(percent: u32) -> Self {
-        Fatigue(match percent {
-            0..50 => 0,
-            50..70 => 5,
-            70..85 => 10,
-            85..=94 => 20,
-            _ => 40,
-        })
+/// What tiredness takes off aim and armour (retail FatigueArmorPenalty).
+pub fn fatigue(percent: u32) -> i32 {
+    match percent {
+        0..50 => 0,
+        50..70 => 5,
+        70..85 => 10,
+        85..=94 => 20,
+        _ => 40,
     }
 }
 
@@ -159,10 +150,6 @@ pub struct Immune(pub &'static [Condition]);
 /// The percent cut off the damage of blows at it.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reduction(pub i32);
-
-/// The percent chance what is shot or thrown at it is turned aside.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MissileShield(pub u32);
 
 /// The skills an actor may use: a member's by their profession and
 /// attributes; none for one who never trained.
@@ -240,10 +227,6 @@ pub struct KnockOut(pub u8);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Backstab(pub i32);
 
-/// What an actor's spells and conditions add to its aim, five a point.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AimBonus(pub i32);
-
 /// Whether an actor reaches another with `reach` (retail `CloseFormationGap`,
 /// `FrontRankScreens`): a member and someone outside the party by the
 /// formation, which shortens touch and short reach by the occupied rows
@@ -287,7 +270,7 @@ mod tests {
             (100, 40),
         ];
         for (spent, lost) in bands {
-            assert_eq!(Fatigue::of_spent(spent), Fatigue(lost), "{spent} spent");
+            assert_eq!(fatigue(spent), lost, "{spent} spent");
         }
     }
 }

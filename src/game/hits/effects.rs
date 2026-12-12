@@ -41,14 +41,15 @@ impl Strike {
     }
 }
 
-/// A deed lands its row `row` on a victim, and then the next.
+/// Keep the same accumulated report as each victim's effects settle.
 pub(super) fn land_for_deed(world: &mut World, id: Entity, victim: Entity) -> Result {
-    let strike = world.get::<Deed>(id).ok_or("a deed in flight")?.strike;
-    let mut report = Impact::default();
+    let (strike, mut report) = {
+        let mut deed = world.get_mut::<Deed>(id).ok_or("a deed in flight")?;
+        (deed.strike, std::mem::take(&mut deed.report))
+    };
     let result = land(world, &strike, victim, &mut report);
     if let Some(mut deed) = world.get_mut::<Deed>(id) {
-        deed.report.effects.extend(report.effects);
-        deed.report.harm += report.harm;
+        deed.report = report;
     }
     result
 }

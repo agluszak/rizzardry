@@ -79,11 +79,10 @@ pub(super) fn plugin(app: &mut App) {
             (crate::game::characters::draft::reseed, crate::game::characters::draft::give_back),
             figures::skills,
             figures::spell_points,
-            (figures::maxima, figures::fatigue),
+            figures::maxima,
             (figures::resistances, figures::reduction, figures::mending),
             figures::initiative,
             figures::trait_arms,
-            figures::aim_bonus,
             (judge, super::time::tend, super::time::let_go),
         )
             .chain()

@@ -158,6 +158,9 @@ pub enum Reading {
     LevelVar(String, i32),
 }
 
+/// Authored consequences are immutable, even when held by a running scene.
+pub(super) type Rows = std::sync::Arc<[Consequence]>;
+
 /// Something that setting a fact sets off (retail `HandleFactChange`): a
 /// row of `assets/tables/facts.ron`, where each kind is described. A row is
 /// of one of these groups, by what it is about; each group has a gameplay handler,
@@ -182,7 +185,7 @@ pub enum Consequence {
 /// Rows that hold more rows, or mark how the rest are read.
 #[derive(Clone, Debug, Deserialize)]
 pub enum Flow {
-    If(Reading, Vec<Consequence>),
+    If(Reading, Rows),
     Stays,
 }
 
@@ -209,7 +212,7 @@ pub enum StoryAct {
     /// A faction's standing moves by so much.
     FactionShift(Faction, i8),
     /// These befall after so many hours of the game's time.
-    InHours(u64, Vec<Consequence>),
+    InHours(u64, Rows),
 }
 
 /// What befalls the level the party is in.
@@ -221,7 +224,7 @@ pub enum LevelAct {
     GroupDrops(u32, u16),
     LevelVarStep(String, i32),
     Travel(String),
-    OneOf(Vec<Vec<Consequence>>),
+    OneOf(Vec<Rows>),
     SpawnItemAt(u16, (f32, f32, f32)),
     ParticleOff(String),
     Trigger(String),
@@ -251,14 +254,14 @@ pub enum LevelAct {
     Unlock(String),
     TriggerOn(String),
     GroupShows(u32, String),
-    GroupShowsThen(u32, String, Vec<Consequence>),
+    GroupShowsThen(u32, String, Rows),
     GroupDies(u32),
-    Later(f32, Vec<Consequence>),
+    Later(f32, Rows),
     Sound(String),
     Shake(f32, f32),
     Particle(String),
     CameraPath(String),
-    Fade(bool, f32, Vec<Consequence>),
+    Fade(bool, f32, Rows),
     LookAtSpot(String),
     /// Every hostile monster of the level dies.
     HostilesDie,
@@ -286,7 +289,7 @@ pub enum PersonAct {
     Moved(u16, String),
     Says(u16, u16),
     Shows(u16, String),
-    ShowsThen(u16, String, Vec<Consequence>),
+    ShowsThen(u16, String, Rows),
     GreetsOf(u32),
     Drops(u16, u16, String),
     Renamed(u16),
@@ -298,8 +301,8 @@ pub enum PersonAct {
 #[derive(Clone, Debug, Deserialize)]
 pub enum PartyAct {
     Returns,
-    AfterTalk(Vec<Consequence>),
-    Every(f32, Reading, Vec<Consequence>),
+    AfterTalk(Rows),
+    Every(f32, Reading, Rows),
     /// One of the party is taken: not the first so many of its order, and
     /// of the rest one of those the takers want least, by profession (any
     /// not named counts 1).
@@ -315,7 +318,7 @@ pub enum PartyAct {
     OthersFaint,
     OthersWake,
     ChosenRemarks(u16),
-    AfterBattle(Reading, Vec<Consequence>),
+    AfterBattle(Reading, Rows),
 }
 
 /// What those of the party fit to speak say, and the chosen one freed.
@@ -369,16 +372,16 @@ pub enum Crush {
 /// Something waits for a device to come to rest.
 #[derive(Clone, Debug, Deserialize)]
 pub enum Watch {
-    WhenStill(String, Vec<Consequence>),
+    WhenStill(String, Rows),
 }
 
 /// When a fact's consequences follow: as it is set, as it is cleared, or
 /// either way.
 #[derive(Clone, Debug, Deserialize)]
 enum Follows {
-    Set(Vec<Consequence>),
-    Cleared(Vec<Consequence>),
-    Always(Vec<Consequence>),
+    Set(Rows),
+    Cleared(Rows),
+    Always(Rows),
 }
 
 fn one() -> u32 {
@@ -397,15 +400,15 @@ pub(super) struct FactTable {
     derived: HashMap<String, Reading>,
     follows: HashMap<String, Vec<Follows>>,
     /// What each named happening of a monster's script does.
-    happenings: HashMap<String, Vec<Consequence>>,
+    happenings: HashMap<String, Rows>,
     /// What goes with a marked person's leaving, by the person.
-    marked: HashMap<u16, Vec<Consequence>>,
+    marked: HashMap<u16, Rows>,
     /// The other name the story may give a person.
     renames: HashMap<u16, String>,
     /// What the death of one of a species sets off.
-    slain: HashMap<u32, Vec<Consequence>>,
+    slain: HashMap<u32, Rows>,
     /// What the party's taking an item sets off.
-    taken: HashMap<u16, Vec<Consequence>>,
+    taken: HashMap<u16, Rows>,
 }
 
 /// The other name the story may give the person of a kind.
@@ -474,34 +477,39 @@ pub(super) fn follow(
             Follows::Always(rows) => Some(rows),
             _ => None,
         });
-    for row in unfold(rows.flatten(), Some(fact), &readings, &story, &factions) {
-        row.clone().apply(&mut commands);
-    }
+    unfold(rows.flat_map(|rows| rows.iter()), Some(fact), &readings, &story, &factions, |row| {
+        row.clone().apply(&mut commands)
+    });
 }
 
-/// The consequences that follow now: each `If` opened or dropped by what
-/// the world is as it is asked.
+/// Visit consequences using the same view of the world throughout.
 fn unfold<'a>(
-    rows: impl Iterator<Item = &'a Consequence>,
+    rows: impl IntoIterator<Item = &'a Consequence>,
     fact: Option<&FactDefinition>,
     readings: &Readings,
     story: &StoryFacts,
     factions: &Factions,
-) -> Vec<&'a Consequence> {
-    let mut now = Vec::new();
-    let mut pending: Vec<&Consequence> = rows.collect();
-    pending.reverse();
-    while let Some(row) = pending.pop() {
+    mut visit: impl FnMut(&'a Consequence),
+) {
+    fn open<'a>(
+        row: &'a Consequence,
+        passes: &impl Fn(&Reading) -> bool,
+        visit: &mut impl FnMut(&'a Consequence),
+    ) {
         match row {
-            Consequence::Flow(Flow::If(reading, rows)) => {
-                if readings.answer(reading, fact, story, factions) != 0 {
-                    pending.extend(rows.iter().rev());
+            Consequence::Flow(Flow::If(reading, rows)) if passes(reading) => {
+                for row in rows.iter() {
+                    open(row, passes, visit);
                 }
             }
-            row => now.push(row),
+            Consequence::Flow(Flow::If(..)) => {}
+            row => visit(row),
         }
     }
-    now
+    let passes = |r: &Reading| readings.answer(r, fact, story, factions) != 0;
+    for row in rows {
+        open(row, &passes, &mut visit);
+    }
 }
 
 /// What befalls one body: it leaves, follows a script, falls asleep,
@@ -560,7 +568,7 @@ pub(super) fn happens(action: On<ScriptAction>, mut bodies: Bodies) {
 pub struct Fading {
     pub dark: bool,
     pub seconds: f32,
-    then: Vec<Consequence>,
+    then: Rows,
 }
 
 /// The screen has dimmed, or come back.
@@ -572,7 +580,7 @@ pub struct Faded {
 
 pub(super) fn faded(faded: On<Faded>, fades: Query<&Fading>, mut commands: Commands) -> Result {
     let fading = fades.get(faded.fade)?;
-    for row in &fading.then {
+    for row in fading.then.iter() {
         row.clone().apply(&mut commands);
     }
     commands.entity(faded.fade).despawn();
@@ -582,22 +590,22 @@ pub(super) fn faded(faded: On<Faded>, fades: Query<&Fading>, mut commands: Comma
 /// Something that befalls only if a reading holds, wherever it was put off
 /// to: asked of the world as it is now.
 fn befalls_if(
-    In((reading, rows)): In<(Reading, Vec<Consequence>)>,
+    In((reading, rows)): In<(Reading, Rows)>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
     if readings.answer(&reading, None, &story, &factions) != 0 {
-        for row in unfold(rows.iter(), None, &readings, &story, &factions) {
-            row.clone().apply(&mut commands);
-        }
+        unfold(rows.iter(), None, &readings, &story, &factions, |row| {
+            row.clone().apply(&mut commands)
+        });
     }
 }
 
 /// What is to follow an animation a body plays, once it has been played
 /// out.
 #[derive(Component, Clone, Debug)]
-pub struct After(Vec<Consequence>);
+pub struct After(Rows);
 
 /// An animation has been played out: what was to follow it does.
 pub(super) fn follows_cycle(
@@ -623,10 +631,8 @@ pub(super) fn slain(
 ) -> Result {
     // The story speaks only of monsters' deaths.
     let Some(monster) = monsters.get(died.entity)? else { return Ok(()) };
-    let rows = FACTS.slain.get(&monster.species).into_iter().flatten();
-    for row in unfold(rows, None, &readings, &story, &factions) {
-        row.clone().apply(&mut commands);
-    }
+    let rows = FACTS.slain.get(&monster.species).into_iter().flat_map(|rows| rows.iter());
+    unfold(rows, None, &readings, &story, &factions, |row| row.clone().apply(&mut commands));
     Ok(())
 }
 
@@ -638,10 +644,8 @@ pub(super) fn taken_up(
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
-    let rows = FACTS.taken.get(&taken.0.0).into_iter().flatten();
-    for row in unfold(rows, None, &readings, &story, &factions) {
-        row.clone().apply(&mut commands);
-    }
+    let rows = FACTS.taken.get(&taken.0.0).into_iter().flat_map(|rows| rows.iter());
+    unfold(rows, None, &readings, &story, &factions, |row| row.clone().apply(&mut commands));
 }
 
 /// Every hostile monster of the level dies, as anything killed does.
@@ -668,11 +672,11 @@ enum When {
 #[derive(Component, Debug)]
 pub(super) struct Due {
     when: When,
-    rows: Vec<Consequence>,
+    rows: Rows,
 }
 
 impl Due {
-    pub(super) fn now(rows: Vec<Consequence>) -> Self {
+    pub(super) fn now(rows: Rows) -> Self {
         Self { when: When::Next, rows }
     }
 }
@@ -691,8 +695,8 @@ pub(super) fn come_due(
                 When::After(timer) => !game_clock && timer.tick(time.delta()).is_finished(),
             };
             if ready {
-                for row in due.rows.drain(..) {
-                    row.apply(&mut commands);
+                for row in due.rows.iter() {
+                    row.clone().apply(&mut commands);
                 }
                 commands.entity(entity).despawn();
             }
@@ -935,7 +939,7 @@ pub(super) fn befalls_the_level(
         LevelAct::OneOf(choices) => {
             if !choices.is_empty() {
                 let chosen = &choices[rng.below(choices.len() as u32) as usize];
-                for row in chosen {
+                for row in chosen.iter() {
                     row.clone().apply(&mut commands);
                 }
             }
@@ -1213,11 +1217,11 @@ fn depart(
 ) {
     let kind = content.npcs[people.get(actor).expect("a marked person").id.0].kind;
     let rows = u16::try_from(kind).ok().and_then(|kind| FACTS.marked.get(&kind));
-    let rows = unfold(rows.into_iter().flatten(), None, readings, story, factions);
-    let stays = rows.iter().any(|row| matches!(row, Consequence::Flow(Flow::Stays)));
-    for row in rows {
+    let mut stays = false;
+    unfold(rows.into_iter().flat_map(|rows| rows.iter()), None, readings, story, factions, |row| {
+        stays |= matches!(row, Consequence::Flow(Flow::Stays));
         row.clone().apply(commands);
-    }
+    });
     if !stays {
         leave(actor, people, commands);
     }

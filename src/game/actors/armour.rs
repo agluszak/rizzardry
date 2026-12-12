@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use super::modifiers::Modifiers;
 use super::sources::{Abilities, Nature, Traits};
-use super::{Attributes, Fatigue, Skills};
+use super::{Attributes, Skills, fatigue};
 use crate::content::characters::{Attribute, BodyPart, Race, Skill};
 use crate::content::items::AttackMode;
 use crate::game::characters::{Calling, Condition, Conditions, Vitals, skill_available};
@@ -178,7 +178,7 @@ const WORN: [ArmourPart; 2] = [ArmourPart::Shield, ArmourPart::MagicItems];
 fn protection(
     mut actors: Query<(
         Entity,
-        (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, &Fatigue, Option<&Burden>),
+        (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, Option<&Burden>),
         (&Vitals, &Conditions, &Traits, &Modifiers),
         (Has<Waited>, Has<VulnerableFromBehind>, Has<Unseated>),
         (&mut ArmourParts, &mut HitPlaces, &mut Armour, &mut Unaware, &mut Block),
@@ -188,7 +188,7 @@ fn protection(
 ) {
     for (
         actor,
-        (attributes, skills, trained, nature, fatigue, burden),
+        (attributes, skills, trained, nature, burden),
         (vitals, conditions, traits, modifiers),
         (waited, vulnerable, was_unseated),
         (mut parts, mut places, mut armour, mut unaware, mut block),
@@ -226,7 +226,7 @@ fn protection(
         now.0[ArmourPart::VsPenetration] = modifiers.laid.penetration;
         now.0[ArmourPart::Conditions] = conditions.armour();
         now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
-        let tired = fatigue.0 / 10;
+        let tired = fatigue(vitals.stamina.spent_percent()) / 10;
         now.0[ArmourPart::Fatigue] = if nature.fatigue_guards { tired } else { -tired };
         now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
 
@@ -278,7 +278,6 @@ pub(super) fn plugin(app: &mut App) {
         protection
             .in_set(super::Written)
             .after(super::figures::skills)
-            .after(super::figures::fatigue)
             .before(super::figures::mending),
     );
 }

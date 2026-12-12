@@ -154,7 +154,7 @@ pub(super) fn pine(
 #[derive(Component, Debug)]
 pub struct Awaited {
     reading: Reading,
-    rows: Vec<Consequence>,
+    rows: super::story::Rows,
     fought: bool,
 }
 
@@ -164,7 +164,7 @@ pub struct Awaited {
 pub struct Recurring {
     timer: Timer,
     reading: Reading,
-    rows: Vec<Consequence>,
+    rows: super::story::Rows,
 }
 
 pub(super) fn recur(
@@ -182,7 +182,7 @@ pub(super) fn recur(
             commands.entity(entity).despawn();
             continue;
         }
-        for row in &again.rows {
+        for row in again.rows.iter() {
             row.clone().apply(&mut commands);
         }
     }
@@ -192,7 +192,7 @@ pub(super) fn recur(
 /// talk is over.
 #[derive(Component, Debug)]
 pub struct Parted {
-    rows: Vec<Consequence>,
+    rows: super::story::Rows,
     spoken: bool,
 }
 
@@ -205,8 +205,8 @@ pub(super) fn parted(
         if !talks.is_empty() {
             parted.spoken = true;
         } else if parted.spoken {
-            for row in parted.rows.drain(..) {
-                row.apply(&mut commands);
+            for row in parted.rows.iter() {
+                row.clone().apply(&mut commands);
             }
             commands.entity(wait).despawn();
         }
@@ -225,8 +225,8 @@ pub(super) fn awaited(
             awaited.fought = true;
         } else if awaited.fought && readings.answer(&awaited.reading, None, &story, &factions) != 0
         {
-            for row in awaited.rows.drain(..) {
-                row.apply(&mut commands);
+            for row in awaited.rows.iter() {
+                row.clone().apply(&mut commands);
             }
             commands.entity(wait).despawn();
         }

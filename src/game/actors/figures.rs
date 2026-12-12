@@ -13,8 +13,7 @@ use super::modifiers::Modifiers;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
 use super::time::Mending;
 use super::{
-    Attributes, CasterLevels, Fatigue, Level, Mastery, MissileShield, Reduction, Resistances,
-    Skills, UsableSkills,
+    Attributes, CasterLevels, Level, Mastery, Reduction, Resistances, Skills, UsableSkills,
 };
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
 use crate::game::characters::{
@@ -92,14 +91,6 @@ pub(super) fn usable_skills(
             .filter(|&skill| crate::game::magic::skill_available(trained, learned, skill))
             .collect();
         written.set_if_neq(UsableSkills(usable));
-    }
-}
-
-/// Fatigue follows the share of stamina spent: 0 under half, then 5, 10, 20
-/// and 40 from 50, 70, 85 and 95 percent (retail `FatigueArmorPenalty`).
-pub(super) fn fatigue(mut actors: Query<(&Vitals, &mut Fatigue), Changed<Vitals>>) {
-    for (vitals, mut fatigue) in &mut actors {
-        fatigue.set_if_neq(Fatigue::of_spent(vitals.stamina.spent_percent()));
     }
 }
 
@@ -219,7 +210,7 @@ pub(super) fn resistances(
     }
 }
 
-/// Damage reduction from nature, training and spells, and Missile Shield.
+/// Damage reduction from nature, training and spells.
 pub(super) fn reduction(
     mut actors: Query<
         (
@@ -228,7 +219,6 @@ pub(super) fn reduction(
             &Traits,
             Option<(&Calling, &UsableSkills, &Attributes, &Skills)>,
             &mut Reduction,
-            &mut MissileShield,
         ),
         Or<(
             Changed<Nature>,
@@ -241,7 +231,7 @@ pub(super) fn reduction(
         )>,
     >,
 ) {
-    for (nature, modifiers, traits, trained, mut reduction, mut shield) in &mut actors {
+    for (nature, modifiers, traits, trained, mut reduction) in &mut actors {
         let trained = trained.map_or(0, |(calling, usable, a, skills)| {
             trained_reduction(
                 traits.0,
@@ -253,7 +243,6 @@ pub(super) fn reduction(
         reduction.set_if_neq(Reduction(
             (nature.reduction + trained + modifiers.laid.reduction).min(100),
         ));
-        shield.set_if_neq(MissileShield(modifiers.laid.missiles));
     }
 }
 
@@ -296,18 +285,6 @@ pub fn trained_initiative(
         initiative += skills[Skill::SnakeSpeed] as i32 / 10 + 1;
     }
     initiative - load.penalty()
-}
-
-/// What an actor's spells and conditions add to its aim, five a point.
-pub(super) fn aim_bonus(
-    mut actors: Query<
-        (&Modifiers, &Conditions, &mut super::AimBonus),
-        Or<(Changed<Modifiers>, Changed<Conditions>)>,
-    >,
-) {
-    for (modifiers, conditions, mut bonus) in &mut actors {
-        bonus.set_if_neq(super::AimBonus(5 * (modifiers.laid.to_hit + conditions.to_hit())));
-    }
 }
 
 /// Round initiative from nature and training.

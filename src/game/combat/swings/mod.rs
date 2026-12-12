@@ -17,9 +17,9 @@ use crate::content::characters::{Attribute, Skill};
 use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arms, Grip};
 use crate::game::actors::{
-    Abilities, Against, AimBonus, Armour, Attributes, Backstab, BlindFighting, Block, CanFight,
-    CanGuard, Fatigue, HitPlaces, KnockOut, Laying, Level, MissileShield, Modifiers, Places,
-    Reduction, Skills, Unaware, Unseated, reaches,
+    Abilities, Against, Armour, Attributes, Backstab, BlindFighting, Block, CanFight, CanGuard,
+    HitPlaces, KnockOut, Laying, Level, Modifiers, Places, Reduction, Skills, Unaware, Unseated,
+    fatigue, reaches,
 };
 use crate::game::characters::{Calling, Condition, Conditions, Practise, Vitals, skill_available};
 use crate::game::difficulty::Difficulty;
@@ -509,8 +509,8 @@ fn fate(
     (In(with), InMut(surprise)): (In<Attack>, InMut<Surprise>),
     arms: Query<&Arms>,
     attackers: Query<(
-        &AimBonus,
-        &Fatigue,
+        &Modifiers,
+        &Vitals,
         &Attributes,
         Allegiances,
         Option<&BlindFighting>,
@@ -535,12 +535,14 @@ fn fate(
 ) -> Result<(i32, Fate)> {
     let Attack { actor, target, .. } = with;
     let arm = arms.get(with.actor)?.get(with.arm)?;
-    let (bonus, fatigue, agility, standing, own, conditions) = attackers.get(actor)?;
+    let (modifiers, caster_vitals, agility, standing, own, conditions) = attackers.get(actor)?;
     let blind = conditions.has(Condition::Blind);
     let (armour, unaware, unseated, their_agility, member, walking) = targets.get(target)?;
-    let tired = if arm.modern { fatigue.0 / 2 } else { fatigue.0 };
+    let tired = fatigue(caster_vitals.stamina.spent_percent()) / if arm.modern { 2 } else { 1 };
     let surprised = 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
-    let base = arm.rating + bonus.0 + attack::mode_to_hit(with.mode) + surprised - tired;
+    let base =
+        arm.rating + aim_bonus(modifiers, conditions) + attack::mode_to_hit(with.mode) + surprised
+            - tired;
     let in_place = moving(member, walking, &round) && !unseated;
     let past = if surprise.any() { unaware.0 } else { 0 }
         + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
@@ -601,7 +603,7 @@ fn fate(
 fn step_in(
     (In((with, fate)), InMut(surprise)): (In<(Attack, Fate)>, InMut<Surprise>),
     mut commands: Commands,
-    presses: Query<(&Attributes, &AimBonus, &Fatigue, Option<&Arms>)>,
+    presses: Query<(&Attributes, &Modifiers, &Conditions, &Vitals, Option<&Arms>)>,
     wards: Query<&Guards>,
     mut guards: Query<(Has<CanGuard>, &Arms, &mut Interceptions)>,
     places: Places,
@@ -615,12 +617,12 @@ fn step_in(
         Fate::Astray { victim, .. } => victim,
     };
     let pressure = |body| -> Result<i32> {
-        let (attributes, aim, fatigue, own) = presses.get(body)?;
+        let (attributes, modifiers, conditions, vitals, own) = presses.get(body)?;
         let (rating, modern) = own
             .and_then(|arms| arms.all().first())
             .map_or((0, false), |arm| (arm.rating, arm.modern));
-        let tired = if modern { fatigue.0 / 2 } else { fatigue.0 };
-        Ok(attributes[Attribute::Speed] as i32 + rating + aim.0 - tired)
+        let tired = fatigue(vitals.stamina.spent_percent()) / if modern { 2 } else { 1 };
+        Ok(attributes[Attribute::Speed] as i32 + rating + aim_bonus(modifiers, conditions) - tired)
     };
     let pressed =
         pressure(actor)? + 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
@@ -649,14 +651,19 @@ fn step_in(
     Ok(Some(victim))
 }
 
+/// What spells and conditions add to aim, five a point.
+fn aim_bonus(modifiers: &Modifiers, conditions: &Conditions) -> i32 {
+    5 * (modifiers.laid.to_hit + conditions.to_hit())
+}
+
 /// A near miss can be blocked; a hit rolls its location and penetration.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn land(
     In((with, victim, fate, aim, surprise)): In<(Attack, Entity, Fate, i32, Surprise)>,
     arms: Query<&Arms>,
-    attackers: Query<(&AimBonus, &Fatigue, &Attributes, Allegiances)>,
+    attackers: Query<(&Modifiers, &Conditions, &Vitals, &Attributes, Allegiances)>,
     victims: Query<(
-        (&HitPlaces, &Armour, &Against, &MissileShield),
+        (&HitPlaces, &Armour, &Against, &Modifiers),
         (&Unaware, Has<Unseated>, &Attributes, Has<PartyMember>, Has<CombatMove>),
     )>,
     round: Single<&Round, With<Battle>>,
@@ -681,7 +688,7 @@ fn land(
         }
         Fate::Missed => return Ok(None),
     };
-    let (bonus, fatigue, agility, standing) = attackers.get(actor)?;
+    let (modifiers, conditions, vitals, agility, standing) = attackers.get(actor)?;
     let ((places, armour, against, shield), (unaware, unseated, their_agility, member, walking)) =
         victims.get(victim)?;
     let place = attack::lands_at(rng.below(100), places, arm.lands_on_party.as_ref());
@@ -690,13 +697,15 @@ fn land(
     let past = if surprise.any() { unaware.0 } else { 0 }
         + if in_place && !attack::keeps_distance(by) { 4 } else { 0 };
     let at_place = armour.at(&places.places[place.0]) + against.0[by] - 2 * past;
-    let tired = if arm.fatigue_pierces { fatigue.0 } else { 0 };
+    let tired = if arm.fatigue_pierces { fatigue(vitals.stamina.spent_percent()) } else { 0 };
     let penetration = difficulty.scale(
-        arm.rating + bonus.0 + attack::mode_penetration(by) - tired - 5 * at_place
+        arm.rating + aim_bonus(modifiers, conditions) + attack::mode_penetration(by)
+            - tired
+            - 5 * at_place
             + attack::agility_difference(agility.agility(), their_agility.agility()),
         standing.stance(),
     );
-    let aside = attack::turned_aside(with.mode, shield.0, rng.below(100));
+    let aside = attack::turned_aside(with.mode, shield.laid.missiles, rng.below(100));
     Ok((!aside && (sure || penetration >= roll as i32)).then_some(place.0))
 }
 

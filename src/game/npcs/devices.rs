@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::NpcSpeaker;
 use super::conversation::Begin;
 use super::story::{
-    Consequence, Crush, DeviceAct, Due, Reading, Readings, Shooting, StoryFacts, StoryTold, Watch,
+    Crush, DeviceAct, Due, Reading, Readings, Shooting, StoryFacts, StoryTold, Watch,
 };
 use crate::content::items::AttackMode;
 use crate::content::items::{Dice, ItemId};
@@ -19,7 +19,7 @@ use crate::content::level::LevelDefinition;
 use crate::content::levels::LevelInfo;
 use crate::content::spells::{SpellId, Targeting};
 use crate::game::actors::Laying;
-use crate::game::actors::{Against, Armour, HitPlaces, MissileShield};
+use crate::game::actors::{Against, Armour, HitPlaces, Modifiers};
 use crate::game::characters::{Experience, Vitals};
 use crate::game::combat::attack::{lands_at, mode_penetration};
 use crate::game::data::Catalogs;
@@ -51,7 +51,7 @@ struct Case {
     #[serde(default)]
     when: Reading,
     #[serde(default)]
-    then: Vec<Consequence>,
+    then: super::story::Rows,
     /// Whether the device then does what it was made to.
     #[serde(default = "runs")]
     runs: bool,
@@ -308,7 +308,7 @@ pub(super) fn shoots(
     level: Single<&Level, With<InPlay>>,
     definitions: Res<Assets<LevelDefinition>>,
     party: Single<(&Position, &PartyRoster)>,
-    mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against, &MissileShield)>,
+    mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against, &Modifiers)>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
     mut laying: Laying,
@@ -347,7 +347,7 @@ pub(super) fn shoots(
         let place = lands_at(rng.below(100), places, None);
         let mode = AttackMode::Thrust;
         let there = armour.at(&places.places[place.0]) + against.0[mode];
-        let aside = rng.below(100) < shield.0;
+        let aside = rng.below(100) < shield.laid.missiles;
         let through = (rng.below(100) as i32) < 50 + mode_penetration(mode) + 5 * (10 - there);
         if aside || !through {
             continue;
@@ -448,7 +448,7 @@ pub(super) fn crush(
 #[derive(Component, Debug)]
 pub struct Stilled {
     device: String,
-    rows: Vec<Consequence>,
+    rows: super::story::Rows,
     /// It has been seen moving, or waited a moment for it to start.
     moved: bool,
 }
@@ -481,6 +481,7 @@ pub(super) fn watch(In(row): In<Watch>, mut commands: Commands) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::story::Consequence;
     use super::*;
 
     /// The spots and the devices some consequences name.
