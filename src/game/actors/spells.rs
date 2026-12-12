@@ -7,7 +7,7 @@
 //! whether it outlasts a fight ([`CombatOnly`]). Being laid and being
 //! lifted are that entity's coming and going, and each refits the bearer.
 
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::{entity_disabling::Disabled, query::Allow, system::SystemParam};
 use bevy::prelude::*;
 use enum_map::EnumMap;
 
@@ -20,6 +20,7 @@ use crate::game::data::Catalogs;
 use crate::game::hits::definitions::{Rows, row};
 use crate::game::hits::effects::Strike;
 use crate::game::magic::{Strength, power};
+use crate::game::party::roster::{PartyMember, PartyRoster};
 
 /// A spell laid: which, and the power and boost it was cast at. Razor Cloak
 /// and Eye for an Eye lose a point of power each time they answer.
@@ -161,11 +162,75 @@ fn bonus(laid: Enchantment, row: &WhileLaid) -> Bonus {
     }
 }
 
+/// Invalidates derived figures without copying party enchantment totals onto actors.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct SpellInputs;
+
+fn invalidate(
+    bearer: Entity,
+    rosters: &Query<&PartyRoster>,
+    changed: &mut Query<&mut SpellInputs, Allow<Disabled>>,
+) {
+    if let Ok(roster) = rosters.get(bearer) {
+        for member in roster.iter() {
+            if let Ok(mut inputs) = changed.get_mut(member) {
+                inputs.set_changed();
+            }
+        }
+    } else if let Ok(mut inputs) = changed.get_mut(bearer) {
+        inputs.set_changed();
+    }
+}
+
+pub(super) fn added(
+    event: On<Insert<LaidOn>>,
+    on: Query<&LaidOn, Allow<Disabled>>,
+    rosters: Query<&PartyRoster>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) -> Result {
+    invalidate(on.get(event.entity)?.0, &rosters, &mut changed);
+    Ok(())
+}
+
+pub(super) fn removed(
+    event: On<Discard<LaidOn>>,
+    on: Query<&LaidOn, Allow<Disabled>>,
+    rosters: Query<&PartyRoster>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) -> Result {
+    invalidate(on.get(event.entity)?.0, &rosters, &mut changed);
+    Ok(())
+}
+
+pub(super) fn joined(
+    event: On<Insert<PartyMember>>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) {
+    if let Ok(mut inputs) = changed.get_mut(event.entity) {
+        inputs.set_changed();
+    }
+}
+
+pub(super) fn left(
+    event: On<Remove<PartyMember>>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) {
+    if let Ok(mut inputs) = changed.get_mut(event.entity) {
+        inputs.set_changed();
+    }
+}
+
 /// The spells laid, to read.
 #[derive(SystemParam)]
 pub struct Laid<'w, 's> {
+    members: Query<'w, 's, &'static PartyMember>,
     bearers: Query<'w, 's, &'static Spells>,
-    spells: Query<'w, 's, (&'static Enchantment, &'static Bonus, Option<&'static Turns>)>,
+    spells: Query<
+        'w,
+        's,
+        (&'static Enchantment, &'static Bonus, Option<&'static Turns>),
+        Allow<Disabled>,
+    >,
 }
 
 impl Laid<'_, '_> {
@@ -191,6 +256,14 @@ impl Laid<'_, '_> {
 
     pub fn has(&self, bearer: Entity, spell: SpellId) -> bool {
         self.get(bearer, spell).is_some()
+    }
+
+    pub fn for_actor(&self, actor: Entity) -> Bonus {
+        let mut own = self.bonus(actor);
+        if let Ok(member) = self.members.get(actor) {
+            own += self.bonus(member.0);
+        }
+        own
     }
 
     /// What the spells on a bearer add together.

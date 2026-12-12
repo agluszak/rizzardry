@@ -13,8 +13,8 @@ use bevy::prelude::*;
 use enum_map::{Enum, EnumMap};
 use serde::Deserialize;
 
-use super::modifiers::Modifiers;
 use super::sources::{Abilities, Nature, Traits};
+use super::spells::Laid;
 use super::{Attributes, Skills, fatigue};
 use crate::content::characters::{Attribute, BodyPart, Race, Skill};
 use crate::content::items::AttackMode;
@@ -163,21 +163,23 @@ fn protection(
     mut actors: Query<(
         Entity,
         (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, Option<&Burden>),
-        (&Vitals, &Conditions, &Traits, &Modifiers),
+        (&Vitals, &Conditions, &Traits),
         (Has<Waited>, Has<Unseated>),
         (&mut ArmourParts, &mut HitPlaces, &mut Armour),
     )>,
     items: Items,
+    laid: Laid,
     mut commands: Commands,
 ) {
     for (
         actor,
         (attributes, skills, trained, nature, burden),
-        (vitals, conditions, traits, modifiers),
+        (vitals, conditions, traits),
         (waited, was_unseated),
         (mut parts, mut places, mut armour),
     ) in &mut actors
     {
+        let spells = laid.for_actor(actor);
         let mut now = ArmourParts::default();
         now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
         if let Some((calling, abilities)) = trained {
@@ -206,8 +208,8 @@ fn protection(
             shield += (skill / if waited { 15 } else { 25 }).min(limit);
         }
         now.0[ArmourPart::Shield] = shield;
-        now.0[ArmourPart::MagicSpells] = modifiers.laid.armour;
-        now.0[ArmourPart::VsPenetration] = modifiers.laid.penetration;
+        now.0[ArmourPart::MagicSpells] = spells.armour;
+        now.0[ArmourPart::VsPenetration] = spells.penetration;
         now.0[ArmourPart::Conditions] = conditions.armour();
         now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
         let tired = fatigue(vitals.stamina.spent_percent()) / 10;
@@ -218,7 +220,7 @@ fn protection(
         let sum: i32 = now.0.iter().filter(|&(part, _)| counts(part)).map(|(_, value)| value).sum();
         let unseated = conditions.unseats(traits.0);
         let total = if unseated { sum.min(-5) } else { sum };
-        let pierced = if about { modifiers.laid.penetration } else { 0 };
+        let pierced = if about { spells.penetration } else { 0 };
         let mut weighed = 0;
         for i in 0..places.places.len() {
             let place = places.places[i];
@@ -313,7 +315,13 @@ mod tests {
         let (mut app, member) = mage();
         wear(&mut app, member, EquipSlot::Head, EquipClass::Head, 3);
         wear(&mut app, member, EquipSlot::Cloak, EquipClass::Cloak, 1);
-        app.world_mut().get_mut::<Modifiers>(member).unwrap().laid.penetration = 2;
+        use crate::content::spells::SpellId;
+        use crate::game::actors::spells::{Bonus, Enchantment, LaidOn};
+        app.world_mut().spawn((
+            LaidOn(member),
+            Enchantment { spell: SpellId::ARMORPLATE, power: 3, boost: 0 },
+            Bonus { penetration: 2, ..default() },
+        ));
         let (parts, armour) = settled(&mut app, member);
         assert_eq!(parts.0[ArmourPart::MagicItems], 1);
         let total = armour.total;

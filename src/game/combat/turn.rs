@@ -370,9 +370,10 @@ fn follow_order(
 fn breathe_as_ordered(
     In((actor, target)): In<(Entity, Entity)>,
     mut commands: Commands,
+    laid: crate::game::actors::Laid,
     mut members: Query<(
         &mut Ordered,
-        (&crate::game::actors::Traits, &crate::game::actors::Modifiers),
+        &crate::game::actors::Traits,
         &Vitals,
         &crate::game::actors::Level,
     )>,
@@ -383,12 +384,12 @@ fn breathe_as_ordered(
     content: Res<Catalogs>,
 ) -> Result {
     let combatants = combatants.map_or(&[][..], super::Combatants::entities);
-    let (mut order, (traits, modifiers), vitals, level) = members.get_mut(actor)?;
+    let (mut order, traits, vitals, level) = members.get_mut(actor)?;
     let cone = content.spells[SpellId::SPECIAL_ATTACK_CONE].reach.metres();
     let aimed = combatants.contains(&target)
         && !living.get(target)?.is_dead()
         && spell_reaches(&places.of(actor), &places.of(target), cone, &obstacles);
-    if !(aimed && super::breath::ready(traits, modifiers, vitals)) {
+    if !(aimed && super::breath::ready(traits, laid.for_actor(actor).breath, vitals)) {
         order.0 = Order::Defend;
         finish(&mut commands, actor);
         return Ok(());

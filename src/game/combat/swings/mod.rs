@@ -18,7 +18,7 @@ use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arms, Grip};
 use crate::game::actors::{
     Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, CanGuard, HitPlaces,
-    Laying, Level, Mastery, Modifiers, Nature, Places, Reduction, Skills, Traits, Unseated,
+    Laid, Laying, Level, Mastery, Nature, Places, Reduction, Skills, Traits, Unseated,
     VulnerableFromBehind, fatigue, reaches,
 };
 use crate::game::characters::{
@@ -335,8 +335,9 @@ fn wait(In(actor): In<Entity>, mut commands: Commands) {
 fn close_in(
     In((actor, nearest)): In<(Entity, Option<Entity>)>,
     mut commands: Commands,
+    laid: Laid,
     actors: Query<(
-        (Has<Moved>, Option<&Walker>, &Nature, &Modifiers, &Conditions),
+        (Has<Moved>, Option<&Walker>, &Nature, &Conditions),
         (&Arms, Allegiances, &Vitals),
     )>,
     living: Query<(), With<Vitals>>,
@@ -345,8 +346,7 @@ fn close_in(
     roster: Single<&PartyRoster>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let ((moved, walker, nature, modifiers, conditions), (furthest, standing, vitals)) =
-        actors.get(actor)?;
+    let ((moved, walker, nature, conditions), (furthest, standing, vitals)) = actors.get(actor)?;
     let (Some(walker), Some(stride)) = (walker, nature.stride.filter(|_| !moved)) else {
         super::turn::finish(&mut commands, actor);
         return Ok(());
@@ -369,8 +369,12 @@ fn close_in(
     };
     // Hurt to 95 percent health or less, the monster charges.
     let charges = vitals.health.current * 100 <= vitals.health.max * 95;
-    let budget =
-        close::distance(stride, modifiers.laid.stride, conditions.has(Condition::Slowed), charges);
+    let budget = close::distance(
+        stride,
+        laid.for_actor(actor).stride,
+        conditions.has(Condition::Slowed),
+        charges,
+    );
     commands.entity(actor).insert((
         Moved,
         NextMoment((round.moment * 2).min(100)),
@@ -513,9 +517,9 @@ fn swing(world: &mut World, attack: Attack, surprise: &mut Surprise, tally: &mut
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fate(
     (In(with), InMut(surprise)): (In<Attack>, InMut<Surprise>),
+    laid: Laid,
     arms: Query<&Arms>,
     attackers: Query<(
-        &Modifiers,
         &Vitals,
         &Attributes,
         Allegiances,
@@ -541,15 +545,17 @@ fn fate(
 ) -> Result<(i32, Fate)> {
     let Attack { actor, target, .. } = with;
     let arm = arms.get(with.actor)?.get(with.arm)?;
-    let (modifiers, caster_vitals, agility, standing, (traits, calling, mastery), conditions) =
+    let (caster_vitals, agility, standing, (traits, calling, mastery), conditions) =
         attackers.get(actor)?;
     let blind = conditions.has(Condition::Blind);
     let (armour, unaware, unseated, their_agility, member, walking) = targets.get(target)?;
     let tired = fatigue(caster_vitals.stamina.spent_percent()) / if arm.modern { 2 } else { 1 };
     let surprised = 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
-    let base =
-        arm.rating + aim_bonus(modifiers, conditions) + attack::mode_to_hit(with.mode) + surprised
-            - tired;
+    let base = arm.rating
+        + aim_bonus(laid.for_actor(actor).to_hit, conditions)
+        + attack::mode_to_hit(with.mode)
+        + surprised
+        - tired;
     let in_place = moving(member, walking, &round) && !unseated;
     let past = if surprise.any() { caught_unaware(unaware) } else { 0 }
         + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
@@ -611,8 +617,9 @@ fn fate(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step_in(
     (In((with, fate)), InMut(surprise)): (In<(Attack, Fate)>, InMut<Surprise>),
+    laid: Laid,
     mut commands: Commands,
-    presses: Query<(&Attributes, &Modifiers, &Conditions, &Vitals, Option<&Arms>)>,
+    presses: Query<(&Attributes, &Conditions, &Vitals, Option<&Arms>)>,
     wards: Query<&Guards>,
     mut guards: Query<(Has<CanGuard>, &Arms, &mut Interceptions)>,
     places: Places,
@@ -626,12 +633,15 @@ fn step_in(
         Fate::Astray { victim, .. } => victim,
     };
     let pressure = |body| -> Result<i32> {
-        let (attributes, modifiers, conditions, vitals, own) = presses.get(body)?;
+        let (attributes, conditions, vitals, own) = presses.get(body)?;
         let (rating, modern) = own
             .and_then(|arms| arms.all().first())
             .map_or((0, false), |arm| (arm.rating, arm.modern));
         let tired = fatigue(vitals.stamina.spent_percent()) / if modern { 2 } else { 1 };
-        Ok(attributes[Attribute::Speed] as i32 + rating + aim_bonus(modifiers, conditions) - tired)
+        Ok(attributes[Attribute::Speed] as i32
+            + rating
+            + aim_bonus(laid.for_actor(body).to_hit, conditions)
+            - tired)
     };
     let pressed =
         pressure(actor)? + 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
@@ -667,18 +677,19 @@ fn caught_unaware((parts, vulnerable): (&ArmourParts, bool)) -> i32 {
 }
 
 /// What spells and conditions add to aim, five a point.
-fn aim_bonus(modifiers: &Modifiers, conditions: &Conditions) -> i32 {
-    5 * (modifiers.laid.to_hit + conditions.to_hit())
+fn aim_bonus(spells: i32, conditions: &Conditions) -> i32 {
+    5 * (spells + conditions.to_hit())
 }
 
 /// A near miss can be blocked; a hit rolls its location and penetration.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn land(
     In((with, victim, fate, aim, surprise)): In<(Attack, Entity, Fate, i32, Surprise)>,
+    laid: Laid,
     arms: Query<&Arms>,
-    attackers: Query<(&Modifiers, &Conditions, &Vitals, &Attributes, Allegiances)>,
+    attackers: Query<(&Conditions, &Vitals, &Attributes, Allegiances)>,
     victims: Query<(
-        (&HitPlaces, &Armour, &Against, &Modifiers),
+        (&HitPlaces, &Armour, &Against),
         (
             (&ArmourParts, Has<VulnerableFromBehind>),
             Has<Unseated>,
@@ -698,7 +709,7 @@ fn land(
         Fate::Reached { roll, lands: true, sure } => (roll, sure),
         Fate::Astray { roll, .. } => (roll, false),
         Fate::Reached { roll, .. } => {
-            let ((_, _, _, _), ((parts, vulnerable), ..)) = victims.get(victim)?;
+            let ((_, _, _), ((parts, vulnerable), ..)) = victims.get(victim)?;
             let within = if vulnerable {
                 10
             } else if surprise.any() {
@@ -714,8 +725,8 @@ fn land(
         }
         Fate::Missed => return Ok(None),
     };
-    let (modifiers, conditions, vitals, agility, standing) = attackers.get(actor)?;
-    let ((places, armour, against, shield), (unaware, unseated, their_agility, member, walking)) =
+    let (conditions, vitals, agility, standing) = attackers.get(actor)?;
+    let ((places, armour, against), (unaware, unseated, their_agility, member, walking)) =
         victims.get(victim)?;
     let place = attack::lands_at(rng.below(100), places, arm.lands_on_party.as_ref());
     let by = attack::piercing_mode(&mut rng, with.mode, arm.loaded);
@@ -725,13 +736,15 @@ fn land(
     let at_place = armour.at(&places.places[place.0]) + against.0[by] - 2 * past;
     let tired = if arm.fatigue_pierces { fatigue(vitals.stamina.spent_percent()) } else { 0 };
     let penetration = difficulty.scale(
-        arm.rating + aim_bonus(modifiers, conditions) + attack::mode_penetration(by)
+        arm.rating
+            + aim_bonus(laid.for_actor(actor).to_hit, conditions)
+            + attack::mode_penetration(by)
             - tired
             - 5 * at_place
             + attack::agility_difference(agility.agility(), their_agility.agility()),
         standing.stance(),
     );
-    let aside = attack::turned_aside(with.mode, shield.laid.missiles, rng.below(100));
+    let aside = attack::turned_aside(with.mode, laid.for_actor(victim).missiles, rng.below(100));
     Ok((!aside && (sure || penetration >= roll as i32)).then_some(place.0))
 }
 
@@ -890,17 +903,18 @@ fn tell(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pay_for_swing(
     In(with): In<Attack>,
+    laid: Laid,
     mut commands: Commands,
     arms: Query<&Arms>,
     mut turns: Query<&mut AttacksLeft>,
     held: Items,
-    attackers: Query<(&Conditions, &Modifiers, Option<&Burden>)>,
+    attackers: Query<(&Conditions, Option<&Burden>)>,
     mut rng: ResMut<GameRng>,
 ) -> Result<bool> {
     let actor = with.actor;
     let arm = arms.get(with.actor)?.get(with.arm)?;
     let loaded = arm.loaded.is_some();
-    if let Ok((conditions, own, burden)) = attackers.get(actor)
+    if let Ok((conditions, burden)) = attackers.get(actor)
         && let Some(burden) = burden.filter(|_| arm.grip.is_some())
     {
         let (below, add) = attack::stamina_draw(with.mode, arm.heft);
@@ -908,7 +922,7 @@ fn pay_for_swing(
             * if with.fury { 2 } else { 1 }
             * if conditions.has(Condition::Diseased) { 2 } else { 1 };
         let slowed = conditions.has(Condition::Slowed);
-        let stamina = burden.load.scale_fatigue(cost, slowed, own.laid.stride > 0.0);
+        let stamina = burden.load.scale_fatigue(cost, slowed, laid.for_actor(actor).stride > 0.0);
         commands.trigger(Tires { actor, stamina });
     }
     // A monster's natural attack has no grip, and shoots nothing.

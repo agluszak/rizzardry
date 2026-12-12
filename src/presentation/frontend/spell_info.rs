@@ -14,7 +14,7 @@ use bevy::picking::{
     pointer::PointerButton,
 };
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button, ModalDialog, SliderValue};
+use bevy::ui_widgets::{Activate, Button, ModalDialog};
 
 #[derive(Component)]
 pub(super) struct SpellInfo {
@@ -24,9 +24,7 @@ pub(super) struct SpellInfo {
     font: Handle<SpriteSheet>,
 }
 #[derive(Component)]
-pub(super) struct Scroll(Entity);
-#[derive(Component)]
-pub(super) struct Lines;
+pub(super) struct Populated;
 #[derive(Component)]
 pub(super) struct RealmAnimation {
     timer: Timer,
@@ -142,7 +140,7 @@ fn label(
 
 pub(super) fn populate(
     // Built once its contents have loaded, which gives it its scrollbar.
-    dialogs: Query<(Entity, &SpellInfo), Without<Scroll>>,
+    dialogs: Query<(Entity, &SpellInfo), Without<Populated>>,
     assets: Res<AssetServer>,
     content: If<Res<crate::game::data::Catalogs>>,
     game_strings: crate::presentation::screen_art::GameStrings,
@@ -313,24 +311,31 @@ pub(super) fn populate(
             }
         }
         let line_height = font.line_height();
-        let viewport = commands
-            .spawn((
-                Node {
-                    overflow: Overflow::clip(),
-                    ..absolute(Vec2::new(173., 157.), Vec2::new(270., 185.))
-                },
-                Pickable::IGNORE,
-                ChildOf(root),
-            ))
-            .id();
-        let content = commands
-            .spawn((
-                Lines,
-                absolute(Vec2::ZERO, Vec2::new(270., lines.len() as f32 * (line_height + 1.))),
-                Pickable::IGNORE,
-                ChildOf(viewport),
-            ))
-            .id();
+        let max = lines.len() - lines.len().min((185. / line_height).floor() as usize);
+        spawn_picture(
+            &mut commands,
+            root,
+            assets.load("retail://data/dialogs/popup_spellinfo.sti"),
+            1,
+            Vec2::new(455., 157.),
+        );
+        let track = step_scrollbar(
+            &mut commands,
+            root,
+            assets.load("retail://data/main interface/main_scroll.sti"),
+            Vec2::new(455., 157.),
+            153.,
+            max as f32,
+        );
+        commands.entity(root).insert((Populated, ScrollWheel(track)));
+        let content = crate::presentation::retail_controls::text_viewport(
+            &mut commands,
+            root,
+            Vec2::new(173., 157.),
+            Vec2::new(270., 185.),
+            (lines.len() as f32 * (line_height + 1.), line_height),
+            track,
+        );
         let bronze = assets.load("retail://data/fonts/palettebronze.sti");
         let mut y = 0.;
         for (heading, line, end_entry) in &lines {
@@ -360,42 +365,7 @@ pub(super) fn populate(
             );
             y += line_height + if *end_entry { 1. } else { 0. };
         }
-        let max = lines.len() - lines.len().min((185. / line_height).floor() as usize);
-        spawn_picture(
-            &mut commands,
-            root,
-            assets.load("retail://data/dialogs/popup_spellinfo.sti"),
-            1,
-            Vec2::new(455., 157.),
-        );
-        let track = step_scrollbar(
-            &mut commands,
-            root,
-            assets.load("retail://data/main interface/main_scroll.sti"),
-            Vec2::new(455., 157.),
-            153.,
-            max as f32,
-        );
-        commands.entity(root).insert(Scroll(track)).insert(ScrollWheel(track));
     }
-}
-pub(super) fn scroll(
-    dialog: Single<&Scroll>,
-    sliders: Query<&SliderValue>,
-    mut lines: Query<&mut Node, With<Lines>>,
-    sheets: Res<Assets<SpriteSheet>>,
-    info: Single<&SpellInfo>,
-) -> Result {
-    let value = sliders.get(dialog.0)?;
-    let Some(font) = sheets.get(&info.font) else { return Ok(()) };
-    let height = font.line_height();
-    for mut node in &mut lines {
-        let top = px(-value.0 * height);
-        if node.top != top {
-            node.top = top;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn animate(

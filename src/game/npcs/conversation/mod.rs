@@ -200,7 +200,6 @@ pub fn install(app: &mut App) {
         .add_message::<PartyRemark>()
         .add_observer(say::carry_on)
         .add_observer(say::spoken)
-        .add_observer(say::deliver)
         .add_observer(say::interrupt)
         .add_observer(acts::begin)
         .add_observer(acts::overhear)

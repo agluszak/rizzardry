@@ -11,7 +11,7 @@ use super::{MagicChoice, Source};
 use crate::content::characters::Skill;
 use crate::content::items::UseType;
 use crate::content::spells::{PowerChoice, SpellDefinition, Working};
-use crate::game::actors::{CanFight, KeepsAlchemy, Modifiers, Skills, UsableSkills};
+use crate::game::actors::{CanFight, KeepsAlchemy, Laid, Skills, UsableSkills};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
 };
@@ -81,7 +81,8 @@ pub struct Means<'w, 's> {
         ),
     >,
     trained: Query<'w, 's, (&'static Calling, &'static Training, &'static UsableSkills)>,
-    burdens: Query<'w, 's, (&'static Burden, &'static Modifiers)>,
+    burdens: Query<'w, 's, &'static Burden>,
+    laid: Laid<'w, 's>,
     pools: Query<'w, 's, &'static SpellPoints>,
     victims: Query<'w, 's, (&'static Vitals, &'static Conditions, Has<PartyMember>)>,
     held: Items<'w, 's>,
@@ -400,9 +401,9 @@ impl Means<'_, '_> {
             self.casters.get(caster).is_ok_and(|(_, _, c, ..)| c.has(Condition::Diseased));
         let toll = cost::stamina(rng, used, spell, power, diseased);
         match (self.burdens.get(caster), self.casters.get(caster)) {
-            (Ok((burden, modifiers)), Ok((_, _, conditions, ..))) => {
+            (Ok(burden), Ok((_, _, conditions, ..))) => {
                 let slowed = conditions.has(Condition::Slowed);
-                burden.load.scale_fatigue(toll, slowed, modifiers.laid.stride > 0.0)
+                burden.load.scale_fatigue(toll, slowed, self.laid.for_actor(caster).stride > 0.0)
             }
             _ => toll,
         }

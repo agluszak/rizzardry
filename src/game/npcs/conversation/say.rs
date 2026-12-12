@@ -129,15 +129,6 @@ pub struct Spoken {
     pub speech: Entity,
 }
 
-/// A quote hands something over or takes it, once its lines are said.
-#[derive(EntityEvent, Clone, Debug)]
-pub(super) struct Reward {
-    #[event_target]
-    conversation: Entity,
-    giver: Entity,
-    gift: Gift,
-}
-
 /// A line that was heard out is gone, and the conversation goes on.
 pub(super) fn spoken(
     spoken: On<Spoken>,
@@ -279,7 +270,7 @@ pub(super) fn carry_on(
             }
             // It is given before anything more is said.
             Step::Give { gift, giver } => {
-                commands.trigger(Reward { conversation, giver, gift });
+                commands.run_system_cached_with(deliver, (conversation, giver, gift));
                 commands.trigger(Continue { conversation });
                 return Ok(());
             }
@@ -475,8 +466,8 @@ pub(super) fn carry_on(
 /// member; an item to the pool, or what has no room there to the hand if it
 /// must not be lost, else to the ground; one of an item out of a pack or the
 /// pool.
-pub(super) fn deliver(
-    reward: On<Reward>,
+fn deliver(
+    In((conversation, giver, gift)): In<(Entity, Entity, Gift)>,
     mut conversations: Query<&mut Conversation>,
     givers: Query<&crate::game::npcs::ActorId>,
     mut party: Single<(Entity, &PartyRoster, &mut PartyInventory, &Position)>,
@@ -488,11 +479,11 @@ pub(super) fn deliver(
     mut commands: Commands,
 ) {
     let (party, roster, inventory, at) = &mut *party;
-    let told = match &reward.gift {
+    let told = match &gift {
         Gift::Gold(amount) => {
             inventory.gold += *amount;
             let giver = givers
-                .get(reward.giver)
+                .get(giver)
                 .map_or_else(|_| String::new(), |id| content.npcs[id.0].source_name.clone());
             Some(QuestReward::Gold { giver, amount: *amount })
         }
@@ -533,7 +524,7 @@ pub(super) fn deliver(
         }
     };
     if let Some(told) = told
-        && let Ok(mut conversation) = conversations.get_mut(reward.conversation)
+        && let Ok(mut conversation) = conversations.get_mut(conversation)
     {
         conversation.transcript.push(TranscriptLine::Reward(told));
     }

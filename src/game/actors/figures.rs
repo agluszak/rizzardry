@@ -9,8 +9,8 @@ use bevy::prelude::*;
 use enum_map::EnumMap;
 use enumset::EnumSet;
 
-use super::modifiers::Modifiers;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
+use super::spells::{Laid, SpellInputs};
 use super::time::Mending;
 use super::{Attributes, Level, Mastery, Reduction, Resistances, Skills, UsableSkills};
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
@@ -38,23 +38,24 @@ pub(super) fn follow_calling(
 
 #[allow(clippy::type_complexity)]
 pub(super) fn attributes(
+    laid: Laid,
     mut actors: Query<
-        (&Abilities, &Modifiers, &Conditions, &Traits, &Mastery, &mut Attributes),
+        (Entity, &Abilities, &Conditions, &Traits, &Mastery, &mut Attributes),
         Or<(
             Changed<Abilities>,
-            Changed<Modifiers>,
+            Changed<SpellInputs>,
             Changed<Conditions>,
             Changed<Traits>,
             Changed<Calling>,
         )>,
     >,
 ) {
-    for (base, modifiers, conditions, traits, mastery, mut written) in &mut actors {
+    for (actor, base, conditions, traits, mastery, mut written) in &mut actors {
         // Only a member has a trait that eases a condition; a monster's
         // conditions are never eased (`Gameplay Mods.cpp:417`).
         written.set_if_neq(Attributes::affected(
             base,
-            &modifiers.laid,
+            &laid.for_actor(actor),
             conditions,
             (traits, mastery.0),
         ));
@@ -140,7 +141,7 @@ pub(super) fn resistances(
         Entity,
         (&Nature, &Traits),
         Option<(&Calling, &UsableSkills, &Skills)>,
-        (&Attributes, &Modifiers),
+        &Attributes,
         &mut Resistances,
     )>,
     changed: Query<
@@ -152,13 +153,14 @@ pub(super) fn resistances(
             Changed<UsableSkills>,
             Changed<Skills>,
             Changed<Attributes>,
-            Changed<Modifiers>,
+            Changed<SpellInputs>,
         )>,
     >,
     (items, mut redressed): (Items, Redressed),
+    laid: Laid,
 ) {
     let dressed = redressed.wearers();
-    for (entity, (nature, traits), trained, (a, modifiers), mut written) in &mut actors {
+    for (entity, (nature, traits), trained, a, mut written) in &mut actors {
         if !changed.contains(entity) && !dressed.contains(&entity) {
             continue;
         }
@@ -189,10 +191,11 @@ pub(super) fn resistances(
         if traits.has(Trait::MentalConditionImmunity) {
             wards.extend([Condition::Insane, Condition::Turncoat]);
         }
+        let spells = laid.for_actor(entity);
         written.set_if_neq(Resistances {
             base: own.map(|_, resistance| resistance.base),
             realms: EnumMap::from_fn(|realm| {
-                (own[realm].total + modifiers.laid.resistance[realm]).min(100)
+                (own[realm].total + spells.resistance[realm]).min(100)
             }),
             wards,
         });
@@ -201,17 +204,18 @@ pub(super) fn resistances(
 
 /// Damage reduction from nature, training and spells.
 pub(super) fn reduction(
+    laid: Laid,
     mut actors: Query<
         (
+            Entity,
             &Nature,
-            &Modifiers,
             &Traits,
             Option<(&Calling, &UsableSkills, &Attributes, &Skills)>,
             &mut Reduction,
         ),
         Or<(
             Changed<Nature>,
-            Changed<Modifiers>,
+            Changed<SpellInputs>,
             Changed<Traits>,
             Changed<Calling>,
             Changed<UsableSkills>,
@@ -220,7 +224,7 @@ pub(super) fn reduction(
         )>,
     >,
 ) {
-    for (nature, modifiers, traits, trained, mut reduction) in &mut actors {
+    for (actor, nature, traits, trained, mut reduction) in &mut actors {
         let trained = trained.map_or(0, |(calling, usable, a, skills)| {
             trained_reduction(
                 traits.0,
@@ -230,7 +234,7 @@ pub(super) fn reduction(
             )
         });
         reduction.set_if_neq(Reduction(
-            (nature.reduction + trained + modifiers.laid.reduction).min(100),
+            (nature.reduction + trained + laid.for_actor(actor).reduction).min(100),
         ));
     }
 }

@@ -47,7 +47,7 @@ pub(super) fn sync_trade_rows(
 ) {
     let TradeWidgets {
         lists,
-        mut row_data,
+        row_data,
         offers,
         captions,
         quantities,
@@ -184,43 +184,40 @@ pub(super) fn sync_trade_rows(
                 });
             }
         }
-        let old: Vec<_> = children
-            .into_iter()
-            .flatten()
-            .filter_map(|e| row_data.get(*e).ok().map(|(r, _)| (*e, r.source)))
-            .collect();
-        for (entity, source) in &old {
-            if !rows.iter().any(|r| r.source == *source) {
-                commands.entity(*entity).despawn();
-            }
-        }
-        let mut ordered = Vec::with_capacity(rows.len());
-        for Listing { source, text, quantity, .. } in rows {
-            if let Some((entity, _)) = old.iter().find(|(_, s)| *s == source) {
-                ordered.push(*entity);
-                if let Ok((mut row, children)) = row_data.get_mut(*entity) {
-                    row.set_if_neq(TradeRow { source, quantity });
-                    if let Some(child) = children.first()
-                        && let Ok(mut label) = texts.get_mut(*child)
-                        && label.value != text
-                    {
-                        label.value = text;
+        let listing: Vec<_> = rows.into_iter().map(|row| (row.source, row)).collect();
+        reconcile_rows(
+            &mut commands,
+            list,
+            children,
+            &listing,
+            |e| row_data.get(e).ok().map(|(r, _)| r.source),
+            |commands, entity, (source, Listing { text, quantity, .. })| {
+                let current = TradeRow { source: *source, quantity: *quantity };
+                if let Some(entity) = entity {
+                    if let Ok((row, children)) = row_data.get(entity) {
+                        if *row != current {
+                            commands.entity(entity).insert(current);
+                        }
+                        if let Some(child) = children.first()
+                            && let Ok(mut label) = texts.get_mut(*child)
+                            && label.value != *text
+                        {
+                            label.value.clone_from(text);
+                        }
                     }
+                    entity
+                } else {
+                    let (entity, label) = row_button(
+                        commands,
+                        list,
+                        assets.load("retail://data/fonts/wiz_text_font.sti"),
+                        text.clone(),
+                    );
+                    commands.entity(label).insert(BitmapWrap { width: 280, line_spacing: 0 });
+                    commands.entity(entity).insert(current);
+                    entity
                 }
-            } else {
-                let (entity, label) = row_button(
-                    &mut commands,
-                    list,
-                    assets.load("retail://data/fonts/wiz_text_font.sti"),
-                    text,
-                );
-                ordered.push(entity);
-                commands.entity(label).insert(BitmapWrap { width: 280, line_spacing: 0 });
-                commands.entity(entity).insert(TradeRow { source, quantity });
-            }
-        }
-        if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
-            commands.entity(list).replace_children(&ordered);
-        }
+            },
+        );
     }
 }

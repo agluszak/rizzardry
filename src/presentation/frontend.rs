@@ -80,7 +80,6 @@ impl Plugin for FrontendPlugin {
                     creator_skills::refresh,
                     creator_spells::refresh,
                     spell_info::populate,
-                    spell_info::scroll,
                     spell_info::animate,
                     creator_identity::refresh,
                     creator_identity::refresh_quote,

@@ -719,9 +719,7 @@ fn eye_for_an_eye_turns_a_monsters_spell_back_on_it() {
     refresh(world);
     lay(world, member, SpellId::EYE_FOR_AN_EYE, 10, 0);
     assert!(is_laid(world, member, SpellId::EYE_FOR_AN_EYE));
-    world
-        .entity_mut(caster)
-        .insert(crate::game::combat::monster::slot::Slots(vec![(SpellId::ENERGY_BLAST, 5)]));
+    self::caster(world, caster, &[SpellId::ENERGY_BLAST]);
     let castable = Source::Monster(SpellId::ENERGY_BLAST);
     let choice = MagicChoice { castable, power: 1, aim: Aim::Body(member) };
     let news = cast_in(world, caster, choice);

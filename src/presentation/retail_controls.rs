@@ -133,6 +133,49 @@ pub struct ScrollThumb(Entity);
 #[derive(Component)]
 pub struct ScrollWheel(pub Entity);
 
+/// A clipped bitmap text flow driven by the scrollbar's value, not by a
+/// second scroll offset or its enclosing dialog's type.
+#[derive(Component)]
+pub(super) struct ScrolledLines {
+    slider: Entity,
+    line_height: f32,
+}
+
+pub fn text_viewport(
+    commands: &mut Commands,
+    parent: Entity,
+    at: Vec2,
+    size: Vec2,
+    (lines_high, line_height): (f32, f32),
+    slider: Entity,
+) -> Entity {
+    let viewport = commands
+        .spawn((
+            Node { overflow: Overflow::clip(), ..absolute(at, size) },
+            Pickable::IGNORE,
+            ChildOf(parent),
+        ))
+        .id();
+    commands
+        .spawn((
+            ScrolledLines { slider, line_height },
+            absolute(Vec2::ZERO, Vec2::new(size.x, lines_high)),
+            Pickable::IGNORE,
+            ChildOf(viewport),
+        ))
+        .id()
+}
+
+pub(super) fn scroll_text(values: Query<&SliderValue>, mut lines: Query<(&ScrolledLines, &mut Node)>) {
+    for (lines, mut node) in &mut lines {
+        let Ok(value) = values.get(lines.slider) else { continue };
+        let top = px(-value.0 * lines.line_height);
+        if node.top != top {
+            node.top = top;
+        }
+    }
+}
+
 /// Keep a scrolling view's offset within its current content extent.
 pub fn set_scroll_maximum(
     commands: &mut Commands,

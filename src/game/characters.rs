@@ -700,7 +700,7 @@ impl Pool {
     crate::game::actors::Traits,
     crate::game::actors::Nature,
     crate::game::actors::Drained,
-    crate::game::actors::Modifiers,
+    crate::game::actors::spells::SpellInputs,
     // What rules read of it.
     crate::game::actors::Attributes,
     crate::game::actors::Skills,

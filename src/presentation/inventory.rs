@@ -1277,7 +1277,6 @@ impl Plugin for InventoryPlugin {
                     review::style_info_button,
                     review::style_effect_buttons,
                     style_item_actions,
-                    info::update_scroll,
                     info::initialize_focus,
                     item_info::refresh,
                     spells::refresh,

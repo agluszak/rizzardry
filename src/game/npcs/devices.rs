@@ -19,7 +19,7 @@ use crate::content::level::LevelDefinition;
 use crate::content::levels::LevelInfo;
 use crate::content::spells::{SpellId, Targeting};
 use crate::game::actors::Laying;
-use crate::game::actors::{Against, Armour, HitPlaces, Modifiers};
+use crate::game::actors::{Against, Armour, HitPlaces, Laid};
 use crate::game::characters::{Experience, Vitals};
 use crate::game::combat::attack::{lands_at, mode_penetration};
 use crate::game::data::Catalogs;
@@ -305,10 +305,11 @@ const MISSILE_REACH: f32 = 30.0;
 /// Shield turns it aside.
 pub(super) fn shoots(
     In(row): In<Shooting>,
+    laid: Laid,
     level: Single<&Level, With<InPlay>>,
     definitions: Res<Assets<LevelDefinition>>,
     party: Single<(&Position, &PartyRoster)>,
-    mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against, &Modifiers)>,
+    mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against)>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
     mut laying: Laying,
@@ -341,13 +342,13 @@ pub(super) fn shoots(
             continue;
         }
         let struck = living[rng.below(living.len() as u32) as usize];
-        let Ok((mut vitals, armour, places, against, shield)) = members.get_mut(struck) else {
+        let Ok((mut vitals, armour, places, against)) = members.get_mut(struck) else {
             continue;
         };
         let place = lands_at(rng.below(100), places, None);
         let mode = AttackMode::Thrust;
         let there = armour.at(&places.places[place.0]) + against.0[mode];
-        let aside = rng.below(100) < shield.laid.missiles;
+        let aside = rng.below(100) < laid.for_actor(struck).missiles;
         let through = (rng.below(100) as i32) < 50 + mode_penetration(mode) + 5 * (10 - there);
         if aside || !through {
             continue;

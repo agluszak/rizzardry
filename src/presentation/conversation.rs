@@ -760,6 +760,33 @@ fn sync_choices(
     }
 }
 
+/// Keep existing rows (and their focus) by key; the child order follows the projection.
+fn reconcile_rows<K: PartialEq, T>(
+    commands: &mut Commands,
+    parent: Entity,
+    children: Option<&Children>,
+    rows: &[(K, T)],
+    old: impl Fn(Entity) -> Option<K>,
+    mut render: impl FnMut(&mut Commands, Option<Entity>, &(K, T)) -> Entity,
+) {
+    let old: Vec<_> = children.into_iter().flatten().filter_map(|&e| Some((e, old(e)?))).collect();
+    for (entity, key) in &old {
+        if !rows.iter().any(|(wanted, _)| wanted == key) {
+            commands.entity(*entity).despawn();
+        }
+    }
+    let ordered: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let entity = old.iter().find(|(_, key)| *key == row.0).map(|&(e, _)| e);
+            render(commands, entity, row)
+        })
+        .collect();
+    if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
+        commands.entity(parent).replace_children(&ordered);
+    }
+}
+
 fn sync_topic_rows(
     views: ViewScope,
     mut commands: Commands,
@@ -774,48 +801,40 @@ fn sync_topic_rows(
             .topics
             .iter()
             .filter(|(c, _)| state.category.is_none_or(|wanted| wanted == *c))
-            .map(|(_, t)| t.clone())
+            .map(|(_, t)| (t.as_str(), ()))
             .collect();
         if state.alphabetical {
-            topics.sort_by_key(|t| t.to_lowercase());
+            topics.sort_by_key(|(t, _)| t.to_lowercase());
         }
-        let old: Vec<_> = children
-            .into_iter()
-            .flatten()
-            .filter_map(|e| rows.get(*e).ok().map(|r| (*e, &r.0)))
-            .collect();
-        for (entity, text) in &old {
-            if !topics.contains(text) {
-                commands.entity(*entity).despawn();
-            }
-        }
-        let mut ordered = Vec::with_capacity(topics.len());
-        for text in topics {
-            if let Some((entity, _)) = old.iter().find(|(_, t)| **t == text) {
-                ordered.push(*entity);
-            } else {
-                let (entity, _) = row_button(
-                    &mut commands,
-                    list,
-                    assets.load("retail://data/fonts/wiz_text_font.sti"),
-                    text.clone(),
-                );
-                commands.entity(entity).insert(Node {
-                    height: px(12),
-                    min_height: px(12),
-                    flex_shrink: 0.,
-                    align_items: AlignItems::Center,
-                    ..default()
-                });
-                ordered.push(entity);
-                commands
-                    .entity(entity)
-                    .insert((TopicRow(text.clone()), bevy::picking::hover::Hovered::default()));
-            }
-        }
-        if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
-            commands.entity(list).replace_children(&ordered);
-        }
+        reconcile_rows(
+            &mut commands,
+            list,
+            children,
+            &topics,
+            |e| rows.get(e).ok().map(|row| row.0.as_str()),
+            |commands, existing, &(text, ())| {
+                existing.unwrap_or_else(|| {
+                    let (entity, _) = row_button(
+                        commands,
+                        list,
+                        assets.load("retail://data/fonts/wiz_text_font.sti"),
+                        text.to_owned(),
+                    );
+                    commands.entity(entity).insert((
+                        Node {
+                            height: px(12),
+                            min_height: px(12),
+                            flex_shrink: 0.,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        TopicRow(text.to_owned()),
+                        bevy::picking::hover::Hovered::default(),
+                    ));
+                    entity
+                })
+            },
+        );
     }
 }
 fn sync_bubble_geometry(

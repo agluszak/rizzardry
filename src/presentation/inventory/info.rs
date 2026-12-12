@@ -14,7 +14,7 @@ use bevy::picking::events::PointerClick;
 use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button, ModalDialog, SelectedTab, SliderValue};
+use bevy::ui_widgets::{Activate, Button, ModalDialog, SelectedTab};
 use bevy_enhanced_input::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -31,13 +31,7 @@ pub(super) struct InfoTarget {
 }
 
 #[derive(Component, Clone, Default)]
-pub(super) struct InfoDialog {
-    line_height: f32,
-}
-#[derive(Component)]
-pub(super) struct Lines;
-#[derive(Component)]
-pub(super) struct InfoScroll;
+pub(super) struct InfoDialog;
 #[derive(Component)]
 pub(super) struct CloseButton;
 #[derive(InputAction)]
@@ -132,7 +126,7 @@ pub(super) fn open_info(
     let maximum = count - count.min((185.0 / line_height).floor() as usize);
     let restore = crate::presentation::retail_controls::RestoreFocus(tabs.and_then(|tabs| tabs.0));
     let root = commands.spawn_scene(bsn! {
-        InfoDialog { line_height: {line_height} }
+        InfoDialog
         ContextPriority::<InfoDialog>::new(2)
         Actions<InfoDialog> [
             Action::<Close>::new() ActionSettings { consume_input: true } Bindings [ Binding(KeyCode::Escape) ]
@@ -150,32 +144,6 @@ pub(super) fn open_info(
         Vec2::new(170.0, 122.0),
         274.0,
     );
-    let viewport = commands
-        .spawn((
-            Node {
-                overflow: Overflow::clip(),
-                ..absolute(Vec2::new(173.0, 143.0), Vec2::new(270.0, 185.0))
-            },
-            Pickable::IGNORE,
-            ChildOf(root),
-        ))
-        .id();
-    let lines = commands
-        .spawn((
-            Lines,
-            absolute(Vec2::ZERO, Vec2::new(270.0, count as f32 * line_height)),
-            Pickable::IGNORE,
-            ChildOf(viewport),
-        ))
-        .id();
-    for (i, (value, palette)) in entries.into_iter().enumerate() {
-        let (x, y) = if i == 1 {
-            (font.text_width(&prefix) as f32, 0.0)
-        } else {
-            (0.0, (i.max(1) - 1) as f32 * line_height)
-        };
-        text(&mut commands, lines, art.font.clone(), palette, value, Vec2::new(x, y), 0.0);
-    }
     image(&mut commands, root, art.info_dialog.clone(), 1, Vec2::new(455.0, 143.0));
     let track = crate::presentation::retail_controls::step_scrollbar(
         &mut commands,
@@ -185,8 +153,23 @@ pub(super) fn open_info(
         155.0,
         maximum as f32,
     );
-    commands.entity(track).insert(InfoScroll);
     commands.entity(root).insert(crate::presentation::retail_controls::ScrollWheel(track));
+    let lines = crate::presentation::retail_controls::text_viewport(
+        &mut commands,
+        root,
+        Vec2::new(173.0, 143.0),
+        Vec2::new(270.0, 185.0),
+        (count as f32 * line_height, line_height),
+        track,
+    );
+    for (i, (value, palette)) in entries.into_iter().enumerate() {
+        let (x, y) = if i == 1 {
+            (font.text_width(&prefix) as f32, 0.0)
+        } else {
+            (0.0, (i.max(1) - 1) as f32 * line_height)
+        };
+        text(&mut commands, lines, art.font.clone(), palette, value, Vec2::new(x, y), 0.0);
+    }
     let at = Vec2::new(438.0, 335.0);
     let close_button = commands
         .spawn((
@@ -237,19 +220,6 @@ fn text(
         },
     );
 }
-pub(super) fn update_scroll(
-    dialog: Single<&InfoDialog>,
-    value: Single<&SliderValue, With<InfoScroll>>,
-    mut lines: Query<&mut Node, With<Lines>>,
-) {
-    for mut node in &mut lines {
-        let top = px(-value.0 * dialog.line_height);
-        if node.top != top {
-            node.top = top;
-        }
-    }
-}
-
 fn close_keyboard(event: On<Start<Close>>, mut commands: Commands) {
     commands.entity(event.context).despawn();
 }
