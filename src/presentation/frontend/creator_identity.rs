@@ -339,9 +339,7 @@ pub(super) fn refresh_quote(
         let value = if quote.is_empty() {
             String::new()
         } else if let Some(font) = fonts.get(&text.font) {
-            let wrapped = crate::presentation::notices::wrap(&format!("\"{quote}\""), 224, |s| {
-                font.text_width(s)
-            });
+            let wrapped = crate::presentation::notices::wrap(font, &format!("\"{quote}\""), 224);
             wrapped.get(line.0).cloned().unwrap_or_default()
         } else {
             String::new()

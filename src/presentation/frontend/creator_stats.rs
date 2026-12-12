@@ -526,15 +526,13 @@ pub(super) fn refresh(
     let wrap = |id, width| {
         sheets
             .get(&art.font)
-            .map(|font| {
-                crate::presentation::notices::wrap(string(id), width, |s| font.text_width(s))
-            })
+            .map(|font| crate::presentation::notices::wrap(font, string(id), width))
             .unwrap_or_default()
     };
     let help = [0xe5, 0xe8, 0xe9, 0xea].map(|id| {
         sheets
             .get(&art.font)
-            .map(|f| crate::presentation::notices::wrap(string(id), 180, |s| f.text_width(s)))
+            .map(|f| crate::presentation::notices::wrap(f, string(id), 180))
             .unwrap_or_default()
     });
     for (field, mut label) in &mut labels {
@@ -567,11 +565,7 @@ pub(super) fn refresh(
             Value::TotalLabel(line) => wrap(0xe4, 130).get(line).cloned().unwrap_or_default(),
             Value::Error(line) => sheets
                 .get(&art.font)
-                .map(|font| {
-                    crate::presentation::notices::wrap(&session.message, 180, |s| {
-                        font.text_width(s)
-                    })
-                })
+                .map(|font| crate::presentation::notices::wrap(font, &session.message, 180))
                 .and_then(|lines| lines.get(line).cloned())
                 .unwrap_or_default(),
             Value::Wrapped(id, line, width) => {

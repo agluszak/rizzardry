@@ -836,12 +836,8 @@ fn sync_bubble_geometry(
         let Ok((text, mut wrap, _)) = labels.get_mut(text_entity) else { continue };
         let Some(font) = sheets.get(&text.font) else { continue };
         let width = (font.text_width(&text.value) + 24).clamp(25, 280);
-        let wrapped = crate::content::ui::wrap_text(&font.frames, &text.value, width - 24);
-        let line = font
-            .frames
-            .first()
-            .map_or(12, |f| (f.height as i32 + f.offset[1] as i32).max(1) as u32);
-        let height = (wrapped.split('\n').count() as u32 * (line + 2) - 2 + 24).min(198);
+        let lines = crate::content::ui::wrapped_lines(&font.frames, &text.value, width - 24, true);
+        let height = (lines.len() as u32 * (font.line_height() as u32 + 2) + 22).min(198);
         if node.width == px(width as f32) && node.height == px(height as f32) {
             continue;
         }

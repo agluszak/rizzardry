@@ -172,7 +172,7 @@ pub(super) fn show_text(
                 .unwrap_or("You still have some spell picks. Save them and proceed?")
                 .to_owned(),
         };
-        let lines = crate::presentation::notices::wrap(&message, 220, |l| sheet.text_width(l));
+        let lines = crate::presentation::notices::wrap(sheet, &message, 220);
         let width = lines.iter().map(|line| sheet.text_width(line)).max().unwrap_or(0) as f32;
         let width = (width * 1.25).max(170.).floor();
         let line_height = sheet.line_height();

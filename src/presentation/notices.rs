@@ -146,7 +146,7 @@ impl TextLog {
     fn push(&mut self, channel: usize, text: &str, font: Option<&SpriteSheet>) {
         info!("notice: {text}");
         let wrapped = match font {
-            Some(font) => wrap(text, WRAP_WIDTH, |t| font.text_width(t)),
+            Some(font) => wrap(font, text, WRAP_WIDTH),
             None => vec![text.to_owned()],
         };
         for line in wrapped {
@@ -169,22 +169,8 @@ impl TextLog {
 
 /// Break a message into lines no wider than `width`, at spaces, keeping at
 /// least one word on each line (retail `ShowNotice`).
-pub(super) fn wrap(text: &str, width: u32, measure: impl Fn(&str) -> u32) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
-            let candidate =
-                if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if measure(&candidate) >= width && !line.is_empty() {
-                lines.push(std::mem::replace(&mut line, word.to_owned()));
-            } else {
-                line = candidate;
-            }
-        }
-        lines.push(line);
-    }
-    lines
+pub(super) fn wrap(font: &SpriteSheet, text: &str, width: u32) -> Vec<String> {
+    crate::content::ui::wrapped_lines(&font.frames, text, width, false)
 }
 
 /// "Party takes %s", and the two halves of the gold notice.

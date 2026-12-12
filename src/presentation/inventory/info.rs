@@ -92,9 +92,7 @@ pub(super) fn open_info(
     let prefix = format!("{}: ", string(0x155));
     let description = format!("{}{}", prefix, string(detail_id));
     for (i, line) in
-        crate::presentation::notices::wrap(&description, 265, |line| font.text_width(line))
-            .into_iter()
-            .enumerate()
+        crate::presentation::notices::wrap(font, &description, 265).into_iter().enumerate()
     {
         if i == 0 && line.starts_with(&prefix) {
             entries.push((prefix.clone(), Some(art.bronze.clone())));
@@ -122,9 +120,7 @@ pub(super) fn open_info(
             if show {
                 entries.push((String::new(), None));
                 let value = string(id).replace("%d", "25").replace("%u", "25").replace("%%", "%");
-                for line in
-                    crate::presentation::notices::wrap(&value, 265, |line| font.text_width(line))
-                {
+                for line in crate::presentation::notices::wrap(font, &value, 265) {
                     entries.push((line, Some(palette.clone())));
                 }
             }

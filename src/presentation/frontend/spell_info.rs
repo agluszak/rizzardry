@@ -301,9 +301,7 @@ pub(super) fn populate(
         for (id, value) in entries {
             let prefix = format!("{}: ", string(id));
             let wrapped =
-                crate::presentation::notices::wrap(&format!("{prefix}{value}"), 270, |s| {
-                    font.text_width(s)
-                });
+                crate::presentation::notices::wrap(font, &format!("{prefix}{value}"), 270);
             let count = wrapped.len();
             for (index, line) in wrapped.into_iter().enumerate() {
                 let (heading, body) = if index == 0 && line.starts_with(&prefix) {
