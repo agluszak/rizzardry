@@ -572,15 +572,13 @@ pub(crate) fn cast_at(
         Work::Disarming(trap) if divine => trap.divine_power = level,
         Work::Picking(picking) => {
             let mut dropped = false;
-            for reached in workings::knock(&mut rng, picking.tumblers.len(), level) {
-                if reached.moves {
-                    let pin = &mut picking.tumblers[reached.tumbler];
-                    if outcome == Outcome::Backfired {
-                        dropped |= pin.raised();
-                        *pin = Tumbler::Down;
-                    } else {
-                        *pin = Tumbler::Sealed(caster);
-                    }
+            for tumbler in workings::knock(&mut rng, picking.tumblers.len(), level) {
+                let pin = &mut picking.tumblers[tumbler];
+                if outcome == Outcome::Backfired {
+                    dropped |= pin.raised();
+                    *pin = Tumbler::Down;
+                } else {
+                    *pin = Tumbler::Sealed(caster);
                 }
             }
             news.write(LockNews::Tumbler { dropped });

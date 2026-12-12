@@ -119,10 +119,6 @@ pub struct Known {
     pub curse: bool,
 }
 
-/// What one of it weighs, in tenths of a pound.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Weight(pub u16);
-
 /// Worn in use, it cannot be taken off until its curse is released.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursed {
@@ -262,7 +258,6 @@ pub fn make(
     let mut item = commands.spawn((
         Item(definition.id),
         Known { identified: identified || definition.auto_identify, ..default() },
-        Weight(definition.weight),
     ));
     if counted {
         item.insert(Count { of: amount.max(1), limit: u16::from(definition.stack_limit) });
@@ -326,13 +321,7 @@ pub struct Items<'w, 's> {
     items: Query<
         'w,
         's,
-        (
-            &'static Item,
-            Option<&'static Count>,
-            Option<&'static Charges>,
-            &'static Known,
-            &'static Weight,
-        ),
+        (&'static Item, Option<&'static Count>, Option<&'static Charges>, &'static Known),
     >,
     catalog: Option<Res<'w, Catalogs>>,
     carried: Query<'w, 's, &'static CarriedBy>,
@@ -472,7 +461,7 @@ impl Items<'_, '_> {
 
     /// What the party knows of an item.
     pub fn known(&self, item: Entity) -> Option<Known> {
-        self.items.get(item).ok().map(|(.., known, _)| *known)
+        self.items.get(item).ok().map(|(.., known)| *known)
     }
 
     /// How many an item stands for, if it stacks.
@@ -494,12 +483,12 @@ impl Items<'_, '_> {
 
     /// What an item weighs, all of it.
     pub fn weight(&self, item: Entity) -> u32 {
-        self.items.get(item).map_or(0, |(.., weight)| u32::from(weight.0)) * self.units(item)
+        self.definition(item).map_or(0, |d| u32::from(d.weight)) * self.units(item)
     }
 
     /// What an item is called, as far as the party knows it.
     pub fn name(&self, item: Entity, catalog: &ItemCatalog, count: bool) -> Option<String> {
-        let (&Item(id), count_of, _, known, _) = self.items.get(item).ok()?;
+        let (&Item(id), count_of, _, known) = self.items.get(item).ok()?;
         let name = catalog[id].known_name(known.identified);
         Some(match count_of {
             Some(Count { of, .. }) if count && *of > 1 => format!("{name} ({of})"),
@@ -518,8 +507,8 @@ impl Items<'_, '_> {
     /// How many of `source` could join `target`: they are alike (made from
     /// the same definition, known the same) and stack, up to the limit.
     pub fn room(&self, target: Entity, source: Entity) -> u16 {
-        let (item, count, _, known, _) = self.items.get(target).expect("an item");
-        let (other, stacks, _, theirs, _) = self.items.get(source).expect("an item");
+        let (item, count, _, known) = self.items.get(target).expect("an item");
+        let (other, stacks, _, theirs) = self.items.get(source).expect("an item");
         // Only stacks join.
         let (Some(count), Some(_)) = (count, stacks) else { return 0 };
         if target == source || item != other || known.identified != theirs.identified {
@@ -539,7 +528,7 @@ impl Items<'_, '_> {
         holding
             .into_iter()
             .filter_map(|stack| {
-                let (item, count, _, known, _) = self.items.get(stack).ok()?;
+                let (item, count, _, known) = self.items.get(stack).ok()?;
                 (item.0 == id && known.identified == identified).then_some(count?)
             })
             .map(|count| u32::from(count.limit.max(count.of) - count.of))
@@ -563,59 +552,38 @@ impl Items<'_, '_> {
     }
 }
 
-/// Which equipment slots an item may go in, given what the member's hands
-/// hold but for the slots being emptied for it (retail
-/// `GetItemEquipSlotMask`). `worn` says what is worn in a slot.
-pub fn fits<'a>(
+/// Whether an item's shape fits a slot (retail `GetItemEquipSlotMask`),
+/// accounting for the slots that this move empties.
+fn fits<'a>(
     item: &ItemDefinition,
+    slot: EquipSlot,
     worn: impl Fn(EquipSlot) -> Option<&'a ItemDefinition>,
     vacating: &[EquipSlot],
-) -> Vec<EquipSlot> {
+) -> bool {
     use EquipClass::*;
-    let worn = |slot: EquipSlot| worn(slot).filter(|_| !vacating.contains(&slot));
-    let empty = |slot: EquipSlot| worn(slot).is_none();
-    // A main hand also counts as free for the off hand when its weapon is
-    // one-handed.
-    let main_free = |slot: EquipSlot| worn(slot).is_none_or(|main| !main.two_handed);
-    let off_hands = || {
-        [
-            (EquipSlot::Primary, EquipSlot::Secondary),
-            (EquipSlot::AlternatePrimary, EquipSlot::AlternateSecondary),
-        ]
-        .into_iter()
-        .filter(|&(main, _)| main_free(main))
-        .map(|(_, off)| off)
-    };
+    use EquipSlot as Slot;
+    let worn = |slot| worn(slot).filter(|_| !vacating.contains(&slot));
+    let main = matches!(slot, Slot::Primary | Slot::AlternatePrimary);
+    let off = matches!(slot, Slot::Secondary | Slot::AlternateSecondary);
+    let off_free = || off && worn(slot.partner().unwrap()).is_none_or(|main| !main.two_handed);
     match item.class {
-        ShortWeapon | ExtendedWeapon | ThrownWeapon | RangedWeapon
-            if item.weapon_skill.is_none() =>
-        {
-            vec![]
-        }
-        ShortWeapon | ExtendedWeapon | ThrownWeapon | RangedWeapon if item.two_handed => [
-            (EquipSlot::Primary, EquipSlot::Secondary),
-            (EquipSlot::AlternatePrimary, EquipSlot::AlternateSecondary),
-        ]
-        .into_iter()
-        .filter(|&(_, off)| empty(off))
-        .map(|(main, _)| main)
-        .collect(),
         ShortWeapon | ExtendedWeapon | ThrownWeapon | RangedWeapon => {
-            let mut slots = vec![EquipSlot::Primary, EquipSlot::AlternatePrimary];
-            if item.off_hand {
-                slots.extend(off_hands());
-            }
-            slots
+            item.weapon_skill.is_some()
+                && if item.two_handed {
+                    main && worn(slot.partner().unwrap()).is_none()
+                } else {
+                    main || (item.off_hand && off_free())
+                }
         }
-        Ammunition | Shield => off_hands().collect(),
-        Torso => vec![EquipSlot::Torso],
-        Legs => vec![EquipSlot::Legs],
-        Head => vec![EquipSlot::Head],
-        Hands => vec![EquipSlot::Hands],
-        Feet => vec![EquipSlot::Feet],
-        Cloak => vec![EquipSlot::Cloak],
-        Misc => vec![EquipSlot::Misc1, EquipSlot::Misc2],
-        _ => vec![],
+        Ammunition | Shield => off_free(),
+        Torso => slot == Slot::Torso,
+        Legs => slot == Slot::Legs,
+        Head => slot == Slot::Head,
+        Hands => slot == Slot::Hands,
+        Feet => slot == Slot::Feet,
+        Cloak => slot == Slot::Cloak,
+        Misc => matches!(slot, Slot::Misc1 | Slot::Misc2),
+        _ => false,
     }
 }
 
@@ -1127,7 +1095,7 @@ fn carry(
         if let Some((other, leaving)) = displaced {
             held_fast(leaving, other, commands)?;
         }
-        if !fits(coming, worn, &vacating).contains(&slot) {
+        if !fits(coming, slot, worn, &vacating) {
             return Err(Refusal::DoesNotFit);
         }
         if let Some((_, leaving)) = displaced {
@@ -1371,7 +1339,7 @@ fn merge(
         let worn = |slot| items.worn_definition(member, slot);
         let fits = product.requires_worn()
             && product.admits(character, attributes, skills)
-            && fits(product, worn, &[slot]).contains(&slot);
+            && fits(product, slot, worn, &[slot]);
         if !fits && held_survives {
             refused.write(Refused(Refusal::DoesNotFit));
             return;
@@ -1483,7 +1451,7 @@ fn outfit(
     let Some(coming) = items.wearable(item) else { return Ok(()) };
     let worn = |slot| items.worn_definition(member, slot);
     let slot = creation_slot(coming, &worn, training).filter(|slot| {
-        coming.admits(character, attributes, skills) && fits(coming, worn, &[]).contains(slot)
+        coming.admits(character, attributes, skills) && fits(coming, *slot, worn, &[])
     });
     let mut left = items.units(item) as u16;
     if let Some(slot) = slot {
@@ -1665,12 +1633,7 @@ mod tests {
 
     fn arrows(world: &mut World, of: u16, identified: bool) -> Entity {
         world
-            .spawn((
-                Item(ItemId(7)),
-                Known { identified, ..default() },
-                Weight(2),
-                Count { of, limit: 100 },
-            ))
+            .spawn((Item(ItemId(7)), Known { identified, ..default() }, Count { of, limit: 100 }))
             .id()
     }
 
@@ -2024,7 +1987,7 @@ mod tests {
     #[test]
     fn a_bag_is_gone_once_it_is_emptied() {
         let (mut world, _, party) = party();
-        let bag = world.spawn((Bag, Weight(0))).id();
+        let bag = world.spawn(Bag).id();
         lay_down(&mut world, bag);
         let (bow, quiver) = (new(&mut world, BOW, 1), new(&mut world, ARROWS, 5));
         for item in [bow, quiver] {

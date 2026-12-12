@@ -204,30 +204,20 @@ pub fn level(strength: Strength) -> u32 {
 /// Per mille that Knock Knock moves each tumbler it reaches, by level.
 const KNOCK_CHANCE: [u32; 8] = [0, 344, 459, 516, 550, 573, 589, 602];
 
-/// A tumbler Knock Knock reaches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reached {
-    /// Which of the lock's tumblers.
-    pub tumbler: usize,
-    /// It moves: it is held up by the spell, or dropped by a backfire.
-    pub moves: bool,
-}
-
 /// The tumblers of a lock of `tumblers` that Knock Knock at `level` reaches:
 /// `level + 1` of them chosen at random, each moving with a chance in per
 /// mille by level.
-pub fn knock(rng: &mut GameRng, tumblers: usize, level: u32) -> Vec<Reached> {
-    let mut order: Vec<usize> = (0..tumblers).collect();
-    for _ in 0..order.len() {
-        let a = rng.below(order.len() as u32) as usize;
-        let b = rng.below(order.len() as u32) as usize;
+pub fn knock(rng: &mut GameRng, tumblers: usize, level: u32) -> impl Iterator<Item = usize> + '_ {
+    let mut order: [usize; 8] = std::array::from_fn(|i| i);
+    for _ in 0..tumblers {
+        let a = rng.below(tumblers as u32) as usize;
+        let b = rng.below(tumblers as u32) as usize;
         order.swap(a, b);
     }
     order
         .into_iter()
-        .take(level as usize + 1)
-        .map(|tumbler| Reached { tumbler, moves: rng.below(1000) < KNOCK_CHANCE[level as usize] })
-        .collect()
+        .take(tumblers.min(level as usize + 1))
+        .filter(move |_| rng.below(1000) < KNOCK_CHANCE[level as usize])
 }
 
 /// Whether a spell at `level` disarms a trap of `difficulty`: a roll below 100
@@ -255,7 +245,7 @@ pub struct Sprung {
 pub fn spring(
     rng: &mut GameRng,
     (difficulty, grade): (u8, u32),
-    members: &[Entity],
+    mut victims: Vec<Entity>,
     selected: Option<Entity>,
 ) -> Sprung {
     let difficulty = u32::from(difficulty.clamp(1, 7));
@@ -266,7 +256,6 @@ pub fn spring(
     if extra > 3 {
         count += rng.below(extra - 3);
     }
-    let mut victims = members.to_vec();
     while victims.len() > count as usize {
         let index = rng.below(victims.len() as u32) as usize;
         if Some(victims[index]) != selected {
