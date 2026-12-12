@@ -95,7 +95,7 @@ pub struct StockRule {
     pub quantity: u8,
     pub persistent: bool,
 }
-#[derive(Asset, TypePath, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct NpcCatalog(pub Vec<NpcDefinition>);
 impl NpcCatalog {
     pub fn get(&self, id: NpcId) -> Option<&NpcDefinition> {
@@ -258,7 +258,7 @@ pub struct FactDefinition {
     pub description: String,
     pub alternate_description: String,
 }
-#[derive(Asset, TypePath, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct FactCatalog(pub Vec<FactDefinition>);
 impl FactCatalog {
     pub fn get(&self, id: FactId) -> Option<&FactDefinition> {

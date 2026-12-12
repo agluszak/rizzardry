@@ -5,8 +5,6 @@
 use super::LoadError;
 use super::record::{dice, reach, use_type as use_type_of};
 use crate::bytes::{Bytes, DecodeError, lenient_string, utf16_string};
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
 use enumset::EnumSet;
 
 use crate::content::characters::Skill;
@@ -594,34 +592,6 @@ pub fn read_loot_tables(data: &[u8]) -> Result<LootTables, DecodeError> {
         })
         .collect::<Result<_, DecodeError>>()?;
     Ok(LootTables(tables))
-}
-
-#[derive(Default, TypePath)]
-pub struct ItemCatalogLoader;
-
-impl AssetLoader for ItemCatalogLoader {
-    type Asset = ItemCatalog;
-    type Settings = ();
-    type Error = LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        context: &mut LoadContext<'_>,
-    ) -> Result<ItemCatalog, LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        let strings = context
-            .read_asset_bytes("retail://data/strings/stringdata.dat")
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        read_item_catalog(&data, &super::strings::read_string_table(&strings)?)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
-    }
 }
 
 /// The retail item catalog, for tests.

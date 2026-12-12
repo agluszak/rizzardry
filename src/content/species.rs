@@ -517,7 +517,7 @@ pub enum Drop {
 }
 
 /// Every species, by retail record number.
-#[derive(Asset, TypePath, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct MonsterCatalog(pub Vec<Species>);
 
 impl MonsterCatalog {

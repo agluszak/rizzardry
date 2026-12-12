@@ -136,7 +136,10 @@ pub fn build(options: &Options) -> Result<App, String> {
         pitch: options.pitch.to_radians(),
     };
 
+    let catalogs = crate::retail::catalogs(&files)
+        .map_err(|error| format!("cannot read the retail databases: {error}"))?;
     let mut app = App::new();
+    app.insert_resource(catalogs);
     app.add_plugins(RetailPlugin { files });
     let asset_plugin = AssetPlugin::default();
     let rendered = !options.headless || screenshot;

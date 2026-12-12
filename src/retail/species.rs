@@ -9,8 +9,8 @@ use enumset::EnumSet;
 
 use crate::content::items::{AttackEffects, ItemId};
 use crate::content::species::{
-    AttackWord, Disposition, Drop, MonsterAttack, MonsterAttributes, MonsterCatalog, MonsterMagic,
-    SpecialAttack, SpecialAttackKind, Species, SpeciesPlace, Temper, Treasure,
+    AttackWord, Disposition, Drop, MonsterAttack, MonsterAttributes, MonsterMagic, SpecialAttack,
+    SpecialAttackKind, Species, SpeciesPlace, Temper, Treasure,
 };
 use crate::content::spells::SpellId;
 
@@ -178,10 +178,6 @@ pub fn read_species(data: &[u8]) -> Result<Vec<Species>, DecodeError> {
     let mut bytes = Bytes::new(data);
     let count = bytes.u32()? as usize;
     (0..count).map(|_| species(bytes.take(RECORD)?)).collect()
-}
-
-pub(super) fn monster_catalog(bytes: &[u8]) -> Result<MonsterCatalog, super::LoadError> {
-    Ok(MonsterCatalog(read_species(bytes)?))
 }
 
 #[cfg(test)]

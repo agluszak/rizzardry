@@ -74,6 +74,28 @@ impl From<Truncated> for LoadError {
     }
 }
 
+/// The installation-wide databases have one owner and are read once.
+pub(crate) fn catalogs(
+    files: &files::RetailFiles,
+) -> Result<crate::game::data::Catalogs, LoadError> {
+    use crate::content::paths;
+    let read = |asset: &'static str| {
+        let path = asset.trim_start_matches("retail://");
+        files.read(path).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path))?
+    };
+    let strings = strings::read_string_table(&read(paths::STRINGS)?)?;
+    Ok(crate::game::data::Catalogs {
+        items: items::read_item_catalog(&read(paths::ITEMS)?, &strings)?,
+        loot: items::read_loot_tables(&read(paths::LOOT_TABLES)?)?,
+        species: crate::content::species::MonsterCatalog(species::read_species(&read(
+            paths::SPECIES,
+        )?)?),
+        spells: spells::read_spell_catalog(&read(paths::SPELLS)?)?,
+        npcs: npcs::read_npcs(&read(paths::NPCS)?)?,
+        facts: npcs::read_facts(&read(paths::FACTS)?)?,
+    })
+}
+
 /// Decode a retail file without requesting any other assets.
 #[derive(TypePath)]
 pub(crate) struct Decode<A: Asset>(
@@ -120,26 +142,14 @@ impl Plugin for RetailPlugin {
             .init_asset_loader::<level_loader::PvlDefinitionLoader>()
             .init_asset::<crate::content::monster::MonsterBody>()
             .register_asset_loader(monster_loader::BODY_LOADER)
-            .init_asset::<crate::content::items::ItemCatalog>()
-            .init_asset_loader::<items::ItemCatalogLoader>()
-            .init_asset::<crate::content::items::LootTables>()
-            .register_asset_loader(Decode(&["dbs"], |b| Ok(items::read_loot_tables(b)?)))
-            .init_asset::<crate::content::npcs::FactCatalog>()
-            .register_asset_loader(Decode(&[], npcs::read_facts))
-            .init_asset::<crate::content::npcs::NpcCatalog>()
-            .register_asset_loader(Decode(&[], npcs::read_npcs))
             .init_asset::<crate::content::npcs::DialogueScript>()
             .register_asset_loader(Decode(&["nsf"], npcs::read_dialogue))
             .init_asset::<crate::content::scripts::MonsterScript>()
             .register_asset_loader(Decode(&["msf"], |b| {
                 Ok(crate::content::scripts::MonsterScript::parse(&String::from_utf8_lossy(b)))
             }))
-            .init_asset::<crate::content::spells::SpellCatalog>()
-            .register_asset_loader(Decode(&["dbs"], |b| Ok(spells::read_spell_catalog(b)?)))
             .init_asset::<crate::content::spells::SpellText>()
             .register_asset_loader(Decode(&["dbs"], spells::spell_text))
-            .init_asset::<crate::content::species::MonsterCatalog>()
-            .register_asset_loader(Decode(&["dbs"], species::monster_catalog))
             .init_asset::<crate::content::ui::TextTable>()
             .init_asset_loader::<text_loader::TextLoader>();
     }

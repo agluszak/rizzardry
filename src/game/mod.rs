@@ -45,8 +45,6 @@ impl Plugin for GamePlugin {
             .init_resource::<factions::Factions>()
             .init_resource::<difficulty::Difficulty>()
             .add_message::<factions::FactionNews>()
-            .add_systems(Startup, data::load_catalogs)
-            .add_systems(Update, data::publish_catalogs.run_if(resource_exists::<data::Loading>))
             .configure_sets(
                 Update,
                 (GameplaySet::LevelActivation, GameplaySet::Bodies, GameplaySet::Combat).chain(),

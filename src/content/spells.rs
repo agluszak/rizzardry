@@ -414,7 +414,7 @@ pub fn min_caster_level(spell_level: u32) -> i32 {
     }
 }
 
-#[derive(Asset, TypePath, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct SpellCatalog(pub Vec<SpellDefinition>);
 
 impl SpellCatalog {

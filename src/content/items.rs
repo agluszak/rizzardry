@@ -439,7 +439,7 @@ impl UseType {
     }
 }
 
-#[derive(Asset, TypePath, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ItemCatalog(pub Vec<ItemDefinition>);
 
 impl ItemCatalog {
@@ -468,7 +468,7 @@ pub struct LootTable {
     pub gold: Dice,
 }
 
-#[derive(Asset, TypePath, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct LootTables(pub Vec<LootTable>);
 
 /// What an item looks like lying in the world (retail `.itm`).
