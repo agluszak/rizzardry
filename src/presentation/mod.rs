@@ -187,7 +187,6 @@ impl Plugin for PresentationPlugin {
                 automap::spawn_map_key,
                 automap::load_automap_art,
                 notices::load_notice_art,
-                dialog::load_dialog_art,
                 camp::load_camp_art,
                 combat_sounds::load_combat_sounds,
             ),
@@ -242,9 +241,7 @@ impl Plugin for PresentationPlugin {
                 billboards::face_camera.after(party_view::aim_camera),
                 music::play_music,
                 (ambience::place_ambient_sounds, ambience::play_ambient_sounds).chain(),
-                (dialog::show_travel_question, dialog::focus_ready_question)
-                    .chain()
-                    .after(GameplaySet::LevelActivation),
+                dialog::focus_ready_question.after(GameplaySet::LevelActivation),
                 effects::shake_camera.after(party_view::aim_camera),
                 sky::orbit_sun_and_moon,
                 (

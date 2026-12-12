@@ -390,10 +390,11 @@ pub(super) fn play_device_remarks(
         ),
         With<crate::game::actors::CanFight>,
     >,
-    (people, catalogs, npc_scripts): (
+    (people, catalogs, npc_scripts, aliases): (
         crate::game::npcs::People,
         Res<crate::game::data::Catalogs>,
         Res<NpcAssets>,
+        Query<&crate::game::npcs::Alias>,
     ),
     speaking: Query<(), With<PlayingRemark>>,
     #[cfg(feature = "dev")] clips: Query<(), With<crate::dev::TestSpeech>>,
@@ -456,9 +457,11 @@ pub(super) fn play_device_remarks(
             continue;
         }
         let quote = if let Some(npc) = npc {
-            npc_scripts
-                .scripts
-                .get(&npc)
+            people
+                .person(actor)
+                .and_then(|person| aliases.get(person).ok())
+                .map(|alias| &alias.script)
+                .or_else(|| npc_scripts.scripts.get(&npc))
                 .and_then(|script| scripts.get(script))
                 .and_then(|script| script.quotes.get(usize::from(event)))
                 .and_then(|quote| quote.text.first().map(String::as_str))

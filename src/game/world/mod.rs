@@ -91,7 +91,7 @@ impl Plugin for WorldPlugin {
             .add_message::<items::TakeItem>()
             .add_message::<items::DropHeld>()
             .add_message::<population::Birth>()
-            .add_message::<crate::game::automap::CommitNote>()
+            .add_observer(crate::game::automap::commit_note)
             .add_plugins((interaction::plugin, encounters::plugin, triggers::plugin))
             .add_observer(interaction::end_attempts)
             .add_observer(damage::halt)
@@ -110,7 +110,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     level::activate_level.in_set(GameplaySet::LevelActivation),
-                    (items::take_items, items::drop_held, crate::game::automap::commit_notes)
+                    (items::take_items, items::drop_held)
                         .chain()
                         .after(GameplaySet::Bodies)
                         .before(GameplaySet::Combat),

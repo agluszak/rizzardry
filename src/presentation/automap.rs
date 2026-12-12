@@ -25,7 +25,7 @@ use bevy_enhanced_input::prelude::*;
 
 use crate::content::level::CollisionMesh;
 use crate::content::ui::{SpriteSheet, ui_image};
-use crate::game::automap::{CommitNote, MapNote, MapNotes, NoteDraft};
+use crate::game::automap::{CommitNote, MapNote, MapNotes};
 use crate::game::party::body::PartyBody;
 use crate::game::world::level::{PlayedLevel, SetAside};
 use crate::presentation::screen_art::visible_if;
@@ -109,6 +109,12 @@ pub fn load_automap_art(mut commands: Commands, assets: Res<AssetServer>) {
         note_marker: assets.load(art("map_textmarker_a.tga")),
         party_marker: assets.load(art("map_partymarker_a.tga")),
     });
+}
+
+#[derive(Debug)]
+struct NoteDraft {
+    original: Option<usize>,
+    at: Vec2,
 }
 
 /// The open automap. Absent while exploring.
@@ -537,7 +543,6 @@ fn click_map(
     click: On<PointerClick>,
     mut map: Single<&mut Automap>,
     levels: Query<&MapNotes>,
-    mut commits: MessageWriter<CommitNote>,
     mut commands: Commands,
     editors: Query<Entity, With<note_input::NoteInput>>,
 ) -> Result {
@@ -561,31 +566,22 @@ fn click_map(
     let original = notes.nearest(point, reach, map.layer);
     match map.tool {
         Some(MapTool::AddNote) if notes.has_room() => {
-            map.editing = Some(NoteDraft {
-                level: map.level,
-                original: None,
-                note: MapNote { position: point, layer: map.layer, text: String::new() },
-            });
+            map.editing = Some(NoteDraft { original: None, at: point });
         }
         Some(MapTool::AddNote) => {}
         Some(MapTool::EraseNote) => {
-            // A note committed empty is erased.
             if let Some(index) = original {
-                let note = notes.notes[index].clone();
-                commits.write(CommitNote(NoteDraft {
+                commands.trigger(CommitNote {
                     level: map.level,
                     original: Some(index),
-                    note: MapNote { text: String::new(), ..note },
-                }));
+                    note: MapNote { text: String::new(), ..notes.notes[index].clone() },
+                });
             }
         }
         None => {
             if let Some(index) = original {
-                map.editing = Some(NoteDraft {
-                    level: map.level,
-                    original: Some(index),
-                    note: notes.notes[index].clone(),
-                });
+                map.editing =
+                    Some(NoteDraft { original: Some(index), at: notes.notes[index].position });
             } else {
                 map.zoom_in(point);
             }
@@ -610,20 +606,20 @@ pub fn draw_notes(
         return Ok(());
     }
     // Retain each marker/label while panning, editing and changing layers.
-    let displayed = notes
+    let draft = map.editing.as_ref();
+    let hidden = draft.and_then(|d| d.original);
+    let shown = notes
         .notes
         .iter()
         .enumerate()
-        .map(|(i, n)| (Some(i), n))
-        .chain(map.editing.iter().map(|d| (None, &d.note)));
-    let hidden = map.editing.as_ref().and_then(|d| d.original);
-    for (key, note) in displayed {
-        let at = map.project(note.position);
-        let show =
-            key.is_some() && key != hidden && note.layer == map.layer && !note.text.is_empty();
+        .map(|(i, n)| (Some(i), n.position, n.layer, n.text.as_str()));
+    let editing = draft.map(|d| (None, d.at, map.layer, ""));
+    for (key, position, layer_index, value) in shown.chain(editing) {
+        let at = map.project(position);
+        let show = key.is_some() && key != hidden && layer_index == map.layer && !value.is_empty();
         let text = BitmapText {
             font: art.font.clone(),
-            value: note.text.clone(),
+            value: value.to_owned(),
             at: Vec2::new(MARKER + 2.0, MARKER / 2.0),
             ..default()
         };

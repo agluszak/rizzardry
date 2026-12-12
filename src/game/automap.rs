@@ -25,50 +25,43 @@ pub struct MapNotes {
     pub notes: Vec<MapNote>,
 }
 
-/// A note being written on a level's map: a new one, or the one at
-/// `original` retyped. The map only starts one while the notes have room.
-#[derive(Debug)]
-pub struct NoteDraft {
+/// Pin, rewrite or erase a note on this level.
+#[derive(EntityEvent, Debug)]
+pub struct CommitNote {
+    #[event_target]
     pub level: Entity,
     pub original: Option<usize>,
     pub note: MapNote,
 }
 
-/// The player accepts a note draft.
-#[derive(Message, Debug)]
-pub struct CommitNote(pub NoteDraft);
-
-/// A note too long for retail's notes (the editor counts characters,
-/// retail stores UTF-16).
-#[derive(Debug, PartialEq, Eq)]
-pub struct NoteTooLong;
-
-/// Pin accepted drafts to their level's map.
-pub fn commit_notes(mut requests: MessageReader<CommitNote>, mut levels: Query<&mut MapNotes>) {
-    for CommitNote(draft) in requests.read() {
-        let mut notes = levels.get_mut(draft.level).unwrap();
-        if let Err(why) = notes.commit(draft.original, draft.note.clone()) {
-            debug!("note refused: {why:?}");
-        }
+pub fn commit_note(mut commit: On<CommitNote>, mut levels: Query<&mut MapNotes>) {
+    if let Ok(mut notes) = levels.get_mut(commit.level) {
+        let note = std::mem::take(&mut commit.note.text);
+        notes.commit(
+            commit.original,
+            MapNote { position: commit.note.position, layer: commit.note.layer, text: note },
+        );
     }
 }
 
 impl MapNotes {
     /// Pin a new note, or retype or (committed empty) erase the one at
     /// `original`.
-    pub fn commit(&mut self, original: Option<usize>, note: MapNote) -> Result<(), NoteTooLong> {
+    fn commit(&mut self, original: Option<usize>, note: MapNote) {
         if note.text.encode_utf16().count() > MAX_NOTE_LENGTH {
-            return Err(NoteTooLong);
+            return;
         }
         match original {
-            Some(index) if note.text.is_empty() => {
-                self.notes.remove(index);
+            Some(index) if index < self.notes.len() => {
+                if note.text.is_empty() {
+                    self.notes.remove(index);
+                } else {
+                    self.notes[index].text = note.text;
+                }
             }
-            Some(index) => self.notes[index] = note,
-            None if !note.text.is_empty() => self.notes.push(note),
-            None => {}
+            None if !note.text.is_empty() && self.has_room() => self.notes.push(note),
+            _ => {}
         }
-        Ok(())
     }
 
     /// Whether another note fits.

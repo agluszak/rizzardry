@@ -105,12 +105,14 @@ impl NpcActors<'_, '_> {
 }
 #[derive(SystemParam)]
 pub struct Scripts<'w, 's> {
-    ids: Query<'w, 's, &'static ActorId>,
+    names: Query<'w, 's, (&'static ActorId, Option<&'static Alias>)>,
     assets: Res<'w, NpcAssets>,
     scripts: Res<'w, Assets<DialogueScript>>,
 }
 impl Scripts<'_, '_> {
     pub fn get(&self, actor: Entity) -> Option<&DialogueScript> {
-        self.scripts.get(self.assets.scripts.get(&self.ids.get(actor).ok()?.0)?)
+        let (id, alias) = self.names.get(actor).ok()?;
+        self.scripts
+            .get(alias.map(|alias| &alias.script).or_else(|| self.assets.scripts.get(&id.0))?)
     }
 }

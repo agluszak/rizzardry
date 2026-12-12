@@ -216,8 +216,6 @@ pub struct Round {
     pub pace: Option<PartyPace>,
     /// Someone has attacked this round.
     attacked: bool,
-    /// Those who leave the fight as the round ends.
-    leaving: Vec<Entity>,
 }
 
 impl Round {

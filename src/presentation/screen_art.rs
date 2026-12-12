@@ -212,7 +212,11 @@ pub fn render_pictures(
         }
         let frame = sheets.get(&source.sheet).and_then(|sheet| {
             Some((
-                sheet.images.get(source.frame)?,
+                sheet.images.get(source.frame).or_else(|| {
+                    (source.frame != usize::MAX && sheet.images.len() == 1)
+                        .then_some(sheet.images.first())
+                        .flatten()
+                })?,
                 sheet.frames.get(source.bounds.unwrap_or(source.frame))?,
             ))
         });

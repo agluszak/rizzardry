@@ -36,6 +36,7 @@ use crate::game::time::{AGING_TICK_MS, GameClock};
 use crate::game::world::hostility::Stance;
 use crate::game::world::identify::{GroupMembers, GroupRecognition};
 use bevy::ecs::relationship::RelationshipTarget;
+use bevy::ecs::system::InRef;
 
 /// A round of game time passes for everyone, and what the round's end does
 /// to bodies follows, in this order. The round then waits, [`Closing`],
@@ -51,24 +52,38 @@ pub(super) fn end_the_round(
     commands.run_system_cached_with(rest_and_cool, fight);
     commands.run_system_cached_with(pulse_clouds, fight);
     commands.trigger(Aged { ticks: ticks.aging });
-    commands.entity(fight).insert(Closing);
 }
 
 /// A fight whose round has done all it does to bodies, and waits for what
 /// followed from that (the fallen, the spent) to be settled before it is
 /// judged.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Closing;
+#[derive(Component, Debug)]
+pub struct Closing(Vec<Entity>);
 
-/// What the round's end did is settled: the fight is judged, the party
-/// looks again at who it fights, and the round is over.
+/// Settle victory and recognition against the round that just played,
+/// then apply the departures decided before its cloud pulses.
 pub(super) fn close_round(fights: Query<Entity, With<Closing>>, mut commands: Commands) {
     for fight in &fights {
-        commands.entity(fight).remove::<Closing>();
         commands.queue(move |world: &mut World| -> Result {
-            let over = world.run_system_cached_with(judge_victory, fight)?;
+            let Some(Closing(leaving)) =
+                world.get_entity_mut(fight).ok().and_then(|mut fight| fight.take::<Closing>())
+            else {
+                return Ok(());
+            };
+            let over = world.run_system_cached_with(judge_victory, (fight, leaving.as_slice()))?;
             let () = world.run_system_cached_with(look_again, fight)?;
-            let () = world.run_system_cached_with(end_round, (fight, over))?;
+            if let Some(mut round) = world.get_mut::<Round>(fight) {
+                round.playing = false;
+                round.moment = 0;
+            }
+            for monster in leaving {
+                if let Ok(mut monster) = world.get_entity_mut(monster) {
+                    monster.remove::<Combatant>();
+                }
+            }
+            if over {
+                world.remove_resource::<Battle>();
+            }
             Ok(())
         });
     }
@@ -86,7 +101,8 @@ pub(super) fn close_round(fights: Query<Entity, With<Closing>>, mut commands: Co
 #[allow(clippy::type_complexity)]
 fn leave_fight(
     In(fight): In<Entity>,
-    mut fights: Query<(Option<&Combatants>, &mut Round)>,
+    fights: Query<Option<&Combatants>, With<Round>>,
+    mut commands: Commands,
     groups: Query<&GroupMembers>,
     grouped: Query<&crate::game::world::identify::GroupMember>,
     making_out: Query<(), With<super::monster::sight::MakesOutParty>>,
@@ -98,8 +114,7 @@ fn leave_fight(
     )>,
     eyesight: super::monster::sight::Eyesight,
 ) -> Result {
-    let (combatants, mut round) = fights.get_mut(fight)?;
-    let combatants = combatants.map_or(&[][..], Combatants::entities);
+    let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
     let body = |actor: Entity| bodies.get(actor).expect("a combatant has a body");
     let alive = |actor: Entity| !body(actor).0.is_dead();
     // A living foe, by how they stand; the dead are nobody's foe.
@@ -139,13 +154,14 @@ fn leave_fight(
             going.push(group);
         }
     }
-    round.leaving = combatants
+    let leaving = combatants
         .iter()
         .copied()
         .filter(|&combatant| {
             !engaged || grouped.get(combatant).is_ok_and(|group| going.contains(&group.0))
         })
         .collect();
+    commands.entity(fight).insert(Closing(leaving));
     Ok(())
 }
 
@@ -255,7 +271,7 @@ pub(super) fn count_pulse(
 /// round passed: that is their defeat, not a victory.
 #[allow(clippy::type_complexity)]
 fn judge_victory(
-    In(fight): In<Entity>,
+    (In(fight), InRef(leaving)): (In<Entity>, InRef<[Entity]>),
     mut fights: Query<(&mut Battle, &Round, &Spoils, &mut Pause, Option<&Combatants>)>,
     mut members: Query<(&mut crate::game::characters::Experience, &Vitals)>,
     monsters: Query<(
@@ -290,7 +306,7 @@ fn judge_victory(
     let active = round.attacked || approaching;
     battle.passive_rounds = if active { 0 } else { battle.passive_rounds + 1 };
     let hostiles_left = combatants.entities().iter().any(|&entity| {
-        !round.leaving.contains(&entity)
+        !leaving.contains(&entity)
             && monsters.get(entity).is_ok_and(|(_, vitals, standing, ..)| {
                 !vitals.is_dead() && standing.stance() == Stance::Hostile
             })
@@ -333,25 +349,5 @@ fn look_again(
         false,
         &mut rng,
     );
-    Ok(())
-}
-
-/// The round has ended: those leaving leave, the next round waits to be
-/// accepted, and a fight that is over goes; what lasted only the fight is
-/// lifted as it does.
-fn end_round(
-    In((fight, over)): In<(Entity, bool)>,
-    mut commands: Commands,
-    mut fights: Query<&mut Round>,
-) -> Result {
-    let mut round = fights.get_mut(fight)?;
-    for monster in round.leaving.drain(..) {
-        commands.entity(monster).remove::<Combatant>();
-    }
-    round.playing = false;
-    round.moment = 0;
-    if over {
-        commands.remove_resource::<Battle>();
-    }
     Ok(())
 }

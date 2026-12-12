@@ -449,7 +449,7 @@ pub(super) fn carry_on(
                 0 => String::new(),
                 line => char::from(b'a' + (line - 1).min(25) as u8).to_string(),
             };
-            let name = aliases.get(actor).ok().map(|alias| alias.0.as_str());
+            let name = aliases.get(actor).ok().map(|alias| alias.name);
             format!("{}_{quote:03}{letter}", def.voice_stem(name))
         });
         let text = if token == "SOUND" && !q.alert { String::new() } else { text };

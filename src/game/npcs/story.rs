@@ -1014,7 +1014,7 @@ pub(super) fn befalls_someone(
     conversations: Query<(Entity, &Conversation)>,
     (spots, places): (PlayedLevel, Places),
     (content, clock, mut rng): (Res<Catalogs>, Res<GameClock>, ResMut<GameRng>),
-    (mut assets, deliveries): (ResMut<NpcAssets>, Query<(Entity, &Delivery)>),
+    (assets, deliveries): (Res<NpcAssets>, Query<(Entity, &Delivery)>),
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
 ) -> Result {
@@ -1131,13 +1131,11 @@ pub(super) fn befalls_someone(
         // They go by their other name from now on: its lines and voice are
         // theirs (retail `ReloadNpcScriptResources`).
         PersonAct::Renamed(kind) => {
-            let renamed = of_kind(kind, &people).and_then(|(actor, _)| {
-                let id = people.get(actor).expect("one of a kind is a person").id.0;
-                Some((actor, id, alias_of(i32::from(*kind))?, assets.renamed.get(&id)?.clone()))
-            });
-            if let Some((actor, id, name, lines)) = renamed {
-                assets.scripts.insert(id, lines);
-                commands.entity(actor).insert(Alias(name.to_owned()));
+            if let Some((actor, _)) = of_kind(kind, &people)
+                && let Some(name) = alias_of(i32::from(*kind))
+                && let Some(script) = assets.renamed.get(&people.get(actor)?.id.0)
+            {
+                commands.entity(actor).insert(Alias { name, script: script.clone() });
             }
         }
         // Whatever the one spoken with was saying, they say this instead.
