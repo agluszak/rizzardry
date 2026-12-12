@@ -18,7 +18,6 @@ use crate::game::world::level::{
     Destination, Entry, Level, LevelOwned, LevelReady, SetAside, Travel, activate_level, travel,
 };
 use crate::game::world::population::Monster;
-use crate::game::world::triggers::PendingPartyMove;
 use bevy::prelude::*;
 
 fn app() -> App {
@@ -522,7 +521,7 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
             keys: vec![Transform::default()],
             keys_per_second: 1.0,
         });
-    app.world_mut().entity_mut(source).insert(PendingPartyMove(PartyMove::Fly(0)));
+    app.world_mut().entity_mut(source).insert(PartyMove::Fly(0));
     app.world_mut().run_system_once(move_party).unwrap();
     let mut next = app.world().get::<Level>(source).unwrap().clone();
     next.path = "levels/next/next.pvl".into();

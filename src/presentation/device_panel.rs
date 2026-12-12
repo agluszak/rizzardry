@@ -15,7 +15,7 @@
 //! movement keys do nothing; portraits stay clickable to choose who works,
 //! as retail allows.
 
-use super::main_screen::magic_view::AttemptCasting;
+use super::main_screen::magic_view::CastingView;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input_focus::tab_navigation::{TabGroup, TabIndex};
 use bevy::input_focus::{FocusedInput, InputFocus};
@@ -244,7 +244,7 @@ fn open_panel(
 /// attempt.
 fn show_panel(
     mut panels: Query<(&PanelOf, &mut Visibility)>,
-    attempts: Query<(&DeviceInteraction, &AttemptOn, Has<AttemptCasting>)>,
+    attempts: Query<(&DeviceInteraction, &AttemptOn, Has<CastingView>)>,
     motions: Query<&PropMotion>,
 ) {
     for (panel, mut visibility) in &mut panels {

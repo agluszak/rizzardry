@@ -15,14 +15,7 @@ use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::factions::{Factions, PARTY, UNALIGNED};
 use crate::game::time::GameClock;
 
-/// How someone stands toward the party (retail `W8Disposition`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-pub enum Stance {
-    #[default]
-    Neutral,
-    Hostile,
-    Friendly,
-}
+pub use crate::content::factions::Stance;
 
 impl Stance {
     pub fn opposes(self, other: Self) -> bool {

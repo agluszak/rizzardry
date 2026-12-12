@@ -36,7 +36,7 @@ use crate::game::world::particles::Emitter;
 use crate::game::world::perception::in_view;
 use crate::game::world::population::{Coming, Monster};
 use crate::game::world::triggers::{self, Bid};
-use crate::game::world::triggers::{LevelState, PartyMove, PendingPartyMove, TriggerEffect};
+use crate::game::world::triggers::{LevelState, PartyMove, TriggerEffect};
 use avian3d::prelude::{Position, Rotation};
 #[derive(Resource, Debug, Default)]
 pub struct StoryFacts {
@@ -920,7 +920,7 @@ pub(super) fn befalls_the_level(
                 definition.camera_paths.iter().position(|p| p.name.eq_ignore_ascii_case(name))
             });
             if let (Some(path), Some(level)) = (path, spots.entity()) {
-                commands.entity(level).insert(PendingPartyMove(PartyMove::Fly(path)));
+                commands.entity(level).insert(PartyMove::Fly(path));
             }
         }
         LevelAct::Fade(dark, seconds, rows) => {

@@ -207,18 +207,12 @@ pub enum TriggerEffect {
     Locked,
 }
 
-/// Moving the party somewhere, which the party module carries out.
-#[derive(Clone, Debug)]
+/// A device's requested move, carried out after the trigger step.
+#[derive(Component, Clone, Debug)]
 pub enum PartyMove {
     Teleport(Arrival),
-    /// Fly the party's eye along a camera path, by name (ladders, climbs).
     Fly(usize),
 }
-
-/// On a level: a move one of its devices requested, carried out after the
-/// trigger step. A later request replaces it; it goes with its level.
-#[derive(Component, Clone, Debug)]
-pub struct PendingPartyMove(pub PartyMove);
 
 /// Who sets a device going.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,7 +353,7 @@ fn activate(
     mut doors: Query<&mut DoorState>,
     definitions: super::level::PlayedLevel,
     (recipients, motions): (Query<&Recipients>, Query<&PropMotion>),
-    (levels, moving): (Query<&LevelState>, Query<(), With<PendingPartyMove>>),
+    (levels, moving): (Query<&LevelState>, Query<(), With<PartyMove>>),
     party: Single<(Entity, &Position), With<PartyBody>>,
     parts: Query<(&Transform, &Collider), With<PropPart>>,
     (freedom, items): (crate::game::freedom::Freedom, Items),
@@ -632,7 +626,7 @@ fn perform(
         Unsupported(_) => unreachable!("refused as the use is chosen"),
     };
     if let Some(movement) = movement {
-        commands.entity(level).insert(PendingPartyMove(movement));
+        commands.entity(level).insert(movement);
     }
     commands.trigger(Committed { device, doing });
     Ok(())

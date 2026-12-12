@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy_landmass::prelude::{AgentState, AgentTarget3d};
 
 use super::facing;
-use super::hostility::{Stance, Stand};
+use super::hostility::Stand;
 use super::identify::GroupMember;
 use super::level::{Level, LevelOwned};
 use super::obstacles::WorldObstacles;
@@ -16,7 +16,7 @@ use super::population::Monster;
 use super::triggers::Bid;
 use crate::content::level::LevelDefinition;
 use crate::content::scripts::{
-    Duty, MonsterScript, ScriptCondition, ScriptPlace, ScriptStance, ScriptStep, StandingOrders,
+    Duty, MonsterScript, ScriptCondition, ScriptPlace, ScriptStep, StandingOrders,
 };
 use crate::game::actors::Places;
 use crate::game::combat::Combatant;
@@ -281,12 +281,7 @@ pub(super) fn run(
                 }
                 ScriptStep::Disposition(stance) => {
                     if let Some(&GroupMember(group)) = member {
-                        let stance = match stance {
-                            ScriptStance::Neutral => Stance::Neutral,
-                            ScriptStance::Hostile => Stance::Hostile,
-                            ScriptStance::Friendly => Stance::Friendly,
-                        };
-                        commands.trigger(Stand { group, stance: Some(stance) });
+                        commands.trigger(Stand { group, stance: Some(*stance) });
                     }
                 }
                 ScriptStep::Trigger(name) => {

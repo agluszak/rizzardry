@@ -118,8 +118,9 @@ impl MagicView {
     /// Whether a portrait click now aims the spell rather than selects, for
     /// a view not casting at a device: a source is chosen whose spell is
     /// cast at one party member, and none is chosen yet.
-    pub fn wants_member(&self, targeting: &SpellSources) -> bool {
-        self.member.is_none()
+    pub(super) fn wants_member(&self, targeting: &SpellSources, at: Option<&CastsAt>) -> bool {
+        at.and_then(CastsAt::attempt).is_none()
+            && self.member.is_none()
             && self.source.is_some_and(|source| {
                 targeting.spell(source).map(|spell| spell.targeting) == Some(Targeting::Ally)
             })
@@ -138,22 +139,24 @@ pub enum ViewTarget {
     Device(Entity),
     Conversation(Entity),
 }
+/// The view closes with the device attempt or conversation it was opened for.
 #[derive(Component)]
-#[relationship(relationship_target = ConversationCasting)]
-pub(super) struct ConversationTarget(Entity);
+#[relationship(relationship_target = CastingView)]
+pub struct CastsAt {
+    #[relationship]
+    target: Entity,
+    device: bool,
+}
+
 #[derive(Component)]
-#[relationship_target(relationship = ConversationTarget, linked_spawn)]
-pub(super) struct ConversationCasting(Vec<Entity>);
-
-/// The device attempt a view casts at; the view closes with it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[relationship(relationship_target = AttemptCasting)]
-pub struct CastsAt(pub Entity);
-
-/// The view casting at an attempt, despawned with it.
-#[derive(Component, Debug)]
 #[relationship_target(relationship = CastsAt, linked_spawn)]
-pub struct AttemptCasting(Entity);
+pub struct CastingView(Entity);
+
+impl CastsAt {
+    fn attempt(&self) -> Option<Entity> {
+        self.device.then_some(self.target)
+    }
+}
 
 #[derive(Component)]
 pub(super) struct MagicScroll(Entity);
@@ -317,14 +320,12 @@ fn spawn_view(
             DespawnOnExit(crate::presentation::screen::Screen::World),
         ))
         .id();
-    match target {
-        Some(ViewTarget::Device(entity)) => {
-            commands.entity(root).insert(CastsAt(entity));
-        }
-        Some(ViewTarget::Conversation(entity)) => {
-            commands.entity(root).insert(ConversationTarget(entity));
-        }
-        None => {}
+    if let Some(target) = target {
+        let (target, device) = match target {
+            ViewTarget::Device(entity) => (entity, true),
+            ViewTarget::Conversation(entity) => (entity, false),
+        };
+        commands.entity(root).insert(CastsAt { target, device });
     }
     let picture = |commands: &mut Commands, sheet: &Handle<SpriteSheet>, frame, at| {
         commands
@@ -510,20 +511,11 @@ struct Offer<'a> {
 /// Whether the party's moment still suits what the view was opened for:
 /// one opened at the one being talked with needs them waiting for the
 /// party's word; one opened at a lock or trap needs that attempt still under
-/// way (`at_attempt`: it was opened at one; `attempt_stands`: that one is
-/// still there).
-fn fits(
-    context: UseContext,
-    spoken_to: bool,
-    (at_attempt, attempt_stands): (bool, bool),
-    at_speaker: bool,
-) -> bool {
-    if at_speaker {
-        context == UseContext::Conversation && spoken_to
-    } else if at_attempt {
-        attempt_stands && matches!(context, UseContext::Lock | UseContext::Trap)
-    } else {
-        true
+fn fits(target: Option<&CastsAt>, occasion: &Occasion) -> bool {
+    match target {
+        None => true,
+        Some(target) if target.device => occasion.at_device(target.target),
+        Some(_) => occasion.context() == UseContext::Conversation && occasion.spoken_to(),
     }
 }
 
@@ -648,14 +640,13 @@ fn rating(chance: u32) -> usize {
 /// was opened for is gone.
 pub(super) fn follow_caster(
     mut commands: Commands,
-    view: Single<(Entity, &mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
+    view: Single<(Entity, &mut MagicView, Option<&CastsAt>)>,
     (selected, roster): (Res<super::SelectedMember>, Single<&PartyRoster>),
     able: Query<(), With<crate::game::actors::CanAct>>,
     occasion: Occasion,
-    attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
 ) {
-    let (root, mut view, casts_at, conversation_target) = view.into_inner();
-    let attempt = casts_at.map(|casts_at| casts_at.0);
+    let (root, mut view, target) = view.into_inner();
+    let attempt = target.and_then(CastsAt::attempt);
     if let Some(member) = selected.member(&roster)
         && member != view.caster
     {
@@ -674,9 +665,7 @@ pub(super) fn follow_caster(
         };
     }
     let unable = attempt.is_some() && !able.contains(view.caster);
-    let (context, spoken_to) = (occasion.context(), occasion.spoken_to());
-    let at_attempt = (attempt.is_some(), attempt.is_some_and(|a| attempts.contains(a)));
-    if unable || !fits(context, spoken_to, at_attempt, conversation_target.is_some()) {
+    if unable || !fits(target, &occasion) {
         commands.entity(root).despawn();
     }
 }
@@ -686,12 +675,11 @@ pub(super) fn follow_caster(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_magic_view(
     mut commands: Commands,
-    view: Single<(&mut MagicView, &MagicScroll, Option<&CastsAt>, Option<&ConversationTarget>)>,
+    view: Single<(&mut MagicView, &MagicScroll, Option<&CastsAt>)>,
     sliders: Query<(&SliderValue, &SliderRange)>,
     sources: Sources,
     figures: Query<LearnedCaster>,
     occasion: Occasion,
-    attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
     content: If<Res<Catalogs>>,
     (art, assets, strings): (
         Res<MagicViewArt>,
@@ -718,12 +706,10 @@ pub(super) fn draw_magic_view(
     mut icons: Query<(&RealmIcon, &mut Picture), (Without<ItemIcon>, Without<Pip>)>,
     time: Res<Time<Real>>,
 ) -> Result {
-    let (mut view, scroll, casts_at, conversation_target) = view.into_inner();
-    let attempt = casts_at.map(|casts_at| casts_at.0);
+    let (mut view, scroll, target) = view.into_inner();
     let items = &content.items;
-    let (context, spoken_to) = (occasion.context(), occasion.spoken_to());
-    let at_attempt = (attempt.is_some(), attempt.is_some_and(|a| attempts.contains(a)));
-    if !fits(context, spoken_to, at_attempt, conversation_target.is_some()) {
+    let context = occasion.context();
+    if !fits(target, &occasion) {
         return Ok(());
     }
     let (_, _, _, _, points, _) = sources.members.get(view.caster)?;
@@ -903,24 +889,18 @@ pub(super) fn draw_magic_view(
 /// power as soon as it is chosen (retail `SC:990-1002`).
 pub(super) fn commit_magic_choice(
     mut commands: Commands,
-    view: Single<(Entity, &mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
+    view: Single<(Entity, &mut MagicView, Option<&CastsAt>)>,
     (party, held): (
         Single<(Entity, &avian3d::prelude::Position, &PartyBody), With<PartyRoster>>,
         Items,
     ),
     learned: SpellSources,
-    (conversations, speakers, monsters): (
-        Query<crate::game::npcs::conversation::DialogueReadOnly>,
-        Query<&crate::game::npcs::Embodies>,
-        Query<
-            (Entity, &crate::game::characters::Vitals, crate::game::world::ActorPose),
-            With<crate::game::world::population::Monster>,
-        >,
-    ),
+    conversations: Query<crate::game::npcs::conversation::DialogueReadOnly>,
+    actors: crate::game::npcs::access::NpcActors,
     mut requests: MessageWriter<MagicRequest>,
 ) -> Result {
-    let (root, mut view, casts_at, conversation_target) = view.into_inner();
-    let attempt = casts_at.map(|casts_at| casts_at.0);
+    let (root, mut view, target) = view.into_inner();
+    let attempt = target.and_then(CastsAt::attempt);
     let Some(source) = view.source else { return Ok(()) };
     let Some(spell) = learned.spell(source) else {
         return Ok(());
@@ -935,14 +915,9 @@ pub(super) fn commit_magic_choice(
     // An item casts at its own power.
     let power = if view.items { Some(1) } else { view.power };
     let Some(power) = power else { return Ok(()) };
-    let aim = if let Some(relation) = conversation_target {
-        let conversation = conversations.get(relation.0)?;
-        let Some((body, _, _)) = monsters.iter().find(|(entity, vitals, _)| {
-            !vitals.is_dead()
-                && speakers
-                    .get(*entity)
-                    .is_ok_and(|binding| binding.0 == conversation.conversation.actor)
-        }) else {
+    let aim = if let Some(relation) = target.filter(|t| !t.device) {
+        let conversation = conversations.get(relation.target)?;
+        let Some(body) = actors.active_body(conversation.conversation.actor) else {
             return Ok(());
         };
         Aim::Body(body)
@@ -1002,17 +977,14 @@ fn choose_realm(
 fn choose_row(
     click: On<Activate>,
     rows: Query<&Row>,
-    view: Single<(&mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
+    view: Single<(&mut MagicView, Option<&CastsAt>)>,
     sources: Sources,
     occasion: Occasion,
-    attempts: Query<(), With<crate::game::world::interaction::DeviceInteraction>>,
 ) -> Result {
     let Some(shown) = rows.get(click.entity)?.1 else { return Ok(()) };
-    let (mut view, casts_at, conversation_target) = view.into_inner();
+    let (mut view, target) = view.into_inner();
     let context = occasion.context();
-    let attempt = casts_at.map(|casts_at| casts_at.0);
-    let at_attempt = (attempt.is_some(), attempt.is_some_and(|a| attempts.contains(a)));
-    if fits(context, occasion.spoken_to(), at_attempt, conversation_target.is_some())
+    if fits(target, &occasion)
         && sources.candidates(&view).any(|source| source == shown)
         && sources.offer(&view, shown, context).is_some_and(|offer| offer.available)
     {

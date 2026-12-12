@@ -538,7 +538,7 @@ fn press(
     ),
     mut commands: Commands,
     mut review: crate::presentation::inventory::OpenReview,
-    mut views: Query<(&mut super::magic_view::MagicView, Has<super::magic_view::CastsAt>)>,
+    mut views: Query<(&mut super::magic_view::MagicView, Option<&super::magic_view::CastsAt>)>,
     conversations: Query<
         (),
         (With<Conversation>, Without<crate::game::npcs::conversation::Closing>),
@@ -565,8 +565,8 @@ fn press(
     }
     // A spell for one party member is aimed by clicking their portrait
     // (retail `AimAtCharacter`).
-    if let Ok((mut view, false)) = views.single_mut()
-        && view.wants_member(&targeting)
+    if let Ok((mut view, target)) = views.single_mut()
+        && view.wants_member(&targeting, target)
     {
         view.aim_at(member);
         return Ok(());

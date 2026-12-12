@@ -9,15 +9,14 @@ use crate::content::level::{Arrival, LevelDefinition};
 use crate::game::world::level::InPlay;
 use crate::game::world::level::{Level, Travel, ask_travel};
 use crate::game::world::props::pose;
-use crate::game::world::triggers::{LevelState, PartyMove, PendingPartyMove};
+use crate::game::world::triggers::{LevelState, PartyMove};
 
 /// The party's eye flying along a camera path; input and physics wait
 /// until it lands (retail `UpdateCameraPathState`).
 #[derive(Component, Debug)]
 #[require(RigidBodyDisabled)]
 pub struct PathFlight {
-    keys: Vec<Transform>,
-    keys_per_second: f32,
+    path: usize,
     frame: f32,
 }
 
@@ -26,13 +25,13 @@ pub struct PathFlight {
 pub fn move_party(
     mut commands: Commands,
     party: Single<(Entity, &mut PartyBody, &mut Position, &mut Transform, Has<PathFlight>)>,
-    levels: Single<(Entity, &Level, &mut LevelState, &PendingPartyMove), With<InPlay>>,
+    levels: Single<(Entity, &Level, &mut LevelState, &PartyMove), With<InPlay>>,
     geometry: Res<Assets<LevelDefinition>>,
     mut travel: MessageWriter<Travel>,
 ) {
     let (origin, level, mut state, pending) = levels.into_inner();
-    let party_move = pending.0.clone();
-    commands.entity(origin).remove::<PendingPartyMove>();
+    let party_move = pending.clone();
+    commands.entity(origin).remove::<PartyMove>();
     let (entity, mut body, mut position, mut transform, flying) = party.into_inner();
     match party_move {
         PartyMove::Teleport(Arrival::Here { eye, yaw }) => {
@@ -57,8 +56,7 @@ pub fn move_party(
             let camera = &geometry.get(&level.definition).unwrap().camera_paths[path];
             info!("flying camera path {}", camera.name);
             commands.entity(entity).insert(PathFlight {
-                keys: camera.keys.clone(),
-                keys_per_second: camera.keys_per_second,
+                path,
                 frame: 0.0,
             });
         }
@@ -70,6 +68,7 @@ pub fn move_party(
 pub fn fly_party(
     mut commands: Commands,
     time: Res<Time>,
+    level: crate::game::world::level::PlayedLevel,
     party: Single<(
         Entity,
         &mut PathFlight,
@@ -81,9 +80,10 @@ pub fn fly_party(
 ) {
     let (entity, mut flight, mut body, mut position, mut transform, mut velocity) =
         party.into_inner();
-    let last = (flight.keys.len() - 1) as f32;
-    flight.frame = (flight.frame + flight.keys_per_second * time.delta_secs()).min(last);
-    let key = pose(&flight.keys, flight.frame);
+    let path = &level.definition().expect("flight belongs to the played level").camera_paths[flight.path];
+    let last = (path.keys.len() - 1) as f32;
+    flight.frame = (flight.frame + path.keys_per_second * time.delta_secs()).min(last);
+    let key = pose(&path.keys, flight.frame);
     (body.yaw, body.pitch, _) = key.rotation.to_euler(EulerRot::YXZ);
     position.0 = PartyBody::centre(key.translation);
     transform.translation = position.0;
