@@ -33,8 +33,7 @@ use crate::game::items::Items;
 use crate::game::party::roster::PartyRoster;
 use crate::game::world::containers::Recipient;
 use crate::game::world::interaction::{
-    self, AttemptOn, COMPONENTS, DeviceInteraction, Force, Leave, Observation, Pick, Spring, Work,
-    WorkTrap,
+    self, Action, AttemptOn, COMPONENTS, DeviceAction, DeviceInteraction, Observation, Work,
 };
 use crate::game::world::props::PropMotion;
 
@@ -171,7 +170,7 @@ fn open_panel(
         .observe(move |mut key: On<FocusedInput<KeyboardInput>>, mut commands: Commands| {
             if key.input.state.is_pressed() && key.input.logical_key == Key::Escape {
                 key.propagate(false);
-                commands.trigger(Leave { attempt });
+                commands.trigger(DeviceAction { attempt, action: Action::Leave });
             }
         })
         .id();
@@ -569,12 +568,13 @@ fn press(
         }
         Control::Tumbler(tumbler) => {
             if let Some(actor) = actor {
-                commands.trigger(Pick { attempt: on, actor, tumbler });
+                commands
+                    .trigger(DeviceAction { attempt: on, action: Action::Pick { actor, tumbler } });
             }
         }
         Control::Force => {
             if let Some(actor) = actor {
-                commands.trigger(Force { attempt: on, actor });
+                commands.trigger(DeviceAction { attempt: on, action: Action::Force(actor) });
             }
         }
         Control::Inspect | Control::Component(_) => {
@@ -583,11 +583,14 @@ fn press(
                     Control::Component(index) => Some(index),
                     _ => None,
                 };
-                commands.trigger(WorkTrap { attempt: on, actor, component });
+                commands.trigger(DeviceAction {
+                    attempt: on,
+                    action: Action::Inspect { actor, component },
+                });
             }
         }
         Control::Spring => {
-            commands.trigger(Spring { attempt: on, actor });
+            commands.trigger(DeviceAction { attempt: on, action: Action::Spring(actor) });
         }
         Control::PreviousTrap => panel.guess = (panel.guess + TRAP_TYPES - 1) % TRAP_TYPES,
         Control::NextTrap => panel.guess = (panel.guess + 1) % TRAP_TYPES,
@@ -630,7 +633,7 @@ fn press(
             commands.trigger(crate::game::world::containers::Take { attempt: on, picks, to });
         }
         Control::Leave => {
-            commands.trigger(Leave { attempt: on });
+            commands.trigger(DeviceAction { attempt: on, action: Action::Leave });
         }
     }
     Ok(())

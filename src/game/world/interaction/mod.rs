@@ -10,9 +10,8 @@
 //! its level, and every request names the attempt it was made for, so a
 //! request left over from an attempt that has ended changes nothing.
 //! Leaving the interaction forgets those, as retail's panels do. What the
-//! party does to the attempt is an event at it ([`Pick`], [`Force`],
-//! [`WorkTrap`], [`Spring`], [`Leave`]), each with one observer
-//! that validates its actor and commits its costs and consequences at once;
+//! party does to the attempt is a [`DeviceAction`] at it. Its observer
+//! validates the actor and commits costs and consequences at once;
 //! retail's progress bars and tumbler animations are presentation and do
 //! not delay the outcome.
 //!
@@ -20,7 +19,6 @@
 //! whose missile, poison, hearing or summoning prerequisites remain unported
 //! are refused before spending RNG or changing the device.
 
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::triggers::DoorState;
@@ -351,73 +349,23 @@ fn roll_trap(difficulty: u8, rng: &mut GameRng) -> u8 {
     }
 }
 
-/// Whether the party is too busy to work on a device: entering a level, or
-/// fighting.
-#[derive(SystemParam)]
-struct Busy<'w, 's> {
-    entering: Query<'w, 's, (), With<super::level::Destination>>,
-    battle: Option<Res<'w, Battle>>,
-}
-
-impl Busy<'_, '_> {
-    fn busy(&self) -> bool {
-        !self.entering.is_empty() || self.battle.is_some()
-    }
-}
-
-/// A member raises a tumbler of the lock being picked.
 #[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Pick {
+pub struct DeviceAction {
     #[event_target]
     pub attempt: Entity,
-    pub actor: Entity,
-    pub tumbler: usize,
+    pub action: Action,
 }
 
-/// A member tries to force the lock being picked.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Force {
-    #[event_target]
-    pub attempt: Entity,
-    pub actor: Entity,
+#[derive(Clone, Copy, Debug)]
+pub enum Action {
+    Pick { actor: Entity, tumbler: usize },
+    Force(Entity),
+    Inspect { actor: Entity, component: Option<usize> },
+    Spring(Option<Entity>),
+    ReleasePins(Entity),
+    Leave,
 }
 
-/// Inspect the trap, or disarm a specific component.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct WorkTrap {
-    #[event_target]
-    pub attempt: Entity,
-    pub actor: Entity,
-    pub component: Option<usize>,
-}
-
-/// The party sets the trap off on purpose, on `actor` if anyone.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Spring {
-    #[event_target]
-    pub attempt: Entity,
-    pub actor: Option<Entity>,
-}
-
-/// A member opens a spell or item selector on the device: the pins their
-/// spell holds fall, even if the selector is then cancelled (retail
-/// `ReleaseOwnedTumblers`).
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct ReleasePins {
-    #[event_target]
-    pub attempt: Entity,
-    pub actor: Entity,
-}
-
-/// The party leaves the attempt.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Leave {
-    #[event_target]
-    pub attempt: Entity,
-}
-
-/// The lock or trap an attempt works on is overcome: the attempt ends and
-/// the device runs (retail `CompleteItemInteraction` then `Run`).
 /// Whether a trap may be worked on: it still stands, and its discharge can
 /// be resolved. One that cannot stays guarded: nothing that could set it off
 /// is attempted.
@@ -435,204 +383,148 @@ fn ready(
             .is_ok()
 }
 
-/// Raise a tumbler (retail `OnTumblerPicked`, `ResolvePick`). Every tumbler
-/// the actor already holds may drop, each by the actor's skill; when all
-/// are up the lock opens.
-fn pick(
-    pick: On<Pick>,
+fn work(
+    request: On<DeviceAction>,
     mut attempts: Query<(&mut DeviceInteraction, &AttemptOn)>,
     mut guards: Query<&mut Guarded>,
-    members: Query<(&Calling, &Abilities, &Skills, Has<CanAct>)>,
-    busy: Busy,
-    setting: Res<Difficulty>,
+    mut members: Query<(&Calling, &Abilities, &Skills, &Attributes, &mut Vitals, Has<CanAct>)>,
+    party: Query<(), With<crate::game::party::roster::PartyMember>>,
+    entering: Query<(), With<super::level::Destination>>,
+    battle: Option<Res<Battle>>,
+    (content, setting): (Option<Res<Catalogs>>, Res<Difficulty>),
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<LockNews>,
     mut commands: Commands,
 ) -> Result {
-    let Pick { attempt, actor, tumbler } = *pick;
+    let DeviceAction { attempt, action } = *request;
+    if matches!(action, Action::Leave) {
+        commands.entity(attempt).try_despawn();
+        return Ok(());
+    }
     let (mut interaction, &AttemptOn(device)) = attempts.get_mut(attempt)?;
-    let Work::Picking(picking) = &mut interaction.work else { return Ok(()) };
-    let (calling, abilities, skills, can_act) = members.get(actor)?;
-    // One who cannot act does nothing.
-    if !can_act {
-        return Ok(());
-    }
-    let may_use = skill_available(calling, abilities, Skill::LocksAndTraps);
-    let Some(skill) = lock_skill(may_use, skills[Skill::LocksAndTraps]).filter(|_| !busy.busy())
-    else {
-        return Ok(());
+    let busy = !entering.is_empty() || battle.is_some();
+    let skill = |actor| {
+        let (calling, abilities, skills, _, _, can_act) = members.get(actor).ok()?;
+        lock_skill(
+            can_act && skill_available(calling, abilities, Skill::LocksAndTraps),
+            skills[Skill::LocksAndTraps],
+        )
     };
-    if picking.tumblers.get(tumbler).is_none_or(|pin| pin.raised()) {
-        return Ok(());
-    }
-    for pin in &mut picking.tumblers {
-        if matches!(*pin, Tumbler::Held(holder) if holder != actor) {
-            *pin = Tumbler::Down;
-        }
-    }
-    let penalty = 5 * *setting as u32;
-    let chance = (skill + 5).max(penalty) - penalty;
-    let mut dropped = false;
-    for held in &mut picking.tumblers {
-        if *held == Tumbler::Held(actor) && chance <= rng.below(100) {
-            *held = Tumbler::Down;
-            dropped = true;
-        }
-    }
-    picking.tumblers[tumbler] = Tumbler::Held(actor);
-    // The device's practice is finite; leaving the panel does not renew it.
-    if rng.below(5) == 0
-        && let Ok(mut guarded) = guards.get_mut(device)
-        && guarded.practice_left > 0
-    {
-        guarded.practice_left -= 1;
-        commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
-    }
-    news.write(LockNews::Tumbler { dropped });
-    if picking.tumblers.iter().all(|pin| pin.raised()) {
-        news.write(LockNews::Picked);
-        commands.run_system_cached_with(overcome, attempt);
-    }
-    Ok(())
-}
-
-/// Force the lock (retail `AttemptForce`): it costs stamina whatever comes
-/// of it.
-fn force(
-    force: On<Force>,
-    mut attempts: Query<&mut DeviceInteraction>,
-    mut members: Query<(&mut Vitals, &Attributes, Has<CanAct>)>,
-    busy: Busy,
-    setting: Res<Difficulty>,
-    mut rng: ResMut<GameRng>,
-    mut news: MessageWriter<LockNews>,
-    mut commands: Commands,
-) -> Result {
-    let Force { attempt, actor: member } = *force;
-    let mut interaction = attempts.get_mut(attempt)?;
-    let Work::Picking(picking) = &interaction.work else { return Ok(()) };
-    let (mut vitals, a, can_act) = members.get_mut(member)?;
-    let Some(chance) =
-        force_chance(a[Attribute::Strength], &vitals, picking.tumblers.len(), *setting)
-            .filter(|_| can_act && !busy.busy())
-    else {
-        return Ok(());
-    };
-    vitals.tire(FORCE_STAMINA);
-    // The panel redraws from the attempt: what its members can do changed.
-    interaction.set_changed();
-    if rng.below(100) < chance {
-        news.write(LockNews::Forced { member });
-        commands.run_system_cached_with(overcome, attempt);
-    } else {
-        news.write(LockNews::NotForced { member });
-    }
-    Ok(())
-}
-
-fn work_trap(
-    event: On<WorkTrap>,
-    mut attempts: Query<(&mut DeviceInteraction, &AttemptOn)>,
-    guards: Query<(), With<Guarded>>,
-    members: Query<(&Calling, &Abilities, &Skills, Has<CanAct>)>,
-    busy: Busy,
-    (content, setting): (Res<Catalogs>, Res<Difficulty>),
-    mut rng: ResMut<GameRng>,
-    mut news: MessageWriter<LockNews>,
-    mut commands: Commands,
-) -> Result {
-    let WorkTrap { attempt, actor, component } = *event;
-    let (mut interaction, &AttemptOn(device)) = attempts.get_mut(attempt)?;
-    let Work::Disarming(trap) = &mut interaction.work else { return Ok(()) };
-    if !ready(trap, guards.contains(device), &content, &mut news) || busy.busy() {
-        return Ok(());
-    }
-    let (calling, abilities, skills, can_act) = members.get(actor)?;
-    let capable = can_act && skill_available(calling, abilities, Skill::LocksAndTraps);
-    let Some(skill) = lock_skill(capable, skills[Skill::LocksAndTraps]) else { return Ok(()) };
-    if let Some(component) = component {
-        if component >= COMPONENTS || trap.disarmed[component] {
-            return Ok(());
-        }
-        let kind = trap_kind(trap.trap);
-        if !kind.has(component) || rng.below(100) >= trap.disarm_chance(Some(skill), *setting) {
-            commands.run_system_cached_with(sprung, (attempt, Some(actor)));
-            return Ok(());
-        }
-        trap.disarmed[component] = true;
-        commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
-        news.write(LockNews::ComponentDisarmed { member: actor, component });
-        if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
-            news.write(LockNews::Disarmed { trap: trap.trap });
-            commands.run_system_cached_with(overcome, attempt);
-        }
-    } else {
-        let chance = trap.inspection_chance(Some(skill), *setting);
-        if rng.below(100) >= chance {
-            commands.run_system_cached_with(sprung, (attempt, Some(actor)));
-            return Ok(());
-        }
-        commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
-        let seen = std::array::from_fn(|column| {
-            if rng.below(100) >= chance {
-                Observation::Unknown
-            } else if trap_kind(trap.trap).has(column) {
-                Observation::Present
-            } else {
-                Observation::Absent
+    match (action, &mut interaction.work) {
+        (Action::Pick { actor, tumbler }, Work::Picking(picking)) if !busy => {
+            let Some(skill) = skill(actor) else { return Ok(()) };
+            if picking.tumblers.get(tumbler).is_none_or(|pin| pin.raised()) {
+                return Ok(());
             }
-        });
-        match trap.observations.iter_mut().find(|(member, _)| *member == actor) {
-            Some((_, previous)) => *previous = seen,
-            None => trap.observations.push((actor, seen)),
+            for pin in &mut picking.tumblers {
+                if matches!(*pin, Tumbler::Held(holder) if holder != actor) {
+                    *pin = Tumbler::Down;
+                }
+            }
+            let penalty = 5 * *setting as u32;
+            let chance = (skill + 5).max(penalty) - penalty;
+            let mut dropped = false;
+            for held in &mut picking.tumblers {
+                if *held == Tumbler::Held(actor) && chance <= rng.below(100) {
+                    *held = Tumbler::Down;
+                    dropped = true;
+                }
+            }
+            picking.tumblers[tumbler] = Tumbler::Held(actor);
+            // The device's practice is finite; leaving the panel does not renew it.
+            if rng.below(5) == 0
+                && let Ok(mut guarded) = guards.get_mut(device)
+                && guarded.practice_left > 0
+            {
+                guarded.practice_left -= 1;
+                commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
+            }
+            news.write(LockNews::Tumbler { dropped });
+            if picking.tumblers.iter().all(|pin| pin.raised()) {
+                news.write(LockNews::Picked);
+                commands.run_system_cached_with(overcome, attempt);
+            }
         }
-        news.write(LockNews::Inspected { member: actor });
-    }
-    Ok(())
-}
-
-/// The party sets the trap off.
-fn spring(
-    spring: On<Spring>,
-    attempts: Query<(&DeviceInteraction, &AttemptOn)>,
-    guards: Query<(), With<Guarded>>,
-    busy: Busy,
-    content: Res<Catalogs>,
-    mut news: MessageWriter<LockNews>,
-    mut commands: Commands,
-) -> Result {
-    let Spring { attempt, actor } = *spring;
-    let (interaction, &AttemptOn(device)) = attempts.get(attempt)?;
-    let Work::Disarming(trap) = &interaction.work else { return Ok(()) };
-    if !busy.busy() && ready(trap, guards.contains(device), &content, &mut news) {
-        commands.run_system_cached_with(sprung, (attempt, actor));
-    }
-    Ok(())
-}
-
-/// The pins a member's spell holds fall.
-fn release_pins(
-    release: On<ReleasePins>,
-    mut attempts: Query<&mut DeviceInteraction>,
-    members: Query<(), With<crate::game::party::roster::PartyMember>>,
-    busy: Busy,
-) -> Result {
-    let mut interaction = attempts.get_mut(release.attempt)?;
-    let Work::Picking(picking) = &mut interaction.work else { return Ok(()) };
-    if busy.busy() || !members.contains(release.actor) {
-        return Ok(());
-    }
-    for pin in &mut picking.tumblers {
-        if *pin == Tumbler::Sealed(release.actor) {
-            *pin = Tumbler::Down;
+        (Action::Force(member), Work::Picking(picking)) if !busy => {
+            let (_, _, _, a, mut vitals, can_act) = members.get_mut(member)?;
+            let Some(chance) =
+                force_chance(a[Attribute::Strength], &vitals, picking.tumblers.len(), *setting)
+                    .filter(|_| can_act)
+            else {
+                return Ok(());
+            };
+            vitals.tire(FORCE_STAMINA);
+            if rng.below(100) < chance {
+                news.write(LockNews::Forced { member });
+                commands.run_system_cached_with(overcome, attempt);
+            } else {
+                news.write(LockNews::NotForced { member });
+            }
         }
+        (Action::Inspect { actor, component }, Work::Disarming(trap)) => {
+            if !content.as_ref().is_some_and(|c| ready(trap, guards.contains(device), c, &mut news))
+                || busy
+            {
+                return Ok(());
+            }
+            let Some(skill) = skill(actor) else { return Ok(()) };
+            if let Some(component) = component {
+                if component >= COMPONENTS || trap.disarmed[component] {
+                    return Ok(());
+                }
+                let kind = trap_kind(trap.trap);
+                if !kind.has(component)
+                    || rng.below(100) >= trap.disarm_chance(Some(skill), *setting)
+                {
+                    commands.run_system_cached_with(sprung, (attempt, Some(actor)));
+                    return Ok(());
+                }
+                trap.disarmed[component] = true;
+                commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
+                news.write(LockNews::ComponentDisarmed { member: actor, component });
+                if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
+                    news.write(LockNews::Disarmed { trap: trap.trap });
+                    commands.run_system_cached_with(overcome, attempt);
+                }
+            } else {
+                let chance = trap.inspection_chance(Some(skill), *setting);
+                if rng.below(100) >= chance {
+                    commands.run_system_cached_with(sprung, (attempt, Some(actor)));
+                    return Ok(());
+                }
+                commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
+                let seen = std::array::from_fn(|column| {
+                    if rng.below(100) >= chance {
+                        Observation::Unknown
+                    } else if trap_kind(trap.trap).has(column) {
+                        Observation::Present
+                    } else {
+                        Observation::Absent
+                    }
+                });
+                match trap.observations.iter_mut().find(|(member, _)| *member == actor) {
+                    Some((_, previous)) => *previous = seen,
+                    None => trap.observations.push((actor, seen)),
+                }
+                news.write(LockNews::Inspected { member: actor });
+            }
+        }
+        (Action::Spring(actor), Work::Disarming(trap)) if !busy => {
+            if content.as_ref().is_some_and(|c| ready(trap, guards.contains(device), c, &mut news))
+            {
+                commands.run_system_cached_with(sprung, (attempt, actor));
+            }
+        }
+        (Action::ReleasePins(actor), Work::Picking(picking)) if !busy && party.contains(actor) => {
+            for pin in &mut picking.tumblers {
+                if *pin == Tumbler::Sealed(actor) {
+                    *pin = Tumbler::Down;
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
-}
-
-/// The attempt is left: what was done to the lock or trap is forgotten.
-fn leave(leave: On<Leave>, mut commands: Commands) {
-    commands.entity(leave.attempt).try_despawn();
 }
 
 /// Knock-Knock and Divine Trap are cast at the attempt under way, on a
@@ -794,14 +686,7 @@ pub fn end_attempts(
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_observer(confront)
-        .add_observer(pick)
-        .add_observer(force)
-        .add_observer(work_trap)
-        .add_observer(spring)
-        .add_observer(release_pins)
-        .add_observer(leave)
-        .add_observer(super::containers::take);
+    app.add_observer(confront).add_observer(work).add_observer(super::containers::take);
 }
 
 #[cfg(test)]
@@ -839,10 +724,10 @@ mod tests {
             .spawn((DeviceInteraction { work: Work::Picking(Picking::new(2)) }, AttemptOn(door)))
             .id();
         world.flush();
-        world.trigger(Pick { attempt, actor: member, tumbler: 0 });
+        world.trigger(DeviceAction { attempt, action: Action::Pick { actor: member, tumbler: 0 } });
         world.flush();
         assert!(world.get::<Guarded>(door).is_some(), "one pin up of two");
-        world.trigger(Pick { attempt, actor: member, tumbler: 1 });
+        world.trigger(DeviceAction { attempt, action: Action::Pick { actor: member, tumbler: 1 } });
         world.flush();
         assert!(world.get::<Guarded>(door).is_none());
         assert!(world.get_entity(attempt).is_err(), "the attempt is over");

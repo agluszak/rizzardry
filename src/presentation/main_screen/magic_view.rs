@@ -227,7 +227,7 @@ pub fn open(
 ) {
     let art = art.clone();
     commands.queue(move |world: &mut World| {
-        use crate::game::world::interaction::{ReleasePins, current, magic_attempt};
+        use crate::game::world::interaction::{Action, DeviceAction, current, magic_attempt};
         let target = match requested_target {
             Some(ViewTarget::Conversation(entity)) => {
                 if current(world).is_some()
@@ -254,7 +254,7 @@ pub fn open(
             _ => None,
         };
         if let Some(attempt) = attempt {
-            world.trigger(ReleasePins { attempt, actor: caster });
+            world.trigger(DeviceAction { attempt, action: Action::ReleasePins(caster) });
         }
         // Serialize replacements, including multiple opens queued in one frame.
         // A replacement gives focus back to what the first view took it from.
@@ -660,8 +660,8 @@ pub(super) fn follow_caster(
         && member != view.caster
     {
         if let Some(attempt) = attempt {
-            commands
-                .trigger(crate::game::world::interaction::ReleasePins { attempt, actor: member });
+            use crate::game::world::interaction::{Action, DeviceAction};
+            commands.trigger(DeviceAction { attempt, action: Action::ReleasePins(member) });
         }
         *view = MagicView {
             caster: member,
