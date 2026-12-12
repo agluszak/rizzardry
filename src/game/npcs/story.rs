@@ -1364,14 +1364,14 @@ impl Readings<'_, '_> {
         value
     }
 
-    fn holds(&self, item: u16) -> bool {
+    fn held_items(&self, item: u16) -> impl Iterator<Item = Entity> + '_ {
         let (party, roster) = *self.party;
         roster
             .iter()
             .flat_map(|member| self.held.carried(member))
             .chain(self.held.pool(party).iter().copied())
             .chain(self.held.held(party))
-            .any(|held| self.held.id(held) == Some(ItemId(item)))
+            .filter(move |&held| self.held.id(held) == Some(ItemId(item)))
     }
 
     pub(super) fn answer(
@@ -1389,9 +1389,10 @@ impl Readings<'_, '_> {
                 let other = self.content.facts.0.iter().find(|d| &d.symbol == name);
                 return other.map_or(0, |other| self.read(other.id, story, factions));
             }
-            Reading::Has(item) => self.holds(*item),
+            Reading::Has(item) => self.held_items(*item).next().is_some(),
             Reading::Held { of, at_least, at_most } => {
-                let held = of.iter().filter(|&&item| self.holds(item)).count();
+                let held =
+                    of.iter().filter(|&&item| self.held_items(item).next().is_some()).count();
                 (*at_least..=*at_most).contains(&held)
             }
             Reading::EveryoneHas(item) => self.party.1.iter().all(|member| {
@@ -1450,14 +1451,7 @@ impl Readings<'_, '_> {
                 self.standing.iter().any(|id| self.content.npcs[id.0].kind == i32::from(*kind))
             }
             Reading::Units(item, count) => {
-                let (party, roster) = *self.party;
-                let held = roster
-                    .iter()
-                    .flat_map(|member| self.held.carried(member))
-                    .chain(self.held.pool(party).iter().copied())
-                    .chain(self.held.held(party))
-                    .filter(|&held| self.held.id(held) == Some(ItemId(*item)));
-                held.map(|held| self.held.units(held)).sum::<u32>() >= *count
+                self.held_items(*item).map(|held| self.held.units(held)).sum::<u32>() >= *count
             }
             Reading::Once(reading) => match fact {
                 Some(fact) if story.seen.contains(&fact.id) => return story.stored(fact),

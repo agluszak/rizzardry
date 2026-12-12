@@ -215,20 +215,13 @@ pub fn dismiss(
     // What they want, and what a curse binds to them, stays with them; the
     // rest lies where the party stands and is taken into the pool, staying
     // there if the pool is full.
-    let mut returned = vec![];
-    for slot in EnumSet::<EquipSlot>::all() {
-        let Some(item) = held.worn(companion, slot) else { continue };
-        let binds = cursed.get(item).is_ok_and(|curse| !curse.released);
-        if !(binds || held.id(item).is_some_and(wants)) {
-            returned.push(item);
-        }
-    }
-    for item in held.pack(companion).into_iter().flatten() {
-        if !held.id(item).is_some_and(wants) {
-            returned.push(item);
-        }
-    }
-    return_to_pool(&returned, (root, PartyBody::feet(at)), &mut commands);
+    let returned = EnumSet::<EquipSlot>::all()
+        .into_iter()
+        .filter_map(|slot| held.worn(companion, slot))
+        .filter(|&item| !cursed.get(item).is_ok_and(|curse| !curse.released))
+        .chain(held.pack(companion).into_iter().flatten())
+        .filter(|&item| !held.id(item).is_some_and(wants));
+    return_to_pool(returned, (root, PartyBody::feet(at)), &mut commands);
     // Their seat is given up, and their companion self is set aside.
     commands.entity(companion).remove::<PartyMember>().insert(Disabled);
     if stands && !v.is_dead() {
@@ -246,9 +239,13 @@ pub fn dismiss(
 
 /// What someone leaving gives back to the party's pool: it lies where the
 /// party stands, and is taken from there as far as the pool has room.
-fn return_to_pool(returned: &[Entity], (level, feet): (Entity, Vec3), commands: &mut Commands) {
+fn return_to_pool(
+    returned: impl IntoIterator<Item = Entity>,
+    (level, feet): (Entity, Vec3),
+    commands: &mut Commands,
+) {
     let at = feet + Vec3::Y * crate::game::world::items::CLEARANCE;
-    for &item in returned {
+    for item in returned {
         commands.trigger(Put { item, at: Place::Ground { level, at } });
         commands.trigger(Give::to_pool(item));
     }
@@ -267,8 +264,7 @@ fn retire_fallen(
     for (companion, &CompanionOf(person)) in &fallen {
         // Everything they carried returns to the party; they keep their
         // seat no longer.
-        let returned: Vec<_> = held.carried(companion).collect();
-        return_to_pool(&returned, (*level, PartyBody::feet(at)), &mut commands);
+        return_to_pool(held.carried(companion), (*level, PartyBody::feet(at)), &mut commands);
         commands.entity(companion).remove::<PartyMember>().insert(Disabled);
         commands.entity(person).insert(Whereabouts::Killed);
     }

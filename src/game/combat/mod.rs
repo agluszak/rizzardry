@@ -70,7 +70,6 @@ impl Plugin for CombatPlugin {
         .add_message::<CombatControl>()
         .add_message::<crate::game::camp::CampNews>()
         .add_message::<GiveOrder>()
-        .add_message::<engage::Engaged>()
         .init_resource::<CombatSettings>()
         .add_systems(
             Update,
@@ -82,7 +81,6 @@ impl Plugin for CombatPlugin {
                 engage::come_in_provoked,
                 engage::look_to_open.run_if(not(resource_exists::<Battle>)),
                 engage::join.run_if(resource_exists::<Battle>),
-                engage::tell,
                 engage::open_battle,
                 control_combat,
             )

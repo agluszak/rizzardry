@@ -87,7 +87,7 @@ pub(super) fn sync_trade_rows(
                 let d = &items[shelf.item];
                 if !d.merchant_cannot_sell && allows(d) {
                     rows.push(Listing {
-                        source: TradeSource::Stock(shelf.items[0]),
+                        source: TradeSource::Stock(shelf.first),
                         text: format!("{} ({})", d.name, shelf.units),
                         quantity: trade::trade_quantity(d, shelf.units),
                         item: d,

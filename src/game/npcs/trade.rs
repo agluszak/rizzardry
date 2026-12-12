@@ -29,8 +29,7 @@ pub struct MerchantStock {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shelf {
     pub item: ItemId,
-    /// The items on it, the first naming it.
-    pub items: Vec<Entity>,
+    pub first: Entity,
     pub units: u32,
 }
 
@@ -42,28 +41,24 @@ pub fn shelves(held: &Items, merchant: Entity, catalog: &ItemCatalog) -> Vec<She
         let units = held.units(item);
         let bundled = catalog[id].class == EquipClass::Ammunition;
         match shelves.iter_mut().find(|shelf| shelf.item == id).filter(|_| !bundled) {
-            Some(shelf) => {
-                shelf.items.push(item);
-                shelf.units += units;
-            }
-            None => shelves.push(Shelf { item: id, items: vec![item], units }),
+            Some(shelf) => shelf.units += units,
+            None => shelves.push(Shelf { item: id, first: item, units }),
         }
     }
     shelves
 }
 
-/// Resolve one selected shelf without rebuilding the other shelves.
-pub fn shelf(held: &Items, merchant: Entity, of: Entity, catalog: &ItemCatalog) -> Option<Shelf> {
-    let stock = held.stowed(merchant);
-    let id = held.id(of).filter(|_| stock.contains(&of))?;
-    let bundled = catalog[id].class == EquipClass::Ammunition;
-    let items: Vec<_> = stock
+fn stock_for<'a>(
+    held: &'a Items,
+    merchant: Entity,
+    first: Entity,
+    item: &ItemDefinition,
+) -> impl Iterator<Item = Entity> + 'a {
+    let (bundled, id) = (item.class == EquipClass::Ammunition, item.id);
+    held.stowed(merchant)
         .iter()
         .copied()
-        .filter(|&item| if bundled { item == of } else { held.id(item) == Some(id) })
-        .collect();
-    let units = items.iter().map(|&item| held.units(item)).sum();
-    Some(Shelf { item: id, items, units })
+        .filter(move |&e| if bundled { e == first } else { held.id(e) == Some(id) })
 }
 
 /// Put `units` of an item on a merchant's shelves: ammunition come from the
@@ -295,15 +290,20 @@ impl Pricing<'_, '_> {
         let skill =
             communication(members.filter(|(_, can_act)| *can_act).map(|(skills, _)| skills));
         let d = &self.content.npcs[id.0];
-        let (item, units, identified, shelf) = match source {
+        let (item, units, identified) = match source {
             TradeSource::Stock(of) => {
-                let shelf = shelf(&self.held, merchant, of, &self.content.items)
+                let id = self
+                    .held
+                    .id(of)
+                    .filter(|_| self.held.stowed(merchant).contains(&of))
                     .ok_or(TradeError::StaleSelection)?;
-                let item = &self.content.items[shelf.item];
+                let item = &self.content.items[id];
                 if item.merchant_cannot_sell {
                     return Err(TradeError::Unavailable);
                 }
-                (item, shelf.units, true, Some(shelf))
+                let units =
+                    stock_for(&self.held, merchant, of, item).map(|e| self.held.units(e)).sum();
+                (item, units, true)
             }
             TradeSource::Party(source) => {
                 for_sale(source, roster, &self.held)?;
@@ -318,10 +318,10 @@ impl Pricing<'_, '_> {
                 {
                     return Err(TradeError::Rejected);
                 }
-                (item, self.held.units(source), known.identified, None)
+                (item, self.held.units(source), known.identified)
             }
         };
-        Ok(Terms { merchant: d, item, units, identified, skill, shelf })
+        Ok(Terms { merchant: d, item, units, identified, skill })
     }
 
     pub fn settle(
@@ -339,8 +339,7 @@ impl Pricing<'_, '_> {
         match q.source {
             // What is bought is the merchant's own items, handed over: whole
             // ones first, then part of a stack.
-            TradeSource::Stock(_) => {
-                let shelf = terms.shelf.expect("a stock quote names an available shelf");
+            TradeSource::Stock(first) => {
                 let item = terms.item;
                 if inventory.gold < q.gold {
                     return Err(TradeError::Funds);
@@ -354,7 +353,7 @@ impl Pricing<'_, '_> {
                     return Err(TradeError::Capacity);
                 }
                 let mut remaining = q.quantity;
-                for &on_shelf in &shelf.items {
+                for on_shelf in stock_for(&self.held, q.merchant, first, item) {
                     if remaining == 0 {
                         break;
                     }
@@ -394,7 +393,6 @@ struct Terms<'a> {
     units: u32,
     identified: bool,
     skill: u32,
-    shelf: Option<Shelf>,
 }
 
 impl Terms<'_> {
@@ -410,7 +408,7 @@ impl Terms<'_> {
             self.item,
             units,
             self.identified,
-            self.shelf.is_some(),
+            matches!(source, TradeSource::Stock(_)),
             self.skill,
         );
         Ok(Quote { merchant, source, quantity: units, gold })
@@ -450,34 +448,41 @@ fn maintain(
             }
         }
         let d = &content.npcs[id.0];
-        let shelves = shelves(&held, merchant, items);
-        let have = |item| shelves.iter().filter(|s| s.item == item).map(|s| s.units).sum::<u32>();
+        let mut have = bevy::platform::collections::HashMap::<ItemId, u32>::default();
+        for &e in held.stowed(merchant) {
+            if let Some(id) = held.id(e) {
+                *have.entry(id).or_default() += held.units(e);
+            }
+        }
+        let count = |id| have.get(&id).copied().unwrap_or_default();
         if clock.ms - stock.restocked > DAY_MS / 2 {
-            replenish(&mut commands, merchant, d, items, (average, true, false), have, &mut rng);
+            replenish(&mut commands, merchant, d, items, (average, true, false), count, &mut rng);
             stock.restocked = clock.ms;
         }
         if clock.ms - stock.maintained >= DAY_MS {
-            let mut gone: Vec<(ItemId, u32)> = Vec::new();
-            for shelf in &shelves {
-                let item = &items[shelf.item];
+            let mut shortened = bevy::platform::collections::HashSet::<ItemId>::default();
+            for &e in held.stowed(merchant) {
+                let Some(id) = held.id(e) else { continue };
+                let item = &items[id];
                 if item.crucial
                     || item.merchant_cannot_sell
-                    || d.stock.iter().any(|r| r.persistent && r.item == shelf.item)
+                    || d.stock.iter().any(|r| r.persistent && r.item == id)
                 {
                     continue;
                 }
                 if item.quantity == QuantityKind::Stack {
-                    commands.trigger(Lose { item: shelf.items[0], amount: 1 });
-                    gone.push((shelf.item, 1));
+                    if item.class == EquipClass::Ammunition || shortened.insert(id) {
+                        commands.trigger(Lose { item: e, amount: 1 });
+                        *have.get_mut(&id).unwrap() -= 1;
+                    }
                 } else {
-                    shelf.items.iter().for_each(|&item| commands.entity(item).despawn());
-                    gone.push((shelf.item, shelf.units));
+                    commands.entity(e).despawn();
+                    have.remove(&id);
                 }
             }
             let templar = super::story::fact_named(&story, &content.facts, "FACT_TEMPLAR")
                 .is_ok_and(|v| v != 0);
-            let left =
-                |item| have(item) - gone.iter().filter(|g| g.0 == item).map(|g| g.1).sum::<u32>();
+            let left = |id| have.get(&id).copied().unwrap_or_default();
             replenish(&mut commands, merchant, d, items, (average, false, templar), left, &mut rng);
             stock.maintained = clock.ms;
             stock.restocked = clock.ms;

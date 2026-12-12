@@ -6,8 +6,7 @@
 //! A group may turn hostile by its kind's radius ([`turn_by_radius`]). Then
 //! groups outside the fight come in by four rules: provoked
 //! ([`come_in_provoked`]), opening a fight ([`look_to_open`]), or joining a
-//! running one ([`join`]); those coming in are told of together ([`tell`]),
-//! and join the fight or open one ([`open_battle`]). NPC bodies keep to
+//! running one ([`join`]); they join the fight or open one ([`open_battle`]). NPC bodies keep to
 //! their roles.
 
 use super::monster::aim;
@@ -28,10 +27,6 @@ use crate::game::world::identify::Leads;
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::Camouflage;
 use avian3d::prelude::Position;
-
-/// Monsters coming into the fight, in placement order.
-#[derive(Message)]
-pub(super) struct Engaged(pub(super) Vec<Entity>);
 
 /// While a fight runs, a group of a faction turns hostile when its leader
 /// sees the leader of another group of its faction that is hostile and
@@ -309,25 +304,6 @@ fn turn_as_it_comes(
     Ok(())
 }
 
-/// Those coming in are told of together, in the order of their places in the
-/// level.
-pub(super) fn tell(
-    coming: Query<(Entity, &Monster), With<ComingIn>>,
-    mut engaged: MessageWriter<Engaged>,
-    mut commands: Commands,
-) {
-    let mut joined: Vec<(i32, Entity)> =
-        coming.iter().map(|(monster, kind)| (kind.location, monster)).collect();
-    for &(_, monster) in &joined {
-        commands.entity(monster).remove::<ComingIn>();
-    }
-    if joined.is_empty() {
-        return;
-    }
-    joined.sort();
-    engaged.write(Engaged(joined.into_iter().map(|(_, monster)| monster).collect()));
-}
-
 pub(super) fn plugin(app: &mut App) {
     app.add_observer(turn_as_it_comes);
 }
@@ -337,7 +313,7 @@ pub(super) fn plugin(app: &mut App) {
 /// (retail `StartCombat`).
 pub(super) fn open_battle(
     mut commands: Commands,
-    mut engaged: MessageReader<Engaged>,
+    coming: Query<(Entity, &Monster), With<ComingIn>>,
     battle: Option<Single<Entity, With<Battle>>>,
     camp: Option<Res<crate::game::camp::Camp>>,
     search: Res<crate::game::world::search::Search>,
@@ -366,9 +342,16 @@ pub(super) fn open_battle(
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
 ) {
-    let Some(Engaged(joined)) = engaged.read().last() else { return };
+    let mut joined: Vec<_> = coming.iter().map(|(monster, _)| monster).collect();
+    if joined.is_empty() {
+        return;
+    }
+    joined.sort_by_key(|&monster| (coming.get(monster).unwrap().1.location, monster));
+    for &monster in &joined {
+        commands.entity(monster).remove::<ComingIn>();
+    }
     if let Some(battle) = battle.map(Single::into_inner) {
-        for &monster in joined {
+        for &monster in &joined {
             commands.entity(monster).insert(Combatant(battle));
         }
         return;
@@ -413,10 +396,10 @@ pub(super) fn open_battle(
     let battle = commands
         .spawn((Name::new("Battle"), Battle { opening, ..default() }, LevelOwned(root)))
         .id();
-    for &monster in joined {
+    for &monster in &joined {
         commands.entity(monster).insert(Combatant(battle));
     }
-    recognition.detect(eye, forward, Some(joined), shadow_hound, searching, &mut rng);
+    recognition.detect(eye, forward, Some(&joined), shadow_hound, searching, &mut rng);
     news.write(CombatNews::Began { nearest });
     if let Some(cause) = opening {
         news.write(CombatNews::Surprised(cause));

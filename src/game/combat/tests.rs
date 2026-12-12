@@ -17,7 +17,7 @@ use crate::game::magic::castable::{Learned, test_learn};
 use crate::game::magic::casting::{Cast, MagicChoice, MagicNews, Source};
 use crate::game::magic::may::Refusal;
 use crate::game::magic::reach::Aim;
-use crate::game::party::body::PartyBody;
+use crate::game::party::body::{PartyBody, PartyMovement};
 use crate::game::party::roster;
 use crate::game::time::GameClock;
 use crate::game::world::hostility::{Side, Stance};
@@ -34,6 +34,7 @@ fn app() -> (App, Entity, Entity) {
         .init_resource::<GameClock>()
         .init_resource::<crate::game::factions::Factions>()
         .init_resource::<crate::game::difficulty::Difficulty>()
+        .init_resource::<crate::game::world::search::Search>()
         .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .init_resource::<Assets<LevelDefinition>>()
         .init_resource::<Assets<MonsterBody>>()
@@ -80,7 +81,11 @@ fn app() -> (App, Entity, Entity) {
     let member = world.spawn(profile).id();
     test_learn(world, member, &[SpellId::HEAL_WOUNDS]);
     let party = roster::test_party(world, &[member]);
-    world.entity_mut(party).insert((PartyBody::default(), Position::default()));
+    world.entity_mut(party).insert((
+        PartyBody::default(),
+        PartyMovement::default(),
+        Position::default(),
+    ));
     let definition =
         world.resource_mut::<Assets<LevelDefinition>>().add(LevelDefinition::default());
     world.spawn(Level::test(definition));
@@ -136,7 +141,7 @@ fn is_laid(world: &mut World, bearer: Entity, spell: SpellId) -> bool {
 }
 
 /// Who comes into a fight is looked at, as the frame's engagement does:
-/// what monsters make out, then each rule, then who is told of.
+/// what monsters make out, then each rule, then actual battle admission.
 fn engage(world: &mut World) {
     use crate::game::combat::monster::sight;
     world.run_system_cached(sight::look).unwrap();
@@ -147,7 +152,7 @@ fn engage(world: &mut World) {
         Some(()) => world.run_system_cached(engage::join).unwrap(),
         None => world.run_system_cached(engage::look_to_open).unwrap(),
     }
-    world.run_system_cached(engage::tell).unwrap();
+    world.run_system_cached(engage::open_battle).unwrap();
 }
 
 fn refresh(world: &mut World) {
@@ -339,7 +344,7 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
     world.flush();
     assert_eq!(world.get::<Side>(turned).unwrap().own(), Stance::Neutral);
     engage(world);
-    assert!(world.resource_mut::<Messages<engage::Engaged>>().drain().next().is_none());
+    assert!(world.get::<Combatant>(turned).is_none());
     let (foe, _) = neutral(world);
     world.trigger(Provocation { monster: foe });
     world.flush();
@@ -347,8 +352,7 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
     // Engagement looks at it the same step: the provoked hostile group
     // enters, far off as it is, which nothing else brings it to do.
     engage(world);
-    let engaged: Vec<_> = world.resource_mut::<Messages<engage::Engaged>>().drain().collect();
-    assert!(engaged.iter().any(|engage::Engaged(group)| group.contains(&foe)));
+    assert_eq!(world.get::<Combatant>(foe), Some(&Combatant(fight)));
 }
 
 /// A spell for the member to cast: aimed as `targeting`, of this level,
@@ -654,17 +658,13 @@ fn a_group_whose_spell_reaches_the_party_opens_a_fight() {
         refresh(world);
         foe
     };
-    let engaged = |world: &mut World| -> Vec<Entity> {
-        engage(world);
-        world.flush();
-        let mut told = world.resource_mut::<Messages<engage::Engaged>>();
-        told.drain().flat_map(|engage::Engaged(group)| group).collect()
-    };
     let idle = standing_still(world, &[]);
-    assert!(!engaged(world).contains(&idle), "no way to reach the party");
+    engage(world);
+    assert!(world.get::<Combatant>(idle).is_none(), "no way to reach the party");
     world.despawn(idle);
     let blaster = standing_still(world, &[SpellId::ENERGY_BLAST]);
-    assert!(engaged(world).contains(&blaster), "its spell reaches the party");
+    engage(world);
+    assert!(world.get::<Combatant>(blaster).is_some(), "its spell reaches the party");
 }
 
 /// Boiling Blood: a foe it kills bursts where it fell (its row's
