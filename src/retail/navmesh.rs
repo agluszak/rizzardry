@@ -1,5 +1,4 @@
-//! Navmesh inputs (see [`super::source`]): a level's collision, decoded
-//! from its `.oct` and `.pvl` files.
+//! Navmesh collision decoded from retail `.oct` and `.pvl` files.
 
 use super::oct::read_collision;
 use super::prop::PROP_COLLIDABLE;

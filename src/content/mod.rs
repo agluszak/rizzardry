@@ -9,7 +9,6 @@ pub mod level;
 pub mod levels;
 pub mod monster;
 pub mod music;
-pub mod navmesh;
 pub mod npcs;
 pub mod paths;
 pub mod scripts;

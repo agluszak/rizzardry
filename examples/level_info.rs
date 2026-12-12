@@ -90,7 +90,7 @@ fn main() {
             let sections = read_sections(&mut Bytes::new(&data[level.end..])).unwrap();
             for prop in sections.props.iter().chain(&sections.bitmaps) {
                 let keys: Vec<usize> = prop
-                    .detailed_parts()
+                    .parts
                     .iter()
                     .map(|p| p.path.as_ref().or(prop.path.as_ref()).map_or(0, Vec::len))
                     .collect();
@@ -116,7 +116,7 @@ fn main() {
                     prop.name,
                     prop.flags,
                     prop.frames_per_second,
-                    prop.detailed_parts().len()
+                    prop.parts.len()
                 );
             }
         }

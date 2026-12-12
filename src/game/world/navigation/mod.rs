@@ -15,14 +15,12 @@ pub mod links;
 
 use crate::game::world::level::LevelOwned;
 use avian3d::prelude::*;
-use bevy::asset::LoadState;
 use bevy::prelude::*;
 use bevy_landmass::prelude::*;
 use bevy_landmass::{NavMeshHandle, PointSampleDistance3d};
 use bevy_tnua::builtins::TnuaBuiltinWalk;
 use bevy_tnua::prelude::*;
 
-use super::level::Level;
 use crate::content::level::LevelDefinition;
 use crate::game::party::body::{FLOAT_HEIGHT, PartyBody};
 
@@ -208,25 +206,17 @@ pub fn feet(origin: Vec3, walker: Option<&Walker>) -> Vec3 {
     origin - Vec3::Y * walker.map_or(0.0, |w| w.float_height)
 }
 
-/// Whether every mandatory navmesh has loaded successfully.
-pub fn navmeshes_ready(level: &Level, assets: &AssetServer) -> bool {
-    level
-        .navmeshes
-        .iter()
-        .all(|navmesh| matches!(assets.get_load_state(navmesh), Some(LoadState::Loaded)))
-}
-
 /// Install a level's navigation under its root, as part of its activation:
 /// one archipelago and island per size class, and the level's links.
 /// Activation has already checked every required navmesh.
 pub fn install(
     commands: &mut Commands,
     root: Entity,
-    level: &Level,
+    navmeshes: Option<&asset::Navmeshes>,
     geometry: &LevelDefinition,
 ) -> LevelNavigation {
     let mut archipelagos = Vec::new();
-    for (class, navmesh) in level.navmeshes.iter().enumerate() {
+    for (class, navmesh) in navmeshes.into_iter().flat_map(|m| &m.0).enumerate() {
         let radius = bake::SIZE_CLASSES[class];
         let mut options = ArchipelagoOptions::from_agent_radius(radius);
         // Actor origins float above the ground; sample the navmesh beneath.
@@ -251,7 +241,7 @@ pub fn install(
         archipelagos.push(archipelago);
     }
     links::spawn_level_links(commands, root, geometry, &archipelagos);
-    info!("navmeshes installed for {} size classes", level.navmeshes.len());
+    info!("navmeshes installed for {} size classes", archipelagos.len());
     LevelNavigation { archipelagos }
 }
 

@@ -73,8 +73,7 @@ impl Plugin for GamePlugin {
                 inventory::plugin,
                 hits::HitsPlugin,
             ))
-            // Navmeshes: retail serves a level's collision, navigation bakes
-            // it on request and caches the result.
+            .init_asset::<world::navigation::asset::Navmeshes>()
             .register_asset_loader(world::navigation::asset::NavmeshLoader {
                 cache: bevy::asset::io::file::FileAssetReader::get_base_path()
                     .join(world::navigation::asset::CACHE),

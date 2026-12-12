@@ -10,12 +10,11 @@ use avian3d::prelude::*;
 use bevy::ecs::entity_disabling::Disabled;
 use bevy::ecs::resource::IsResource;
 use bevy::prelude::*;
-use bevy_landmass::NavMesh3d;
 
 use bevy::asset::{LoadState, UntypedAssetId};
 use bevy::ecs::system::SystemParam;
 
-use super::navigation::bake::SIZE_CLASSES;
+use super::navigation::asset::Navmeshes;
 use super::population::MonsterBodies;
 use super::triggers::spawn_devices;
 use super::{navigation, population};
@@ -23,7 +22,6 @@ use crate::content::items::LootTables;
 use crate::content::level::LevelDefinition;
 use crate::content::levels::LevelInfo;
 use crate::content::monster::MonsterBody;
-use crate::content::navmesh::navmesh_path;
 use crate::content::ui::TextTable;
 use crate::game::automap::MapNotes;
 use crate::game::combat::Battle;
@@ -42,8 +40,7 @@ pub struct Level {
     /// The retail path of its `.pvl`, which identifies it.
     pub path: String,
     pub definition: Handle<LevelDefinition>,
-    /// One navmesh per walker size class (`navigation::bake::SIZE_CLASSES`).
-    pub navmeshes: Vec<Handle<NavMesh3d>>,
+    pub navmeshes: Option<Handle<Navmeshes>>,
     /// The messages its triggers show.
     pub messages: Option<Handle<TextTable>>,
 }
@@ -55,9 +52,7 @@ impl Level {
         Level {
             path: path.to_owned(),
             definition: assets.load(crate::content::paths::retail(path)),
-            navmeshes: (0..SIZE_CLASSES.len())
-                .map(|class| assets.load(navmesh_path(path, class)))
-                .collect(),
+            navmeshes: Some(assets.load(crate::content::paths::retail(path))),
             messages: info
                 .map(|info| assets.load(crate::content::paths::level_messages(info.folder))),
         }
@@ -70,7 +65,7 @@ impl Level {
 #[cfg(test)]
 impl Level {
     pub fn test(definition: Handle<LevelDefinition>) -> impl Bundle {
-        (Level { path: "test".into(), definition, navmeshes: vec![], messages: None }, InPlay)
+        (Level { path: "test".into(), definition, navmeshes: None, messages: None }, InPlay)
     }
 }
 
@@ -373,6 +368,7 @@ fn build_world(
 pub struct SharedData<'w> {
     catalogs: Option<Res<'w, Catalogs>>,
     bodies: Res<'w, Assets<MonsterBody>>,
+    navmeshes: Res<'w, Assets<Navmeshes>>,
     motion_configs: ResMut<'w, Assets<navigation::WalkerMotionConfig>>,
 }
 
@@ -442,7 +438,8 @@ pub fn activate_level(
         let level = &destination.level;
         let geometry = geometry.get(&level.definition).expect("prepared");
         build_world(&mut commands, root, geometry, &catalogs.loot);
-        let navigation = navigation::install(&mut commands, root, level, geometry);
+        let meshes = level.navmeshes.as_ref().map(|h| shared.navmeshes.get(h).expect("prepared"));
+        let navigation = navigation::install(&mut commands, root, meshes, geometry);
         population::populate(
             &mut commands,
             root,
@@ -502,7 +499,7 @@ fn prepare(
         level.path
     );
     bodies.0.values().all(|body| shared.bodies.contains(body))
-        && navigation::navmeshes_ready(level, assets)
+        && level.navmeshes.as_ref().is_none_or(|h| assets.is_loaded_with_dependencies(h))
 }
 
 /// A new campaign's party, its members joining complete and in order.

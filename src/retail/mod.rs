@@ -74,24 +74,17 @@ impl From<Truncated> for LoadError {
     }
 }
 
-/// Registers the `retail://` and `navmesh://` asset sources and retail
-/// format loaders.
+/// Registers the `retail://` asset source and retail format loaders.
 ///
 /// Must be added before `DefaultPlugins`: Bevy requires asset sources to be
 /// registered before `AssetPlugin` builds the server.
 pub struct RetailPlugin {
     pub files: Arc<files::RetailFiles>,
-    /// How many walker size classes get a navmesh.
-    pub navmesh_classes: usize,
 }
 
 impl Plugin for RetailPlugin {
     fn build(&self, app: &mut App) {
-        app.register_asset_source(source::RETAIL_SOURCE, source::retail_source(self.files.clone()))
-            .register_asset_source(
-                crate::content::navmesh::NAVMESH_SOURCE,
-                source::navmesh_source(self.files.clone(), self.navmesh_classes),
-            );
+        app.register_asset_source(source::RETAIL_SOURCE, source::retail_source(self.files.clone()));
     }
 
     fn finish(&self, app: &mut App) {

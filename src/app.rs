@@ -10,7 +10,6 @@ use crate::game::party::body::PartyStart;
 use crate::game::party::roster::Recruit;
 use crate::game::time::GameClock;
 use crate::game::world::level::{Destination, Level};
-use crate::game::world::navigation::bake::SIZE_CLASSES;
 use crate::presentation::PresentationPlugin;
 use crate::retail::RetailPlugin;
 use crate::retail::files::RetailFiles;
@@ -138,7 +137,7 @@ pub fn build(options: &Options) -> Result<App, String> {
     };
 
     let mut app = App::new();
-    app.add_plugins(RetailPlugin { files, navmesh_classes: SIZE_CLASSES.len() });
+    app.add_plugins(RetailPlugin { files });
     let asset_plugin = AssetPlugin::default();
     let rendered = !options.headless || screenshot;
     if rendered {

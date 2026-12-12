@@ -6,7 +6,6 @@
 use bevy::ecs::relationship::RelationshipTarget;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use enumset::EnumSet;
 
 use crate::content::characters::{Attribute, Gender, Skill};
 use crate::content::items::{
@@ -1681,6 +1680,7 @@ pub fn plugin(app: &mut App) {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+    use enumset::EnumSet;
 
     fn arrows(world: &mut World, of: u16, identified: bool) -> Entity {
         world

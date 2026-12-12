@@ -27,7 +27,7 @@ fn app() -> App {
         .add_plugins(crate::game::npcs::NpcPlugin)
         .init_resource::<crate::game::time::GameClock>()
         .init_asset::<LevelDefinition>()
-        .init_asset::<bevy_landmass::NavMesh3d>()
+        .init_asset::<crate::game::world::navigation::asset::Navmeshes>()
         .init_asset::<MonsterBody>()
         .init_asset::<crate::content::ui::TextTable>()
         .init_resource::<Assets<PartyMotionConfig>>()
@@ -123,7 +123,7 @@ fn test_level(app: &mut App, collision: CollisionMesh) -> Level {
     Level {
         path: "levels/test/test.pvl".into(),
         definition: geometry,
-        navmeshes: vec![],
+        navmeshes: None,
         messages: None,
     }
 }
