@@ -39,20 +39,17 @@ const MAX_DEPTH: u8 = 16;
 /// prop; one at a place stands alone.
 #[derive(Component, Debug)]
 #[require(TriggerState)]
-pub struct Device {
-    pub name: String,
-    definition: usize,
-}
+pub struct Device(usize);
 
 impl Device {
-    fn authored<'a>(
+    pub(crate) fn authored<'a>(
         &self,
         owner: &LevelOwned,
         definitions: &'a super::level::PlayedLevel,
     ) -> Result<&'a crate::content::level::TriggerDefinition> {
         definitions
             .of(owner.0)
-            .and_then(|level| level.triggers.get(self.definition))
+            .and_then(|level| level.triggers.get(self.0))
             .ok_or_else(|| "a device has a definition".into())
     }
 }
@@ -406,7 +403,7 @@ fn activate(
         }
     };
     if by.depth() > MAX_DEPTH {
-        warn!("trigger {} recurses too deeply", named.name);
+        warn!("trigger {} recurses too deeply", named_definition.name);
         return Ok(());
     }
     let mut door = doors.get_mut(device).ok();
@@ -461,7 +458,10 @@ fn activate(
             // A missing implementation is not the device declining: its
             // selection and lock stay as they were.
             if let TriggerAction::Unsupported(code) = slot.get(named_definition).action {
-                effects.write(TriggerEffect::Unsupported { device: named.name.clone(), code });
+                effects.write(TriggerEffect::Unsupported {
+                    device: named_definition.name.clone(),
+                    code,
+                });
                 return Ok(());
             }
             if keyed && let Some(door) = &mut door {

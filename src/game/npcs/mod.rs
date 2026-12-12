@@ -183,8 +183,7 @@ impl Plugin for NpcPlugin {
                 Update,
                 (
                     population::initialize.before(crate::game::GameplaySet::LevelActivation),
-                    population::bind_triggers.after(crate::game::GameplaySet::LevelActivation),
-                    devices::gate_devices.after(crate::game::GameplaySet::LevelActivation),
+                    devices::bind_devices.after(crate::game::GameplaySet::LevelActivation),
                     devices::enter.after(crate::game::GameplaySet::LevelActivation),
                     population::station
                         .after(crate::game::GameplaySet::LevelActivation)
@@ -196,6 +195,7 @@ impl Plugin for NpcPlugin {
                 ),
             );
         app.add_message::<story::StoryTold>()
+            .add_observer(devices::speak)
             .add_observer(body_killed)
             .add_observer(story::follow)
             .add_observer(story::slain)

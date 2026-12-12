@@ -102,21 +102,34 @@ pub(super) fn enter(
 #[derive(Component, Debug)]
 pub struct Gate(&'static [Case]);
 
-/// The devices of a level the party enters that the story has a say in are
-/// given their gates. A name several devices share is the last one's, as
-/// the original finds it.
-pub(super) fn gate_devices(
+/// Bind a device once, as its authored record becomes available.
+pub(super) fn bind_devices(
     devices: Query<(Entity, &Device, &LevelOwned), Added<Device>>,
     levels: Query<(&Level, &DeviceNames)>,
+    definitions: crate::game::world::level::PlayedLevel,
+    content: If<Res<Catalogs>>,
+    people: Query<(Entity, &super::ActorId)>,
     mut commands: Commands,
 ) {
     for (device, made, owner) in &devices {
-        let Ok((level, names)) = levels.get(owner.0) else { continue };
-        let gates = LevelInfo::for_path(&level.path).and_then(|info| GATES.get(info.location));
-        let Some(gates) = gates else { continue };
-        let cases = gates.devices.iter().find(|(gated, _)| gated.eq_ignore_ascii_case(&made.name));
-        if let (Some((_, cases)), true) = (cases, names.named(&made.name) == Some(device)) {
+        let Ok(authored) = made.authored(owner, &definitions) else { continue };
+        let name = &authored.name;
+        if let Ok((level, names)) = levels.get(owner.0)
+            && names.named(name) == Some(device)
+            && let Some(gates) =
+                LevelInfo::for_path(&level.path).and_then(|info| GATES.get(info.location))
+            && let Some((_, cases)) =
+                gates.devices.iter().find(|(gated, _)| gated.eq_ignore_ascii_case(name))
+        {
             commands.entity(device).insert(Gate(cases));
+        }
+        if let Some(name) = name.strip_prefix('_')
+            && let Some((speaker, _)) = people.iter().find(|(_, id)| {
+                let d = &content.npcs[id.0];
+                (d.merchant || d.voice_script) && d.source_name.eq_ignore_ascii_case(name)
+            })
+        {
+            commands.entity(device).insert(NpcSpeaker(speaker));
         }
     }
 }
@@ -140,8 +153,7 @@ impl Gate {
 
 /// A device that speaks for someone is used: if its gate lets it, they are
 /// spoken with, and are handed what the party holds as the talk begins
-/// (retail `NotifyNpcTriggerActivation`). The speaking device's own
-/// observer, set as it is bound.
+/// (retail `NotifyNpcTriggerActivation`).
 pub(super) fn speak(
     used: On<Activate>,
     speakers: Query<(&NpcSpeaker, Option<&Gate>)>,
@@ -149,7 +161,7 @@ pub(super) fn speak(
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) -> Result {
-    let (&NpcSpeaker(actor), gate) = speakers.get(used.device)?;
+    let Ok((&NpcSpeaker(actor), gate)) = speakers.get(used.device) else { return Ok(()) };
     if gate.is_none_or(|gate| gate.lets_through(&readings, (&story, &factions), &mut commands)) {
         commands.trigger(Begin { actor, quote: None, with_held: true });
     }

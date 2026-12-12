@@ -22,7 +22,7 @@ pub fn spawn_devices(
     geometry: &LevelDefinition,
     props: &[Entity],
     tables: &LootTables,
-) -> Vec<Entity> {
+) {
     super::super::particles::spawn_emitters(commands, level, geometry);
     let mut attached = vec![None; geometry.triggers.len()];
     for (index, prop) in geometry.props.iter().enumerate() {
@@ -40,7 +40,7 @@ pub fn spawn_devices(
     let mut state = LevelState { camera_sway: geometry.camera_sway, ..default() };
     for (index, definition) in geometry.triggers.iter().enumerate() {
         let mut device = commands.entity(devices[index]);
-        device.insert(Device { name: definition.name.clone(), definition: index });
+        device.insert(Device(index));
         if !definition.recipients.is_empty() {
             device.insert(Recipients(definition.recipients.iter().map(|&i| devices[i]).collect()));
         }
@@ -102,5 +102,4 @@ pub fn spawn_devices(
         LightActivation::default(),
         DeviceNames(names.collect()),
     ));
-    devices
 }

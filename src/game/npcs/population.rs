@@ -169,30 +169,6 @@ impl NpcPopulation<'_, '_> {
     }
 }
 
-/// Trigger interaction is a binding in its own right, with no synthetic monster.
-pub(super) fn bind_triggers(
-    devices: Query<
-        (Entity, &crate::game::world::triggers::Device),
-        Added<crate::game::world::triggers::Device>,
-    >,
-    content: If<Res<Catalogs>>,
-    people: Query<(Entity, &ActorId)>,
-    mut commands: Commands,
-) {
-    for (entity, device) in &devices {
-        let Some((id, _)) = content.npcs.0.iter().enumerate().find(|(_, d)| {
-            (d.merchant || d.voice_script)
-                && device.name.eq_ignore_ascii_case(&format!("_{}", d.source_name))
-        }) else {
-            continue;
-        };
-        let named = people.iter().find(|(_, actor)| actor.0 == NpcId(id as u16));
-        if let Some((actor, _)) = named {
-            commands.entity(entity).insert(NpcSpeaker(actor)).observe(super::devices::speak);
-        }
-    }
-}
-
 /// One the story has greet the party, who was not there to do it: they do
 /// as they take their place.
 #[derive(Component, Clone, Copy, Debug)]
