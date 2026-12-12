@@ -608,7 +608,7 @@ pub struct Birth(pub i32);
 pub fn give_birth(
     mut commands: Commands,
     mut births: MessageReader<Birth>,
-    mut levels: Query<(Entity, &mut Unborn, &LevelNavigation), With<super::level::Level>>,
+    mut levels: Query<(Entity, &mut Unborn, &LevelNavigation), With<InPlay>>,
     groups: Query<(Entity, &MonsterGroup, &LevelOwned)>,
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
     content: If<Res<Catalogs>>,

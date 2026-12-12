@@ -149,86 +149,60 @@ pub(super) fn pine(
     }
 }
 
-/// Something the story waits to do until a battle has been fought and is
-/// over, and a reading holds.
+/// Story continuations wait on simulation time, a fight or a conversation.
 #[derive(Component, Debug)]
-pub struct Awaited {
-    reading: Reading,
-    rows: super::story::Rows,
-    fought: bool,
-}
-
-/// Something the story does again and again, so long apart, while a
-/// reading holds; once it does not, never again.
-#[derive(Component, Debug)]
-pub struct Recurring {
-    timer: Timer,
-    reading: Reading,
+pub(super) struct Waiting {
+    gate: Gate,
     rows: super::story::Rows,
 }
 
-pub(super) fn recur(
-    mut recurring: Query<(Entity, &mut Recurring)>,
+#[derive(Debug)]
+enum Gate {
+    Battle { reading: Reading, begun: bool },
+    Talk { begun: bool },
+    Repeat { timer: Timer, reading: Reading },
+}
+
+pub(super) fn resume(
+    mut waiting: Query<(Entity, &mut Waiting)>,
+    battle: Option<Res<Battle>>,
+    talks: Query<(), With<super::conversation::Conversation>>,
     time: Res<Time>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
-    for (entity, mut again) in &mut recurring {
-        if !again.timer.tick(time.delta()).just_finished() {
-            continue;
-        }
-        if readings.answer(&again.reading, None, &story, &factions) == 0 {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        for row in again.rows.iter() {
-            row.clone().apply(&mut commands);
-        }
-    }
-}
-
-/// Something the story does once the party has been spoken with and the
-/// talk is over.
-#[derive(Component, Debug)]
-pub struct Parted {
-    rows: super::story::Rows,
-    spoken: bool,
-}
-
-pub(super) fn parted(
-    mut waits: Query<(Entity, &mut Parted)>,
-    talks: Query<(), With<super::conversation::Conversation>>,
-    mut commands: Commands,
-) {
-    for (wait, mut parted) in &mut waits {
-        if !talks.is_empty() {
-            parted.spoken = true;
-        } else if parted.spoken {
-            for row in parted.rows.iter() {
+    let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
+    for (entity, mut wait) in &mut waiting {
+        let wait = &mut *wait;
+        let repeat = matches!(wait.gate, Gate::Repeat { .. });
+        let ready = match &mut wait.gate {
+            Gate::Battle { reading, begun } => {
+                *begun |= battle.is_some();
+                *begun && battle.is_none() && holds(reading)
+            }
+            Gate::Talk { begun } => {
+                *begun |= !talks.is_empty();
+                *begun && talks.is_empty()
+            }
+            Gate::Repeat { timer, reading } => {
+                if !timer.tick(time.delta()).just_finished() {
+                    continue;
+                }
+                if !holds(reading) {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+                true
+            }
+        };
+        if ready {
+            for row in wait.rows.iter() {
                 row.clone().apply(&mut commands);
             }
-            commands.entity(wait).despawn();
-        }
-    }
-}
-
-pub(super) fn awaited(
-    mut waits: Query<(Entity, &mut Awaited)>,
-    battle: Option<Res<Battle>>,
-    readings: Readings,
-    (story, factions): (Res<StoryFacts>, Res<Factions>),
-    mut commands: Commands,
-) {
-    for (wait, mut awaited) in &mut waits {
-        if battle.is_some() {
-            awaited.fought = true;
-        } else if awaited.fought && readings.answer(&awaited.reading, None, &story, &factions) != 0
-        {
-            for row in awaited.rows.iter() {
-                row.clone().apply(&mut commands);
+            if !repeat {
+                commands.entity(entity).despawn();
             }
-            commands.entity(wait).despawn();
         }
     }
 }
@@ -385,9 +359,11 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::Every(seconds, reading, rows) => {
-            commands.spawn(Recurring {
-                timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
-                reading: reading.clone(),
+            commands.spawn(Waiting {
+                gate: Gate::Repeat {
+                    timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
+                    reading: reading.clone(),
+                },
                 rows: rows.clone(),
             });
         }
@@ -426,10 +402,13 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::AfterTalk(rows) => {
-            commands.spawn(Parted { rows: rows.clone(), spoken: false });
+            commands.spawn(Waiting { gate: Gate::Talk { begun: false }, rows: rows.clone() });
         }
         PartyAct::AfterBattle(reading, rows) => {
-            commands.spawn(Awaited { reading: reading.clone(), rows: rows.clone(), fought: false });
+            commands.spawn(Waiting {
+                gate: Gate::Battle { reading: reading.clone(), begun: false },
+                rows: rows.clone(),
+            });
         }
     }
 }

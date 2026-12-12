@@ -78,16 +78,13 @@ pub struct LevelAppearance(pub Handle<LevelGeometry>);
 /// Keep the same appearance handle from preparation through play.
 pub fn request_appearance(
     mut commands: Commands,
-    levels: Query<(Entity, AnyOf<(&Destination, &Level)>), Without<LevelAppearance>>,
+    levels: Query<(Entity, &Level), Without<LevelAppearance>>,
     assets: Res<AssetServer>,
 ) {
-    for (entity, (entry, level)) in &levels {
-        let path = level.map(|level| &level.path).or_else(|| entry.map(|entry| &entry.level.path));
-        if let Some(path) = path {
-            commands
-                .entity(entity)
-                .insert(LevelAppearance(assets.load(crate::content::paths::retail(path))));
-        }
+    for (entity, level) in &levels {
+        commands
+            .entity(entity)
+            .insert(LevelAppearance(assets.load(crate::content::paths::retail(&level.path))));
     }
 }
 
@@ -102,7 +99,7 @@ pub struct AppliedEnvironment(AssetId<LevelGeometry>, u8);
 /// with the phase's sky light.
 pub fn apply_environment(
     clock: Res<GameClock>,
-    level: Single<Ref<LevelAppearance>, With<Level>>,
+    level: Single<Ref<LevelAppearance>, (With<Level>, Without<Destination>)>,
     geometry: Res<Assets<LevelGeometry>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut clear: ResMut<ClearColor>,
@@ -163,7 +160,7 @@ pub fn attach_level_visuals(
     mut commands: Commands,
     levels: Query<
         (Entity, &LevelAppearance, Option<&LevelEntities>),
-        (With<Level>, Without<LevelVisuals>),
+        (With<Level>, Without<LevelVisuals>, Without<Destination>),
     >,
     geometry: Res<Assets<LevelGeometry>>,
     source_materials: Res<Assets<StandardMaterial>>,

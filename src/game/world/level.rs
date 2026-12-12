@@ -31,9 +31,7 @@ use crate::game::party::roster::Party;
 use crate::game::rng::GameRng;
 use crate::game::time::GameClock;
 
-/// The root of the level being played, including during travel preparation. A level
-/// becomes one only by [`activate_level`]; until then its root is a
-/// [`Destination`].
+/// The level root owns the same assets from preparation through play.
 #[derive(Component, Debug, Clone)]
 #[require(Transform, MonsterBodies, super::population::Unborn, super::navigation::LevelNavigation)]
 pub struct Level {
@@ -59,9 +57,7 @@ impl Level {
     }
 }
 
-/// A level as if already activated and in play, without navmeshes or
-/// messages. Not a `Default`: a `Level` exists only once [`activate_level`]
-/// says so.
+/// A test level already in play, without navmeshes or messages.
 #[cfg(test)]
 impl Level {
     pub fn test(definition: Handle<LevelDefinition>) -> impl Bundle {
@@ -241,19 +237,14 @@ fn wake(
 /// play resumes where it was. Its sky and other visuals load on their own
 /// once it is played.
 #[derive(Component, Debug)]
-#[require(Transform)]
 pub struct Destination {
-    pub level: Level,
     pub start: PartyStart,
     pub entry: Entry,
-    /// Body requests discovered once catalogs and geometry are available,
-    /// then retained through loading and transferred to the active level.
-    pub bodies: Option<MonsterBodies>,
 }
 
 impl Destination {
-    pub fn new(level: Level, start: PartyStart, entry: Entry) -> Self {
-        Destination { level, start, entry, bodies: default() }
+    pub fn new(level: Level, start: PartyStart, entry: Entry) -> (Level, Self) {
+        (level, Destination { start, entry })
     }
 }
 
@@ -381,9 +372,9 @@ pub struct SharedData<'w> {
 /// fail is discarded and the party plays on where it was.
 pub fn activate_level(
     mut commands: Commands,
-    mut destinations: Query<(Entity, &mut Destination)>,
+    mut destinations: Query<(Entity, &Level, &mut Destination, &mut MonsterBodies)>,
     played: Option<Single<Entity, With<InPlay>>>,
-    built: Query<(Entity, &Level, Has<SetAside>), Allow<Disabled>>,
+    built: Query<(Entity, &Level, Has<SetAside>), (Allow<Disabled>, Without<Destination>)>,
     parties: Query<Entity, With<Party>>,
     geometry: Res<Assets<LevelDefinition>>,
     assets: Res<AssetServer>,
@@ -394,22 +385,13 @@ pub fn activate_level(
     clock: Res<GameClock>,
     mut ready: MessageWriter<LevelReady>,
 ) {
-    for (root, mut destination) in &mut destinations {
+    for (root, level, mut destination, mut bodies) in &mut destinations {
         // Polling reads the destination; the commit consumes it.
         let destination = destination.bypass_change_detection();
         // A level the party has been to is not loaded or built again: it is
         // the played level already, or it is set aside and wakes.
-        let known = built.iter().find(|(_, level, _)| level.path == destination.level.path);
-        if known.is_none()
-            && !prepare(
-                &destination.level,
-                &mut destination.bodies,
-                &geometry,
-                &shared,
-                &mut npcs,
-                &assets,
-            )
-        {
+        let known = built.iter().find(|(_, built, _)| built.path == level.path);
+        if known.is_none() && !prepare(level, &mut bodies, &geometry, &shared, &mut npcs, &assets) {
             continue;
         }
         let catalogs = shared.catalogs.as_deref().expect("prepared");
@@ -424,18 +406,18 @@ pub fn activate_level(
         {
             commands.entity(*left).remove::<IsResource>().insert(SetAside { at_ms: clock.ms });
         }
-        if let Some((level, definition, asleep)) = known.map(|(e, l, a)| (e, &l.definition, a)) {
+        if let Some((known, built, asleep)) = known {
             if asleep {
-                commands.entity(level).remove::<SetAside>().insert(InPlay);
+                commands.entity(known).remove::<SetAside>().insert(InPlay);
             }
-            let geometry = geometry.get(definition).expect("a built level keeps its definition");
+            let geometry =
+                geometry.get(&built.definition).expect("a built level keeps its definition");
             placement.place(&mut commands, party, geometry, &destination.start);
-            info!("{} is active again", destination.level.path);
+            info!("{} is active again", level.path);
             commands.entity(root).despawn();
             ready.write(LevelReady);
             break;
         }
-        let level = &destination.level;
         let geometry = geometry.get(&level.definition).expect("prepared");
         build_world(&mut commands, root, geometry, &catalogs.loot);
         let meshes = level.navmeshes.as_ref().map(|h| shared.navmeshes.get(h).expect("prepared"));
@@ -446,20 +428,14 @@ pub fn activate_level(
             geometry,
             catalogs,
             &mut npcs,
-            (destination.bodies.as_ref().unwrap(), &shared.bodies),
+            (&bodies, &shared.bodies),
             (&navigation, &mut shared.motion_configs),
             &mut rng,
         );
         placement.place(&mut commands, party, geometry, &destination.start);
         navigation::add_party_characters(&mut commands, root, party, &navigation);
         info!("{} is active", level.path);
-        let bodies = destination.bodies.take().unwrap();
-        commands.entity(root).remove::<Destination>().insert((
-            level.clone(),
-            navigation,
-            bodies,
-            InPlay,
-        ));
+        commands.entity(root).remove::<Destination>().insert((navigation, InPlay));
         ready.write(LevelReady);
         break;
     }
@@ -469,7 +445,7 @@ pub fn activate_level(
 /// the game: one that fails to load is a broken installation.
 fn prepare(
     level: &Level,
-    bodies: &mut Option<MonsterBodies>,
+    bodies: &mut MonsterBodies,
     geometry: &Assets<LevelDefinition>,
     shared: &SharedData,
     npcs: &mut crate::game::npcs::NpcPopulation,
@@ -492,7 +468,9 @@ fn prepare(
     if !npcs.prepare(catalogs, geometry, assets) {
         return false;
     }
-    let bodies = bodies.get_or_insert_with(|| MonsterBodies::for_level(geometry, species, assets));
+    if bodies.0.is_empty() {
+        *bodies = MonsterBodies::for_level(geometry, species, assets);
+    }
     assert!(
         !bodies.0.values().any(|body| failed(body.id().untyped())),
         "{}: a monster's body definition failed to load",

@@ -35,7 +35,10 @@ pub struct AmbiencePlaced;
 
 pub fn place_ambient_sounds(
     mut commands: Commands,
-    levels: Query<(Entity, &LevelAppearance), (With<Level>, Without<AmbiencePlaced>)>,
+    levels: Query<
+        (Entity, &LevelAppearance),
+        (With<Level>, Without<AmbiencePlaced>, Without<crate::game::world::level::Destination>),
+    >,
     geometry: Res<Assets<LevelGeometry>>,
 ) {
     for (root, level) in &levels {

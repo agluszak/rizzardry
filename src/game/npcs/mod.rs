@@ -209,9 +209,7 @@ impl Plugin for NpcPlugin {
                 FixedUpdate,
                 (
                     scenes::pine.run_if(not(resource_exists::<crate::game::combat::Battle>)),
-                    scenes::awaited,
-                    scenes::recur,
-                    scenes::parted,
+                    scenes::resume,
                     devices::still,
                     devices::crush,
                 )

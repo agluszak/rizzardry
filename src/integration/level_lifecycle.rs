@@ -66,8 +66,11 @@ fn with_data(app: &mut App) {
     });
     // Required body metadata is available without a visual asset or renderer.
     let body = world.resource_mut::<Assets<MonsterBody>>().add(MonsterBody::default());
-    for mut destination in world.query::<&mut Destination>().iter_mut(world) {
-        destination.bodies.get_or_insert_default().0.insert(0, body.clone());
+    for mut bodies in world
+        .query_filtered::<&mut crate::game::world::population::MonsterBodies, With<Destination>>()
+        .iter_mut(world)
+    {
+        bodies.0.insert(0, body.clone());
     }
     world.insert_resource(CrabBody(body));
 }
@@ -79,12 +82,12 @@ struct CrabBody(Handle<MonsterBody>);
 fn give_bodies(
     add: On<Add<Destination>>,
     body: Option<Res<CrabBody>>,
-    mut destinations: Query<&mut Destination>,
+    mut destinations: Query<&mut crate::game::world::population::MonsterBodies>,
 ) {
-    let (Some(body), Ok(mut destination)) = (body, destinations.get_mut(add.entity)) else {
+    let (Some(body), Ok(mut bodies)) = (body, destinations.get_mut(add.entity)) else {
         return;
     };
-    destination.bodies.get_or_insert_default().0.insert(0, body.0.clone());
+    bodies.0.insert(0, body.0.clone());
 }
 
 /// Plain items under every id a new character can start with.
@@ -161,7 +164,7 @@ fn party_entities(app: &mut App) -> Vec<Entity> {
 }
 
 fn is_played(app: &App, level: Entity) -> bool {
-    app.world().get::<Level>(level).is_some() && app.world().get::<SetAside>(level).is_none()
+    app.world().get::<crate::game::world::level::InPlay>(level).is_some()
 }
 
 /// Whether a level was left and has not been returned to, with all it holds.
@@ -172,7 +175,10 @@ fn is_set_aside(app: &App, level: Entity) -> bool {
 
 /// The level being played.
 fn played(app: &mut App) -> Entity {
-    app.world_mut().query_filtered::<Entity, With<Level>>().single(app.world()).unwrap()
+    app.world_mut()
+        .query_filtered::<Entity, With<crate::game::world::level::InPlay>>()
+        .single(app.world())
+        .unwrap()
 }
 
 fn floor() -> CollisionMesh {
@@ -530,7 +536,7 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     let loading = app.world_mut().resource_mut::<Assets<LevelDefinition>>().reserve_handle();
     next.definition = loading.clone();
     let mut destination = Destination::new(next.clone(), default(), Entry::Travel);
-    destination.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
+    destination.1.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
     let destination = app.world_mut().spawn(destination).id();
     app.update();
     assert!(is_played(&app, source));
@@ -563,7 +569,7 @@ fn travel_within_a_level_places_the_party_and_keeps_the_level() {
     app.world_mut().get_mut::<crate::game::characters::Vitals>(monster).unwrap().health.current = 0;
     let level = test_level(&mut app, floor());
     let mut destination = Destination::new(level, default(), Entry::Travel);
-    destination.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
+    destination.1.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
     app.world_mut().spawn(destination);
     app.update();
     assert_eq!(played(&mut app), source);
