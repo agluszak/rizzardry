@@ -45,6 +45,7 @@ fn app() -> App {
         .init_resource::<GameRng>()
         .add_message::<LevelReady>()
         .add_message::<Travel>()
+        .add_message::<crate::game::world::level::TravelAnswer>()
         .add_systems(PreUpdate, travel)
         .add_systems(Update, activate_level.in_set(crate::game::GameplaySet::LevelActivation));
     crate::game::world::level::setting_aside(&mut app);

@@ -114,28 +114,6 @@ pub struct TravelAnswer {
     pub accept: bool,
 }
 
-/// Resolve questions through gameplay, including when no UI is installed.
-/// The first matching answer settles a question; later answers cannot reverse it.
-pub fn answer_travel_questions(
-    mut commands: Commands,
-    mut answers: MessageReader<TravelAnswer>,
-    questions: Query<(Entity, &TravelQuestion)>,
-    battle: Option<Res<Battle>>,
-    mut travel: MessageWriter<Travel>,
-) {
-    let answers: Vec<_> = answers.read().copied().collect();
-    // A departed level's questions went with it.
-    for (entity, question) in &questions {
-        let Some(answer) = answers.iter().find(|answer| answer.question == entity) else {
-            continue;
-        };
-        if answer.accept && battle.is_none() {
-            travel.write(Travel { entrance: question.entrance.clone() });
-        }
-        commands.entity(entity).despawn();
-    }
-}
-
 /// Leave the level for one of another level's entrances, e.g. `MO201`.
 #[derive(Message, Debug, Clone)]
 pub struct Travel {
@@ -149,29 +127,46 @@ pub fn travel(
     mut commands: Commands,
     mut requests: MessageReader<Travel>,
     entering: Query<(), With<Destination>>,
-    questions: Query<Entity, With<TravelQuestion>>,
+    mut answers: MessageReader<TravelAnswer>,
+    questions: Query<(Entity, &TravelQuestion)>,
     assets: Res<AssetServer>,
     battle: Option<Res<Battle>>,
     camp: Option<Res<crate::game::camp::Camp>>,
     mut movement: Query<&mut crate::game::party::body::PartyMovement>,
 ) {
-    let Some(request) = requests.read().last() else { return };
+    let mut entrance = requests.read().last().map(|request| request.entrance.as_str());
+    let mut answered = None;
+    for answer in answers.read() {
+        // Only one question is allowed at a time; the first valid answer spends it.
+        if answered.is_none()
+            && let Ok((entity, question)) = questions.get(answer.question)
+        {
+            answered = Some(entity);
+            if answer.accept && battle.is_none() {
+                entrance = Some(&question.entrance);
+            }
+            commands.entity(entity).despawn();
+        }
+    }
+    let Some(entrance) = entrance else { return };
     if battle.is_some() || camp.is_some() || !entering.is_empty() {
-        warn!("travel to {} refused: the party is occupied", request.entrance);
+        warn!("travel to {entrance} refused: the party is occupied");
         return;
     }
-    let Some(info) = LevelInfo::for_entrance(&request.entrance) else {
-        warn!("no level has entrance {}", request.entrance);
+    let Some(info) = LevelInfo::for_entrance(entrance) else {
+        warn!("no level has entrance {entrance}");
         return;
     };
-    for question in &questions {
-        commands.entity(question).despawn();
+    for (question, _) in &questions {
+        if Some(question) != answered {
+            commands.entity(question).despawn();
+        }
     }
     for mut movement in &mut movement {
         *movement = default();
     }
     let path = info.path();
-    let start = PartyStart { entrance: Some(request.entrance.clone()), ..default() };
+    let start = PartyStart { entrance: Some(entrance.to_owned()), ..default() };
     commands.spawn((
         Name::new(path.clone()),
         Destination::new(Level::load(&path, &assets), start, Entry::Travel),

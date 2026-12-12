@@ -100,7 +100,7 @@ impl Plugin for WorldPlugin {
             .add_observer(damage::clear_the_fallen)
             .add_observer(containers::emptied)
             // Resolve travel intent early; activation owns the later level swap.
-            .add_systems(PreUpdate, (level::answer_travel_questions, level::travel).chain())
+            .add_systems(PreUpdate, level::travel)
             .add_observer(level::suspend_physics_for_entry)
             .add_observer(level::resume_physics_after_entry)
             .add_observer(encounters::age_encounters)
