@@ -55,10 +55,7 @@ pub fn move_party(
         PartyMove::Fly(path) => {
             let camera = &geometry.get(&level.definition).unwrap().camera_paths[path];
             info!("flying camera path {}", camera.name);
-            commands.entity(entity).insert(PathFlight {
-                path,
-                frame: 0.0,
-            });
+            commands.entity(entity).insert(PathFlight { path, frame: 0.0 });
         }
     }
 }
@@ -80,7 +77,8 @@ pub fn fly_party(
 ) {
     let (entity, mut flight, mut body, mut position, mut transform, mut velocity) =
         party.into_inner();
-    let path = &level.definition().expect("flight belongs to the played level").camera_paths[flight.path];
+    let path =
+        &level.definition().expect("flight belongs to the played level").camera_paths[flight.path];
     let last = (path.keys.len() - 1) as f32;
     flight.frame = (flight.frame + path.keys_per_second * time.delta_secs()).min(last);
     let key = pose(&path.keys, flight.frame);
