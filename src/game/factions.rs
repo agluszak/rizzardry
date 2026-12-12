@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use super::world::hostility::Stance;
 use crate::content::factions::Faction;
 
 pub const UNALIGNED: i32 = Faction::Unaligned as i32;
@@ -25,14 +26,6 @@ pub const RAPAX_TEMPLAR: i32 = Faction::RapaxTemplar as i32;
 pub const RAPAX_ARMY: i32 = Faction::RapaxArmy as i32;
 pub const KINGS_ASSASSINS: i32 = Faction::KingsAssassins as i32;
 const HIGARDI: [i32; 3] = [HIGARDI_BANK, HIGARDI_LUNAR_LEGION, HIGARDI_COMMON];
-
-/// How a faction stands toward the party.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Band {
-    Hostile,
-    Neutral,
-    Friendly,
-}
 
 /// Scores, offence counts and the accepted game time of the last band change.
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
@@ -70,14 +63,14 @@ impl Factions {
 
     /// Hostile under 34, neutral under 67, friendly above; the party is
     /// always friendly to itself.
-    pub fn band(&self, faction: i32) -> Band {
+    pub fn band(&self, faction: i32) -> Stance {
         if faction == PARTY {
-            return Band::Friendly;
+            return Stance::Friendly;
         }
         match usize::try_from(faction).ok().and_then(|f| self.scores.get(f)) {
-            Some(&score) if score < 34 => Band::Hostile,
-            Some(&score) if score < 67 => Band::Neutral,
-            _ => Band::Friendly,
+            Some(&score) if score < 34 => Stance::Hostile,
+            Some(&score) if score < 67 => Stance::Neutral,
+            _ => Stance::Friendly,
         }
     }
 
@@ -103,13 +96,13 @@ impl Factions {
     /// A faction is put in a band by the story (retail
     /// `SetFactionDispositionBand`): its score goes to the band's anchor,
     /// 25, 55 or 75. It is news only if the band changed.
-    pub fn set_band(&mut self, faction: Faction, band: Band, now: u64) -> Option<FactionNews> {
+    pub fn set_band(&mut self, faction: Faction, band: Stance, now: u64) -> Option<FactionNews> {
         let index = faction as usize;
         let before = self.band(index as i32);
         let anchor = match band {
-            Band::Hostile => 25,
-            Band::Neutral => 55,
-            Band::Friendly => 75,
+            Stance::Hostile => 25,
+            Stance::Neutral => 55,
+            Stance::Friendly => 75,
         };
         let news = self.set_score(index, anchor, now);
         news.filter(|_| band != before)
@@ -132,7 +125,7 @@ impl Factions {
         }
         self.offences[index] = (self.offences[index] + 1).min(250);
         if (faction == MOOK || faction == RATTKIN_MAFIA || HIGARDI.contains(&faction))
-            && self.band(faction) != Band::Hostile
+            && self.band(faction) != Stance::Hostile
         {
             // Retail `SetFactionDispositionBand`: the hostile band's anchor.
             return self.set_score(index, 25, now);
@@ -180,7 +173,7 @@ mod tests {
         let mut factions = Factions::default();
         let worse = Some(FactionNews { faction: UMPANI, improved: false });
         assert_eq!(factions.adjust(Faction::Umpani, -100, 10), worse);
-        assert_eq!((factions.score(UMPANI), factions.band(UMPANI)), (Some(0), Band::Hostile));
+        assert_eq!((factions.score(UMPANI), factions.band(UMPANI)), (Some(0), Stance::Hostile));
         assert_eq!(factions.adjust(Faction::Umpani, 100, 10).map(|n| n.improved), Some(true));
         assert_eq!(factions.score(UMPANI), Some(99));
         assert_eq!(factions.band_changed_at(UMPANI), 10);
@@ -202,9 +195,9 @@ mod tests {
     #[test]
     fn retail_starting_bands_and_offences() {
         let mut factions = Factions::default();
-        assert_eq!(factions.band(4), Band::Friendly, "Umpani");
-        assert_eq!(factions.band(15), Band::Hostile, "common Rapax");
-        assert_eq!(factions.band(7), Band::Neutral, "common Rattkin");
+        assert_eq!(factions.band(4), Stance::Friendly, "Umpani");
+        assert_eq!(factions.band(15), Stance::Hostile, "common Rapax");
+        assert_eq!(factions.band(7), Stance::Neutral, "common Rattkin");
         assert!(factions.record_offence(MOOK, None, 7).is_some(), "Mook turn at once");
         assert_eq!(factions.score(MOOK), Some(25));
         assert_eq!(factions.band_changed_at(MOOK), 7);
@@ -214,6 +207,6 @@ mod tests {
         assert_eq!(factions.score(4), Some(78));
         factions.record_offence(4, Some(20), 7);
         assert_eq!(factions.score(4), Some(58));
-        assert_eq!(factions.band(4), Band::Neutral);
+        assert_eq!(factions.band(4), Stance::Neutral);
     }
 }

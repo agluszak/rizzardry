@@ -17,7 +17,7 @@ use crate::content::items::{AMMUNITION_BUNDLE, EquipClass, ItemId, QuantityKind}
 use crate::content::npcs::{DialogueOp, NpcDefinition, TopicCategory};
 use crate::game::characters::Practise;
 use crate::game::combat::Battle;
-use crate::game::factions::{Band, Factions};
+use crate::game::factions::Factions;
 use crate::game::freedom::Freedom;
 use crate::game::inventory::PartyInventory;
 use crate::game::items::{Items, Lose};
@@ -30,6 +30,7 @@ use crate::game::party::body::PartyBody;
 use crate::game::party::roster::{Party, PartyRoster};
 use crate::game::time::GameClock;
 use crate::game::world::facing;
+use crate::game::world::hostility::Stance;
 
 /// The game time that must pass before someone can be charmed, or chatted
 /// with, again.
@@ -207,19 +208,19 @@ pub(super) fn band(
     turned: bool,
     d: &NpcDefinition,
     factions: &Factions,
-) -> Band {
+) -> Stance {
     let score = if turned { 100 } else { (u32::from(own) + charm).min(100) as i32 };
     let score = if d.faction != 0
-        && (d.monster_bound || factions.band(i32::from(d.faction)) == Band::Hostile)
+        && (d.monster_bound || factions.band(i32::from(d.faction)) == Stance::Hostile)
     {
         factions.score(i32::from(d.faction)).map_or(score, i32::from)
     } else {
         score
     };
     match score {
-        ..=32 => Band::Hostile,
-        33..=65 => Band::Neutral,
-        _ => Band::Friendly,
+        ..=32 => Stance::Hostile,
+        33..=65 => Stance::Neutral,
+        _ => Stance::Friendly,
     }
 }
 
@@ -267,7 +268,7 @@ impl<'a> Regard<'a> {
         })
     }
 
-    pub(super) fn band(&self, npc: &Npc) -> Band {
+    pub(super) fn band(&self, npc: &Npc) -> Stance {
         band(npc.disposition, self.charm, self.turned, self.d, self.factions)
     }
 
@@ -275,7 +276,7 @@ impl<'a> Regard<'a> {
     /// is not a friend becomes one, and wants as much again.
     fn bribe(&self, npc: &mut Npc, worth: u32) {
         if debit(npc, worth, self.skill) {
-            if self.band(npc) != Band::Friendly {
+            if self.band(npc) != Stance::Friendly {
                 npc.disposition = 75;
             }
             npc.trade_pool = self.d.trade_pool;
@@ -324,22 +325,22 @@ pub(super) fn begin(
     let standing = if plain {
         band(npc.disposition, 0, actors.turned(actor), d, &factions)
     } else {
-        Band::Friendly
+        Stance::Friendly
     };
     let quote = match (standing, begin.quote) {
-        (Band::Hostile, _) => 0x18,
-        (Band::Neutral, _) => 2,
-        (Band::Friendly, Some(quote)) if d.voice_script || d.monster_bound => quote,
-        (Band::Friendly, _) => greeting(npc, d),
+        (Stance::Hostile, _) => 0x18,
+        (Stance::Neutral, _) => 2,
+        (Stance::Friendly, Some(quote)) if d.voice_script || d.monster_bound => quote,
+        (Stance::Friendly, _) => greeting(npc, d),
     };
     let offering = begin.with_held.then(|| held.held(party.0)).flatten();
-    let offers = offering.filter(|_| standing != Band::Hostile);
+    let offers = offering.filter(|_| standing != Stance::Hostile);
     let mut script = super::Script::default();
     if offers.is_none() {
         script.say(quote);
     }
-    let mut talk = commands.spawn((Conversation::new(actor, standing == Band::Neutral), script));
-    if standing == Band::Hostile {
+    let mut talk = commands.spawn((Conversation::new(actor, standing == Stance::Neutral), script));
+    if standing == Stance::Hostile {
         talk.insert(Closing);
     }
     let conversation = talk.id();
@@ -348,7 +349,7 @@ pub(super) fn begin(
             commands.trigger(Practise { member, skill: Skill::Communication, usage: 15 });
         }
     }
-    if standing != Band::Hostile {
+    if standing != Stance::Hostile {
         commands.trigger(trade::Visit { merchant: actor });
     }
     commands.trigger(Continue { conversation });
@@ -451,7 +452,7 @@ pub(super) fn answer(
                 if let (Some(d), Ok(mut npc)) = (actors.definition(actor), npcs.get_mut(actor)) {
                     let charm = talk.conversation.charm();
                     let turned = actors.turned(actor);
-                    if band(npc.disposition, charm, turned, d, &factions) != Band::Hostile {
+                    if band(npc.disposition, charm, turned, d, &factions) != Stance::Hostile {
                         npc.disposition = 25;
                     }
                 }
@@ -505,7 +506,7 @@ pub(super) fn offer_gold(
     else {
         return Ok(());
     };
-    let cold = regard.band(&npc) != Band::Friendly;
+    let cold = regard.band(&npc) != Stance::Friendly;
     if cold && regard.d.trade_pool == 0 {
         talk.script.say_free(7);
     } else {
@@ -513,7 +514,7 @@ pub(super) fn offer_gold(
         if cold {
             regard.bribe(&mut npc, amount);
         }
-        talk.script.say_free(if regard.band(&npc) == Band::Friendly { 0x10 } else { 7 });
+        talk.script.say_free(if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 });
     }
     commands.trigger(Continue { conversation });
     Ok(())
@@ -564,7 +565,7 @@ pub(super) fn offer(
         (_, QuantityKind::Stack) => item.value * count.max(1),
         _ => item.value,
     };
-    let cold = !d.voice_script && regard.band(&npc) != Band::Friendly;
+    let cold = !d.voice_script && regard.band(&npc) != Stance::Friendly;
     let authored = script.item_quote(id);
     // What they answer with, whether they keep it, and whether it counts
     // against what they still want.
@@ -596,7 +597,7 @@ pub(super) fn offer(
     if bribe {
         regard.bribe(&mut npc, worth);
     }
-    let thanks = if regard.band(&npc) == Band::Friendly { 0x10 } else { 7 };
+    let thanks = if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 };
     talk.script.say(quote.unwrap_or(thanks));
     commands.trigger(Continue { conversation });
     Ok(())
@@ -648,15 +649,15 @@ pub(super) fn sway(
         Approach::SmallTalk => npc.small_talk_at = Some(clock.ms),
     }
     let standing = regard.band(&npc);
-    talk.conversation.menu = standing != Band::Friendly;
+    talk.conversation.menu = standing != Stance::Friendly;
     talk.script.say(match (standing, approach) {
-        (Band::Hostile, _) => 0x18,
-        (Band::Neutral, Approach::Charm) => 6,
-        (Band::Neutral, Approach::SmallTalk) => 3,
-        (Band::Friendly, Approach::Charm) => 4,
-        (Band::Friendly, Approach::SmallTalk) => greeting(&npc, d),
+        (Stance::Hostile, _) => 0x18,
+        (Stance::Neutral, Approach::Charm) => 6,
+        (Stance::Neutral, Approach::SmallTalk) => 3,
+        (Stance::Friendly, Approach::Charm) => 4,
+        (Stance::Friendly, Approach::SmallTalk) => greeting(&npc, d),
     });
-    if standing == Band::Hostile {
+    if standing == Stance::Hostile {
         talk.script.end();
     }
     commands.trigger(Practise { member, skill: Skill::Communication, usage });

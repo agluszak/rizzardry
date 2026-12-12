@@ -302,11 +302,11 @@ fn refresh(
             .enumerate()
             {
                 if factions.encountered(faction) {
-                    use crate::game::factions::Band;
+                    use crate::game::world::hostility::Stance;
                     let id = match factions.band(faction) {
-                        Band::Hostile => 0x200,
-                        Band::Neutral => 0x1ff,
-                        Band::Friendly => 0x201,
+                        Stance::Hostile => 0x200,
+                        Stance::Neutral => 0x1ff,
+                        Stance::Friendly => 0x201,
                     };
                     entries.push((
                         strings.get(id).to_owned(),

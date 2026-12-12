@@ -482,78 +482,179 @@ fn activate(
 /// Execute the selected use, if its story gate permits it.
 fn perform(
     In((device, doing)): In<(Entity, Doing)>,
-    devices: Query<(&Device, &LevelOwned, Has<super::containers::Container>, Option<&Gate>)>,
+    devices: Query<(
+        &Device,
+        &LevelOwned,
+        Option<&Reach>,
+        Option<&Recipients>,
+        Has<super::containers::Container>,
+        Has<walk::WalkVolume>,
+        Option<&Gate>,
+    )>,
     definitions: super::level::PlayedLevel,
-    readings: crate::game::npcs::story::Readings,
+    mut access: ParamSet<(crate::game::npcs::story::Readings, Environment)>,
     (story, factions): (
         Res<crate::game::npcs::story::StoryFacts>,
         Res<crate::game::factions::Factions>,
     ),
+    mut rng: ResMut<GameRng>,
+    mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
     use TriggerAction::*;
-    let (device_definition, owner, container, gate) = devices.get(device)?;
-    if gate.is_some_and(|gate| !gate.lets_through(&readings, (&story, &factions), &mut commands)) {
+    let (definition, &LevelOwned(level), reach, recipients, container, volume, gate) =
+        devices.get(device)?;
+    if gate.is_some_and(|gate| !gate.lets_through(&access.p0(), (&story, &factions), &mut commands))
+    {
         return Ok(());
     }
-    let named_definition = device_definition.authored(owner, &definitions)?;
-    let chosen = doing.slot.get(named_definition);
-    match chosen.action.clone() {
-        Nothing => commands.trigger(Committed { device, doing }),
+    let mut environment = access.p1();
+    let definition = definition.authored(&LevelOwned(level), &definitions)?;
+    let chosen = doing.slot.get(definition);
+    let linked = recipients.into_iter().flat_map(|r| r.0.iter().copied());
+    let decline = |effects: &mut MessageWriter<TriggerEffect>| {
+        doing.decline(effects);
+        Ok(())
+    };
+    let movement = match &chosen.action {
+        Nothing => None,
         NoRuntimeAction | Sound => {
-            let sound = matches!(chosen.action, Sound);
-            commands.run_system_cached_with(acts::idle, (device, doing, sound));
+            if matches!(chosen.action, Sound) {
+                sound(definition, reach, &mut effects);
+            }
+            return decline(&mut effects);
         }
-        CameraSway => commands.run_system_cached_with(acts::sway, (device, doing)),
-        DamageZone => commands.run_system_cached_with(acts::zone, (device, doing)),
-        Dial => commands.run_system_cached_with(acts::dial, (device, doing)),
+        CameraSway => {
+            environment.state.get_mut(level)?.camera_sway = doing.by.source() > 0;
+            return Ok(());
+        }
+        DamageZone => {
+            if volume {
+                commands.entity(device).insert(walk::ActiveDamageZone::new());
+            }
+            None
+        }
+        Dial => {
+            commands.run_system_cached_with(acts::dial, (device, doing));
+            return Ok(());
+        }
         OpenDoor | ToggleDoor => {
-            let open_only = matches!(chosen.action, OpenDoor);
-            commands.run_system_cached_with(acts::door, (device, doing, open_only));
-        }
-        Animate(animation) if container => {
-            commands.run_system_cached_with(super::containers::open, (device, doing, animation));
+            commands.run_system_cached_with(
+                acts::door,
+                (device, doing, matches!(chosen.action, OpenDoor)),
+            );
+            return Ok(());
         }
         Animate(animation) => {
-            commands.run_system_cached_with(acts::animate, (device, doing, animation))
+            let input = (device, doing, *animation);
+            if container {
+                commands.run_system_cached_with(super::containers::open, input);
+            } else {
+                commands.run_system_cached_with(acts::animate, input);
+            }
+            return Ok(());
         }
-        CameraPath(path) => {
-            commands.run_system_cached_with(acts::move_party, (device, doing, PartyMove::Fly(path)))
+        CameraPath(path) => Some(PartyMove::Fly(*path)),
+        Teleport(arrival) => Some(PartyMove::Teleport(arrival.clone())),
+        RandomTeleport(arrivals) if !arrivals.is_empty() => {
+            Some(PartyMove::Teleport(arrivals[rng.below(arrivals.len() as u32) as usize].clone()))
         }
-        Teleport(arrival) => commands.run_system_cached_with(
-            acts::move_party,
-            (device, doing, PartyMove::Teleport(arrival)),
-        ),
-        RandomTeleport(arrivals) => {
-            commands.run_system_cached_with(acts::random_teleport, (device, doing, arrivals))
+        RandomTeleport(_) => return decline(&mut effects),
+        Relay(source) if recipients.is_some() => {
+            for target in linked {
+                commands.trigger(Activate { device: target, by: doing.by.linked(*source) });
+            }
+            None
         }
-        Relay(source) => commands.run_system_cached_with(acts::relay, (device, doing, source)),
-        SetDevices(change) => {
-            commands.run_system_cached_with(acts::set_devices, (device, doing, change))
+        SetDevices(change) if recipients.is_some() => {
+            for target in linked {
+                if let Ok(state) = environment.devices.get_mut(target) {
+                    let on = change.apply(state.on);
+                    state.map_unchanged(|state| &mut state.on).set_if_neq(on);
+                }
+            }
+            None
         }
-        Lights { sources, change } => {
-            commands.run_system_cached_with(acts::lights, (device, doing, sources, change))
+        Lights { sources, change } if !sources.is_empty() && environment.lights.contains(level) => {
+            let mut lights = environment.lights.get_mut(level)?;
+            for (name, initial) in sources {
+                let key = name.to_uppercase();
+                let next = change.apply(lights.lights.get(&key).copied().unwrap_or(*initial));
+                lights.lights.insert(key, next);
+            }
+            None
         }
         Particles { sources, change } => {
-            commands.run_system_cached_with(acts::particles, (device, doing, sources, change))
+            let mut any = false;
+            for (mut emitter, owner) in &mut environment.emitters {
+                if owner.0 == level && sources.contains(&emitter.definition()) {
+                    let next = change.apply(emitter.emitting());
+                    emitter.set_active(next);
+                    any = true;
+                }
+            }
+            if !any {
+                return decline(&mut effects);
+            }
+            None
         }
-        AmbientSounds { names, change } => {
-            commands.run_system_cached_with(acts::ambient_sounds, (device, doing, names, change))
+        AmbientSounds { names, change }
+            if !names.is_empty() && environment.state.contains(level) =>
+        {
+            let mut state = environment.state.get_mut(level)?;
+            for name in names {
+                let key = name.to_uppercase();
+                let next = change.apply(state.ambient_sounds.get(&key).copied().unwrap_or(true));
+                state.ambient_sounds.insert(key, next);
+            }
+            None
+        }
+        Relay(_) | SetDevices(_) | Lights { .. } | AmbientSounds { .. } => {
+            return decline(&mut effects);
         }
         HurtParty(dice) => {
-            commands.trigger(self::HurtParty(dice));
-            commands.trigger(Committed { device, doing });
+            commands.trigger(self::HurtParty(*dice));
+            None
         }
         Fountain(fountain) => {
-            commands.run_system_cached_with(super::fountains::drink, (device, doing, fountain))
+            commands
+                .run_system_cached_with(super::fountains::drink, (device, doing, fountain.clone()));
+            return Ok(());
         }
         Shake { seconds, intensity, fade_out } => {
-            commands.write_message(TriggerEffect::Shake { seconds, intensity, fade_out });
-            commands.trigger(Committed { device, doing });
+            effects.write(TriggerEffect::Shake {
+                seconds: *seconds,
+                intensity: *intensity,
+                fade_out: *fade_out,
+            });
+            None
         }
         Unsupported(_) => unreachable!("refused as the use is chosen"),
+    };
+    if let Some(movement) = movement {
+        commands.entity(level).insert(PendingPartyMove(movement));
     }
+    commands.trigger(Committed { device, doing });
     Ok(())
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Environment<'w, 's> {
+    state: Query<'w, 's, &'static mut LevelState>,
+    lights: Query<'w, 's, &'static mut LightActivation>,
+    devices: Query<'w, 's, &'static mut TriggerState>,
+    emitters: Query<'w, 's, (&'static mut super::particles::Emitter, &'static LevelOwned)>,
+}
+
+fn sound(
+    definition: &crate::content::level::TriggerDefinition,
+    reach: Option<&Reach>,
+    effects: &mut MessageWriter<TriggerEffect>,
+) {
+    if let Some(sound) = &definition.sound {
+        let at = definition.place.or(reach.map(|reach| reach.0));
+        effects.write(TriggerEffect::Sound { path: sound.path.clone(), volume: sound.volume, at });
+    }
 }
 
 /// A device whose act is done sounds if it sounds then, and runs what it is
@@ -568,11 +669,8 @@ fn committed(
     let (device, doing) = (committed.device, committed.doing);
     let (definition, owner, reach, recipients) = devices.get(device)?;
     let definition = definition.authored(owner, &definitions)?;
-    if definition.sound_on_commit
-        && let Some(sound) = &definition.sound
-    {
-        let at = definition.place.or(reach.map(|reach| reach.0));
-        effects.write(TriggerEffect::Sound { path: sound.path.clone(), volume: sound.volume, at });
+    if definition.sound_on_commit {
+        sound(definition, reach, &mut effects);
     }
     if definition.fire_linked {
         for &recipient in recipients.into_iter().flat_map(|r| &r.0) {

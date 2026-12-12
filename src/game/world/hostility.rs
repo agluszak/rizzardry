@@ -12,7 +12,7 @@ use super::identify::{GroupMember, GroupMembers, MonsterGroup};
 use crate::content::species::{Disposition, Species};
 use crate::game::actors::time::Elapsed;
 use crate::game::characters::{Condition, Conditions, Vitals};
-use crate::game::factions::{Band, Factions, PARTY, UNALIGNED};
+use crate::game::factions::{Factions, PARTY, UNALIGNED};
 use crate::game::time::GameClock;
 
 /// How someone stands toward the party (retail `W8Disposition`).
@@ -182,11 +182,7 @@ impl Allegiance {
                 Disposition::Neutral | Disposition::HostileWithin(_) => Stance::Neutral,
             },
             PARTY => Stance::Friendly,
-            faction => match factions.band(faction) {
-                Band::Hostile => Stance::Hostile,
-                Band::Neutral => Stance::Neutral,
-                Band::Friendly => Stance::Friendly,
-            },
+            faction => factions.band(faction),
         }
     }
 

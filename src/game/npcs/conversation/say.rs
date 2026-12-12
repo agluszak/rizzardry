@@ -17,7 +17,7 @@ use crate::game::camp::Camp;
 use crate::game::characters::{Experience, Identity, Vitals};
 use crate::game::combat::Battle;
 use crate::game::data::Catalogs;
-use crate::game::factions::{Band, FactionNews, Factions};
+use crate::game::factions::{FactionNews, Factions};
 use crate::game::inventory::PartyInventory;
 use crate::game::items::{Give, Items, Lose, Place, Put, make, roll_amount};
 use crate::game::npcs::access::{NpcActors, Scripts};
@@ -231,7 +231,7 @@ pub(super) fn carry_on(
             if let Ok(npc) = npcs.get(actor)
                 && talk.conversation.menu
                 && Regard::of(&talk, &actors, &voices, &factions)
-                    .is_some_and(|regard| regard.band(npc) == Band::Friendly)
+                    .is_some_and(|regard| regard.band(npc) == Stance::Friendly)
             {
                 talk.conversation.menu = false;
                 talk.script.say(greeting(npc, def));

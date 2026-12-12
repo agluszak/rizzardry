@@ -19,7 +19,7 @@ use crate::content::npcs::*;
 use crate::game::actors::Places;
 use crate::game::characters::{Birth, Calling, Condition, Lasting, Training, Vitals};
 use crate::game::data::Catalogs;
-use crate::game::factions::{Band, FactionNews, Factions};
+use crate::game::factions::{FactionNews, Factions};
 use crate::game::items::{Items, Place, Put, make, roll_amount};
 use crate::game::party::body::{LookAt, PartyBody};
 use crate::game::party::roster::{Party, PartyMember, PartyRoster};
@@ -737,12 +737,7 @@ pub(super) fn befalls_the_story(
             commands.trigger(FactSet { fact: other.id, value: *value });
         }
         StoryAct::Faction(faction, stance) => {
-            let band = match stance {
-                Stance::Hostile => Band::Hostile,
-                Stance::Neutral => Band::Neutral,
-                Stance::Friendly => Band::Friendly,
-            };
-            news.write_batch(factions.set_band(*faction, band, clock.ms));
+            news.write_batch(factions.set_band(*faction, *stance, clock.ms));
         }
         StoryAct::FactionMet(faction) => factions.encounter(*faction as i32),
         StoryAct::FactionShift(faction, by) => {
@@ -1398,7 +1393,7 @@ impl Readings<'_, '_> {
             Reading::EveryoneHas(item) => self.party.1.iter().all(|member| {
                 self.held.carried(member).any(|held| self.held.id(held) == Some(ItemId(*item)))
             }),
-            Reading::Friendly(faction) => factions.band(*faction as i32) == Band::Friendly,
+            Reading::Friendly(faction) => factions.band(*faction as i32) == Stance::Friendly,
             Reading::Joined(npc) => {
                 let is = |of: &CompanionOf| self.ids.get(of.0).expect("a person").0.0 == *npc;
                 members().any(|(_, can_fight, of)| of.is_some_and(is) && can_fight)
@@ -1433,7 +1428,7 @@ impl Readings<'_, '_> {
                     })
                 })
             }
-            Reading::Neutral(faction) => factions.band(*faction as i32) == Band::Neutral,
+            Reading::Neutral(faction) => factions.band(*faction as i32) == Stance::Neutral,
             Reading::AtLeast(count, readings) => {
                 readings.iter().filter(|reading| so(reading)).count() >= *count
             }
