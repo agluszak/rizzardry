@@ -249,7 +249,9 @@ impl Plugin for ConversationViewPlugin {
                     colour_selections,
                     paint_topic_text.before(super::screen_art::render_text),
                     scroll_to_newest.after(bevy::ui::UiSystems::Layout),
-                    quantity::sync.after(bevy::text::EditableTextSystems),
+                    quantity::sync
+                        .after(bevy::text::EditableTextSystems)
+                        .run_if(any_with_component::<quantity::Draft>),
                 ),
             );
     }

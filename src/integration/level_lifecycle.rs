@@ -294,21 +294,6 @@ fn a_level_waits_for_the_shared_databases() {
     assert_eq!(party_entities(&mut app).len(), 1);
 }
 
-#[test]
-fn the_party_survives_level_replacement_without_duplication() {
-    let (mut app, first_level) = playing();
-    let party = party_entities(&mut app);
-    assert_eq!(party.len(), 1);
-    app.update();
-    assert_eq!(party_entities(&mut app), party);
-
-    leave(&mut app);
-
-    assert!(is_set_aside(&app, first_level));
-    assert_ne!(played(&mut app), first_level);
-    assert_eq!(party_entities(&mut app), party);
-}
-
 fn monsters(app: &mut App) -> Vec<Monster> {
     let world = app.world_mut();
     let mut query = world.query::<&Monster>();
@@ -505,7 +490,10 @@ fn deaths(app: &mut App) -> Vec<bool> {
 fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     use avian3d::prelude::Position;
     let (mut app, source) = playing();
-    let party = party_entities(&mut app)[0];
+    let members = party_entities(&mut app);
+    let [party] = members[..] else { panic!("expected one party member") };
+    app.update();
+    assert_eq!(party_entities(&mut app), members);
     let at = app.world().get::<Position>(party).unwrap().0;
     // Start through the real camera-path operation, not a hand-made marker.
     use crate::game::party::walk_in::move_party;
@@ -545,6 +533,7 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     app.update();
     assert!(is_played(&app, destination));
     assert!(is_set_aside(&app, source));
+    assert_eq!(party_entities(&mut app), members);
     assert!(app.world().get::<crate::game::characters::Vitals>(monster).unwrap().is_dead());
     assert_eq!(
         app.world().get::<Position>(party).unwrap().0,

@@ -252,16 +252,14 @@ pub fn draw_text_box(
     if !log.is_changed() && added.is_empty() {
         return;
     }
+    let visible = log.visible();
+    let justify =
+        if log.selected() == 2 { bevy::text::Justify::Left } else { bevy::text::Justify::Center };
     for (line, mut text, mut visibility) in &mut lines {
-        let justify = if log.selected() == 2 {
-            bevy::text::Justify::Left
-        } else {
-            bevy::text::Justify::Center
-        };
         if text.justify != justify {
             text.justify = justify;
         }
-        let value = log.visible().get(line.0);
+        let value = visible.get(line.0);
         visibility.set_if_neq(visible_if(value.is_some()));
         if let Some(value) = value
             && text.value != *value

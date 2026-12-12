@@ -421,12 +421,61 @@ pub(crate) fn test_points(world: &World, member: Entity, realm: Realm) -> i32 {
 pub(crate) mod tests {
     use super::*;
     use crate::content::characters::Skill;
-    use crate::content::items::Dice;
-    use crate::content::items::ItemCatalog;
-    use crate::content::species::MonsterCatalog;
+    use crate::content::items::{Dice, ItemCatalog, ItemDefinition, ItemId};
     use crate::content::spells::SpellCatalog;
     use crate::content::spells::{PowerChoice, Reach, Targeting, Usable};
     use crate::game::characters::{Gender, Race, Training, born};
+    use crate::game::data::Catalogs;
+    use crate::game::items::{Place, Put, make};
+    use bevy::ecs::system::RunSystemOnce;
+    use casting::{MagicChoice, MagicNews};
+    use reach::Aim;
+
+    fn load(
+        world: &mut World,
+        items: Vec<ItemDefinition>,
+        spells: impl IntoIterator<Item = SpellDefinition>,
+    ) {
+        let mut definitions = vec![SpellDefinition::default(); 117];
+        for spell in spells {
+            let at = usize::from(spell.id.0);
+            definitions[at] = spell;
+        }
+        world.insert_resource(Catalogs {
+            items: ItemCatalog(items),
+            spells: SpellCatalog::new(definitions),
+            ..default()
+        });
+    }
+
+    fn put(world: &mut World, id: ItemId, amount: u16, known: bool, at: Place) -> Entity {
+        let item = world
+            .run_system_once(move |mut commands: Commands, content: Res<Catalogs>| {
+                make(&mut commands, &content.items[id], amount, known)
+            })
+            .unwrap();
+        world.trigger(Put { item, at });
+        world.flush();
+        item
+    }
+
+    fn in_play(world: &mut World, party: &[Entity]) {
+        crate::game::party::roster::test_party(world, party);
+        world.spawn(crate::game::world::level::Level::test(default()));
+        world.spawn((
+            crate::game::party::body::PartyBody::default(),
+            avian3d::prelude::Position::default(),
+        ));
+    }
+
+    fn cast(app: &mut App, caster: Entity, castable: castable::Source, aim: Aim) -> Vec<MagicNews> {
+        app.world_mut().write_message(MagicRequest {
+            caster,
+            choice: MagicChoice { castable, power: 1, aim },
+        });
+        app.update();
+        app.world_mut().resource_mut::<Messages<MagicNews>>().drain().collect()
+    }
 
     /// Magic as the game has it.
     fn app() -> App {
@@ -467,17 +516,12 @@ pub(crate) mod tests {
 
     #[test]
     fn using_items_spends_a_dose_or_a_charge_and_the_last_dose_still_heals() {
-        use crate::content::items::{
-            EquipClass, ItemDefinition, ItemId, LootTables, QuantityKind, UseType,
-        };
+        use crate::content::items::{EquipClass, QuantityKind, UseType};
         use crate::content::spells::ItemSpell;
         use crate::game::characters::Vitals;
         use crate::game::inventory::EquipSlot;
-        use crate::game::items::{Charges, Count, Place, Put, make};
-        use bevy::ecs::system::RunSystemOnce;
-        use casting::{MagicChoice, MagicNews};
+        use crate::game::items::{Charges, Count};
         use may::Refusal;
-        use reach::Aim;
         let mut app = app();
         let potion = ItemDefinition {
             id: ItemId(0),
@@ -503,56 +547,15 @@ pub(crate) mod tests {
             ..default()
         };
         let world = app.world_mut();
-        let items = ItemCatalog(vec![potion, wand]);
-        let species = MonsterCatalog::default();
-        let loot = LootTables::default();
-        let spells =
-            SpellCatalog((0..=6).map(|i| if i == 6 { heal_wounds() } else { default() }).collect());
-        world.insert_resource(crate::game::data::Catalogs {
-            items,
-            loot,
-            species,
-            spells,
-            ..default()
-        });
+        load(world, vec![potion, wand], [heal_wounds()]);
         let member =
             world.spawn(born("Drinker", Race::Human, Gender::Male, Profession::Fighter)).id();
         world.get_mut::<Vitals>(member).unwrap().health.current = 1;
-        let made = |world: &mut World, id: ItemId, amount: u16, at: Place| {
-            let item = world
-                .run_system_once(
-                    move |mut commands: Commands, content: Res<crate::game::data::Catalogs>| {
-                        make(&mut commands, &content.items[id], amount, true)
-                    },
-                )
-                .unwrap();
-            world.flush();
-            world.trigger(Put { item, at });
-            world.flush();
-            item
-        };
-        let potion_id = made(world, ItemId(0), 2, Place::packed(member, 0));
-        let wand_id = made(world, ItemId(1), 1, Place::worn(member, EquipSlot::Misc1));
-        crate::game::party::roster::test_party(world, &[member]);
-        world.spawn(crate::game::world::level::Level::test(default()));
-        world.spawn((
-            crate::game::party::body::PartyBody::default(),
-            avian3d::prelude::Position::default(),
-        ));
-        let mut news = Vec::new();
-        let mut request = |app: &mut App, castable| {
-            let choice = MagicChoice {
-                castable: castable::Source::Item(castable),
-                power: 1,
-                aim: Aim::Body(member),
-            };
-            app.world_mut().write_message(MagicRequest { caster: member, choice });
-            app.update();
-            let told: Vec<_> =
-                app.world_mut().resource_mut::<Messages<MagicNews>>().drain().collect();
-            let first = told.first().cloned();
-            news.extend(told);
-            first
+        let potion_id = put(world, ItemId(0), 2, true, Place::packed(member, 0));
+        let wand_id = put(world, ItemId(1), 1, true, Place::worn(member, EquipSlot::Misc1));
+        in_play(world, &[member]);
+        let request = |app: &mut App, item| {
+            cast(app, member, castable::Source::Item(item), Aim::Body(member)).into_iter().next()
         };
         let hp = |app: &App| app.world().get::<Vitals>(member).unwrap().health.current;
         let doses = |app: &App| app.world().get::<Count>(potion_id).map(|count| count.of);
@@ -585,12 +588,9 @@ pub(crate) mod tests {
     /// where the party stands on its caster.
     #[test]
     fn a_utility_spell_is_paid_for_like_any_cast_and_then_does_its_own_thing() {
-        use crate::content::items::{ItemDefinition, ItemId, LootTables, QuantityKind};
+        use crate::content::items::QuantityKind;
         use crate::game::characters::Vitals;
-        use crate::game::items::{Known, Place, Put, make};
-        use bevy::ecs::system::RunSystemOnce;
-        use casting::{MagicChoice, MagicNews};
-        use reach::Aim;
+        use crate::game::items::Known;
         let mut app = app();
         let scroll = ItemDefinition {
             id: ItemId(0),
@@ -601,32 +601,20 @@ pub(crate) mod tests {
             ..default()
         };
         let world = app.world_mut();
-        let mut definitions = vec![SpellDefinition::default(); 117];
-        definitions[usize::from(SpellId::IDENTIFY_ITEM.0)] = SpellDefinition {
-            id: SpellId::IDENTIFY_ITEM,
-            realm: Some(Realm::Divine),
-            level: 1,
-            cost: 2,
-            books: Spellbook::Divinity.into(),
-            targeting: Targeting::Item,
-            ..default()
-        };
-        definitions[usize::from(SpellId::SET_PORTAL.0)] = SpellDefinition {
-            id: SpellId::SET_PORTAL,
-            realm: Some(Realm::Divine),
-            level: 1,
-            cost: 2,
-            books: Spellbook::Divinity.into(),
-            targeting: Targeting::Caster,
-            ..default()
-        };
-        world.insert_resource(crate::game::data::Catalogs {
-            items: ItemCatalog(vec![scroll]),
-            loot: LootTables::default(),
-            species: MonsterCatalog::default(),
-            spells: SpellCatalog::new(definitions),
-            ..default()
-        });
+        load(
+            world,
+            vec![scroll],
+            [(SpellId::IDENTIFY_ITEM, Targeting::Item), (SpellId::SET_PORTAL, Targeting::Caster)]
+                .map(|(id, targeting)| SpellDefinition {
+                    id,
+                    realm: Some(Realm::Divine),
+                    level: 1,
+                    cost: 2,
+                    books: Spellbook::Divinity.into(),
+                    targeting,
+                    ..default()
+                }),
+        );
         let member = world
             .spawn(born("Seer", Race::Human, Gender::Male, Profession::Priest))
             .insert(SpellPoints::default())
@@ -635,32 +623,15 @@ pub(crate) mod tests {
         let mut training = world.get_mut::<Training>(member).unwrap();
         training.0[Skill::Divinity] = 100;
         training.0[Skill::DivineMagic] = 100;
-        let item = world
-            .run_system_once(|mut commands: Commands, content: Res<crate::game::data::Catalogs>| {
-                make(&mut commands, &content.items[ItemId(0)], 1, false)
-            })
-            .unwrap();
-        world.flush();
-        world.trigger(Put { item, at: Place::packed(member, 0) });
-        world.flush();
-        crate::game::party::roster::test_party(world, &[member]);
-        world.spawn(crate::game::world::level::Level::test(default()));
-        world.spawn((
-            crate::game::party::body::PartyBody::default(),
-            avian3d::prelude::Position::default(),
-        ));
+        let item = put(world, ItemId(0), 1, false, Place::packed(member, 0));
+        in_play(world, &[member]);
         world.run_schedule(crate::game::actors::Settle);
         let before = test_points(world, member, Realm::Divine);
         let stamina = world.get::<Vitals>(member).unwrap().stamina.current;
         assert!(!world.get::<Known>(item).unwrap().identified);
         let castable = castable::Source::Learned(SpellId::IDENTIFY_ITEM);
-        world.write_message(MagicRequest {
-            caster: member,
-            choice: MagicChoice { castable, power: 1, aim: Aim::Item(item) },
-        });
-        app.update();
-        let world = app.world_mut();
-        let news: Vec<_> = world.resource_mut::<Messages<MagicNews>>().drain().collect();
+        let news = cast(&mut app, member, castable, Aim::Item(item));
+        let world = app.world();
         assert!(
             matches!(news.as_slice(), [MagicNews::Done(report)] if report.outcome == Outcome::Cast),
             "{news:?}"
@@ -673,13 +644,8 @@ pub(crate) mod tests {
         assert_eq!(world.get::<Vitals>(member).unwrap().stamina.current, stamina - 2);
         // An item wholly known is no target; the refusal costs nothing.
         let after = test_points(world, member, Realm::Divine);
-        world.write_message(MagicRequest {
-            caster: member,
-            choice: MagicChoice { castable, power: 1, aim: Aim::Item(item) },
-        });
-        app.update();
-        let world = app.world_mut();
-        let news: Vec<_> = world.resource_mut::<Messages<MagicNews>>().drain().collect();
+        let news = cast(&mut app, member, castable, Aim::Item(item));
+        let world = app.world();
         assert!(
             matches!(news.as_slice(), [MagicNews::Refused { refusal: may::Refusal::NoTarget, .. }]),
             "{news:?}"
@@ -688,13 +654,8 @@ pub(crate) mod tests {
         // Set Portal is cast at nothing, and its caster carries the portal.
         assert!(world.get::<portals::Portal>(member).is_none());
         let castable = castable::Source::Learned(SpellId::SET_PORTAL);
-        world.write_message(MagicRequest {
-            caster: member,
-            choice: MagicChoice { castable, power: 1, aim: Aim::Body(member) },
-        });
-        app.update();
-        let world = app.world_mut();
-        let news: Vec<_> = world.resource_mut::<Messages<MagicNews>>().drain().collect();
+        let news = cast(&mut app, member, castable, Aim::Body(member));
+        let world = app.world();
         assert!(
             matches!(news.as_slice(), [MagicNews::Done(report)] if report.outcome == Outcome::Cast),
             "{news:?}"
@@ -727,15 +688,10 @@ pub(crate) mod tests {
 
     #[test]
     fn restorative_items_pay_once_and_keep_their_target() {
-        use crate::content::items::{
-            Dice, EquipClass, ItemDefinition, ItemId, LootTables, QuantityKind, UseType,
-        };
+        use crate::content::items::{EquipClass, QuantityKind, UseType};
         use crate::content::spells::ItemSpell;
         use crate::game::characters::{Condition, Lasting, Vitals};
-        use crate::game::items::{Count, Place, Put, make};
-        use bevy::ecs::system::RunSystemOnce;
-        use casting::{MagicChoice, MagicNews};
-        use reach::Aim;
+        use crate::game::items::Count;
 
         for id in [
             SpellId::RESTORE_HEALTH,
@@ -761,39 +717,24 @@ pub(crate) mod tests {
                 ..default()
             };
             let world = app.world_mut();
-            let items = ItemCatalog(vec![definition]);
-            let species = MonsterCatalog::default();
-            let loot = LootTables::default();
-            let mut definitions = vec![SpellDefinition::default(); 117];
-            definitions[usize::from(SpellId::HEAL_WOUNDS.0)] = heal_wounds();
-            definitions[usize::from(id.0)] = SpellDefinition {
-                id,
-                realm: Some(Realm::Divine),
-                targeting: Targeting::Ally,
-                dice: Some(Dice { base: 0, count: 1, sides: 1 }),
-                ..default()
-            };
-            let spells = SpellCatalog::new(definitions);
-            world.insert_resource(crate::game::data::Catalogs {
-                items,
-                loot,
-                species,
-                spells,
-                ..default()
-            });
+            load(
+                world,
+                vec![definition],
+                [
+                    heal_wounds(),
+                    SpellDefinition {
+                        id,
+                        realm: Some(Realm::Divine),
+                        targeting: Targeting::Ally,
+                        dice: Some(Dice { base: 0, count: 1, sides: 1 }),
+                        ..default()
+                    },
+                ],
+            );
             let user =
                 world.spawn(born("User", Race::Human, Gender::Male, Profession::Priest)).id();
             world.get_mut::<Training>(user).unwrap().0[Skill::ThrowingAndSling] = 100;
-            let stack_id = world
-                .run_system_once(
-                    |mut commands: Commands, content: Res<crate::game::data::Catalogs>| {
-                        make(&mut commands, &content.items[ItemId(0)], 2, true)
-                    },
-                )
-                .unwrap();
-            world.flush();
-            world.trigger(Put { item: stack_id, at: Place::packed(user, 0) });
-            world.flush();
+            let stack_id = put(world, ItemId(0), 2, true, Place::packed(user, 0));
             let mut ailing = crate::game::characters::Conditions::default();
             ailing.afflict(Condition::Asleep, Lasting::Rounds(8));
             ailing.afflict(Condition::Unconscious, Lasting::Rounds(8));
@@ -807,26 +748,12 @@ pub(crate) mod tests {
             vitals.health.current = 1;
             vitals.stamina.current = 1;
             test_set_points(world, ally, Realm::Divine, 0);
-            crate::game::party::roster::test_party(world, &[user, ally]);
-            world.spawn(crate::game::world::level::Level::test(default()));
-            world.spawn((
-                crate::game::party::body::PartyBody::default(),
-                avian3d::prelude::Position::default(),
-            ));
+            in_play(world, &[user, ally]);
             let user_before = world.get::<Vitals>(user).unwrap().clone();
             let ailed_before =
                 world.get::<crate::game::characters::Conditions>(user).unwrap().clone();
-            world.write_message(MagicRequest {
-                caster: user,
-                choice: MagicChoice {
-                    castable: castable::Source::Item(stack_id),
-                    power: 1,
-                    aim: Aim::Body(ally),
-                },
-            });
-            app.update();
-            let world = app.world_mut();
-            let news: Vec<_> = world.resource_mut::<Messages<MagicNews>>().drain().collect();
+            let news = cast(&mut app, user, castable::Source::Item(stack_id), Aim::Body(ally));
+            let world = app.world();
             assert!(matches!(news.as_slice(), [MagicNews::Done(_), ..]), "{id:?}: {news:?}");
             assert_eq!(world.get::<Count>(stack_id).unwrap().of, 1);
             let user_after = world.get::<Vitals>(user).unwrap();
