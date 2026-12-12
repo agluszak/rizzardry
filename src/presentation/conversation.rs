@@ -123,17 +123,26 @@ impl ItemGroup {
     }
 }
 #[derive(Component, Clone, Copy)]
-enum ItemFilter {
+enum DialogueButton {
+    Approach(Approach),
+    Trade,
+    Mode(Mode),
+    Pool(bool),
+    Category(Option<TopicCategory>),
+    Sort,
     Group(ItemGroup),
     Usable(bool),
+    Magic,
+    Invite,
+    Attack,
+    Leave,
+    Placeholder,
 }
 #[derive(Component)]
 struct ModePanel(bool);
 /// The topic menu of an NPC not yet friendly, shown instead of the talk panel.
 #[derive(Component)]
 struct MenuPanel;
-#[derive(Component)]
-struct ApproachButton(Approach);
 #[derive(Component)]
 struct ModeFocus(bool);
 #[derive(Component)]
@@ -166,18 +175,7 @@ struct TradePrice;
 #[derive(Component)]
 struct TradeCount;
 #[derive(Component)]
-struct ModeButton(Mode);
-#[derive(Component)]
-struct PoolButton(bool);
-#[derive(Component)]
-struct CategoryButton(Option<TopicCategory>);
-#[derive(Component)]
-struct TradeAvailable;
-
-#[derive(Component)]
 struct RadioMark;
-#[derive(Component)]
-struct SortToggle;
 /// A text button's authored chrome is separate from its hit rectangle.
 #[derive(Component)]
 struct WellChrome {
@@ -240,6 +238,7 @@ impl Plugin for ConversationViewPlugin {
             .add_observer(create_view)
             .add_observer(close_views)
             .add_observer(activate_row)
+            .add_observer(activate_control)
             .add_systems(
                 Update,
                 (
@@ -384,32 +383,11 @@ fn project_modes(
         (&mut Node, Option<&ModePanel>, Has<QuoteBubble>, Has<MenuPanel>),
         Or<(With<ModePanel>, With<QuoteBubble>, With<MenuPanel>)>,
     >,
-    approaches: Query<(Entity, &ApproachButton, Has<InteractionDisabled>)>,
-    controls: Query<
-        (
-            Entity,
-            Has<InteractionDisabled>,
-            Has<bevy::ui::Selected>,
-            Option<&ModeButton>,
-            Option<&PoolButton>,
-            Option<&CategoryButton>,
-            Option<&ItemFilter>,
-            Has<TradeAvailable>,
-            Has<SortToggle>,
-        ),
-        Or<(
-            With<ModeButton>,
-            With<PoolButton>,
-            With<CategoryButton>,
-            With<ItemFilter>,
-            With<TradeAvailable>,
-            With<SortToggle>,
-        )>,
-    >,
+    controls: Query<(Entity, &DialogueButton, Has<InteractionDisabled>, Has<bevy::ui::Selected>)>,
 ) {
+    let session = views.session();
+    let (state, c) = (views.state(), sessions.get(session).unwrap());
     for (mut node, panel, bubble, menu) in &mut panels {
-        let session = views.session();
-        let (state, c) = (views.state(), sessions.get(session).unwrap());
         let visible = if bubble {
             state.mode == Mode::Talk && speaking.contains(session)
         } else if menu {
@@ -420,40 +398,33 @@ fn project_modes(
         };
         crate::presentation::screen_art::display_if(&mut node, visible);
     }
-    // Each approach waits half a day once tried.
-    for (entity, button, disabled) in &approaches {
-        let (_, session) = (views.root(), views.session());
-        let Some((_, npc)) = sessions.get(session).ok().and_then(|c| npcs.get(c.actor).ok()) else {
-            continue;
+    let Ok((id, npc)) = npcs.get(c.actor) else { return };
+    let merchant = catalogs.npcs[id.npc()].owns_stock;
+    for (entity, button, disabled, was_selected) in &controls {
+        use DialogueButton::*;
+        let enabled = match *button {
+            Approach(approach) => approach_ready(
+                match approach {
+                    self::Approach::Charm => npc.charmed_at,
+                    self::Approach::SmallTalk => npc.small_talk_at,
+                },
+                clock.ms,
+            ),
+            Mode(self::Mode::Buy | self::Mode::Sell) => merchant,
+            Pool(_) => matches!(state.mode, self::Mode::Sell | self::Mode::Give),
+            Placeholder => false,
+            _ => true,
         };
-        let at = match button.0 {
-            Approach::Charm => npc.charmed_at,
-            Approach::SmallTalk => npc.small_talk_at,
+        let selected = match *button {
+            Mode(mode) => state.mode == mode,
+            Pool(pool) => state.pool == pool,
+            Category(category) => state.category == category,
+            Sort => state.alphabetical,
+            Group(group) => state.item_group == Some(group),
+            Usable(party) => state.usability == Some(party),
+            _ => false,
         };
-        set_enabled(&mut commands, entity, approach_ready(at, clock.ms), disabled);
-    }
-    for (entity, disabled, was_selected, mode, pool, category, filter, trade, sort) in &controls {
-        let session = views.session();
-        let (state, c) = (views.state(), sessions.get(session).unwrap());
-        if trade {
-            let can_trade = catalogs.npcs[npcs.get(c.actor).unwrap().0.npc()].owns_stock;
-            set_enabled(&mut commands, entity, can_trade, disabled);
-        } else if pool.is_some() {
-            set_enabled(
-                &mut commands,
-                entity,
-                matches!(state.mode, Mode::Sell | Mode::Give),
-                disabled,
-            );
-        }
-        let selected = (sort && state.alphabetical)
-            || mode.is_some_and(|m| state.mode == m.0)
-            || pool.is_some_and(|p| state.pool == p.0)
-            || category.is_some_and(|c| state.category == c.0)
-            || filter.is_some_and(|f| match f {
-                ItemFilter::Group(g) => state.item_group == Some(*g),
-                ItemFilter::Usable(p) => state.usability == Some(*p),
-            });
+        set_enabled(&mut commands, entity, enabled, disabled);
         crate::presentation::retail_controls::set_selected(
             &mut commands,
             entity,
@@ -462,7 +433,67 @@ fn project_modes(
         );
     }
 }
-/// Paint labels from the native selection state; sprite controls use ControlSkin.
+
+fn activate_control(
+    event: On<Activate>,
+    buttons: Query<&DialogueButton, Without<InteractionDisabled>>,
+    view: Single<(&ConversationView, &mut DialogueState)>,
+    sessions: Query<crate::game::npcs::conversation::DialogueReadOnly>,
+    npcs: Query<&crate::game::npcs::ActorId>,
+    catalogs: Res<Catalogs>,
+    selected: Res<SelectedMember>,
+    roster: Single<&PartyRoster>,
+    art: Res<crate::presentation::main_screen::magic_view::MagicViewArt>,
+    mut commands: Commands,
+) -> Result {
+    let Ok(&button) = buttons.get(event.entity) else { return Ok(()) };
+    let (&ConversationView(conversation), mut state) = view.into_inner();
+    match button {
+        DialogueButton::Approach(approach) => commands.trigger(Sway { conversation, approach }),
+        DialogueButton::Trade => {
+            let talk = sessions.get(conversation)?;
+            let merchant = catalogs.npcs[npcs.get(talk.conversation.actor)?.npc()].owns_stock;
+            state.set_mode(if merchant { Mode::Buy } else { Mode::Give });
+        }
+        DialogueButton::Mode(mode) => state.set_mode(mode),
+        DialogueButton::Pool(pool) => {
+            if state.pool != pool {
+                state.pool = pool;
+                state.selection = None;
+            }
+        }
+        DialogueButton::Category(category) => state.category = category,
+        DialogueButton::Sort => state.alphabetical = !state.alphabetical,
+        DialogueButton::Group(group) => {
+            state.item_group = (state.item_group != Some(group)).then_some(group);
+            state.selection = None;
+        }
+        DialogueButton::Usable(party) => {
+            state.usability = (state.usability != Some(party)).then_some(party);
+            state.selection = None;
+        }
+        DialogueButton::Magic => {
+            if sessions.get(conversation)?.idle()
+                && let Some(caster) = selected.member(&roster)
+            {
+                use crate::presentation::main_screen::magic_view::{self, ViewTarget};
+                magic_view::open(
+                    &mut commands,
+                    &art,
+                    caster,
+                    false,
+                    Some(ViewTarget::Conversation(conversation)),
+                );
+            }
+        }
+        DialogueButton::Invite => commands.trigger(Invite { conversation }),
+        DialogueButton::Attack => commands.trigger(Attack { conversation }),
+        DialogueButton::Leave => commands.trigger(Leave { conversation }),
+        DialogueButton::Placeholder => {}
+    }
+    Ok(())
+}
+
 fn colour_selections(
     views: ViewScope,
     controls: Query<(Has<bevy::ui::Selected>, Has<InteractionDisabled>), With<Button>>,
