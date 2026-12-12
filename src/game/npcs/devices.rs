@@ -250,9 +250,9 @@ pub(super) fn befalls_at_a_device(
         // `GiveBirthToMonster` on each).
         DeviceAct::Births(species) => {
             if let Some((_, unborn, _)) = played.as_deref() {
-                let of_species = unborn.0.iter().filter(|one| one.monster.species == *species);
+                let of_species = unborn.0.iter().filter(|(_, one)| one.monster.species == *species);
                 let groups: std::collections::BTreeSet<i32> =
-                    of_species.filter_map(|one| one.group).collect();
+                    of_species.map(|(group, _)| *group).collect();
                 births.write_batch(groups.into_iter().map(Birth));
             }
         }

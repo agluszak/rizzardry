@@ -260,7 +260,7 @@ fn spawn_group(
     let kind = &content.species[id];
     let definition = bodies.0.get(id, bodies.1).expect("bodies load with the level");
     let (location, authored) = *next;
-    let mut members = population::roll_group(*next, (id, count), (kind, definition), rng);
+    let mut members = population::roll_group(location, (id, count), (kind, definition), rng);
     if members.is_empty() {
         return None;
     }
@@ -280,7 +280,7 @@ fn spawn_group(
         member.yaw = yaw;
     }
     if kind.unborn {
-        unborn.0.extend(members);
+        unborn.0.extend(members.into_iter().map(|member| (authored, member)));
         return None;
     }
     Some(population::spawn_group(

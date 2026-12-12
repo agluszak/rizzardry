@@ -284,7 +284,7 @@ pub fn answer(
     let kind = &spells.species[summoned.species];
     let body = level_bodies.get(summoned.species, &body_assets).unwrap();
     let member = population::Newborn::rolled(
-        (location, summoned.species, Some(authored)),
+        (location, summoned.species),
         (at, 0.0),
         (kind, body),
         &mut rng,

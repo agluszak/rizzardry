@@ -241,12 +241,11 @@ pub fn dismiss(
     commands.entity(companion).remove::<PartyMember>().insert(Disabled);
     if stands && !v.is_dead() {
         let kind = &content.species[species];
-        let mut kept =
-            Newborn::rolled((-1, species, None), (feet, facing.yaw), (kind, shape), &mut rng);
+        let mut kept = Newborn::rolled((-1, species), (feet, facing.yaw), (kind, shape), &mut rng);
         kept.conditions = conditions.clone();
         // One out cold with spent stamina stands as spent as they were.
         if conditions.exhausted() {
-            kept.vitals.stamina.current = v.stamina.current.min(kept.vitals.stamina.max);
+            kept.retained_stamina = Some(v.stamina.current);
         }
         kept.spawn(&mut commands, root, None, Some(person), &content, (navigation, &mut configs));
     }

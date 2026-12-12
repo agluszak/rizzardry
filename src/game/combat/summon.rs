@@ -67,12 +67,8 @@ pub fn summon(
     let kind = &species[id];
     let definition = bodies.get(id, &definitions).expect("bodies load with the level");
     let count = rng.roll(kind.group_size);
-    let mut members = population::roll_group(
-        (next_location, authored),
-        (id, count),
-        (kind, definition),
-        &mut rng,
-    );
+    let mut members =
+        population::roll_group(next_location, (id, count), (kind, definition), &mut rng);
     let count = members.len();
     if count == 0 {
         return;
@@ -146,7 +142,7 @@ pub fn summon(
     }
     let set = Some(SetStance { stance, at: clock.ms });
     if kind.unborn {
-        unborn.0.extend(members);
+        unborn.0.extend(members.into_iter().map(|member| (authored, member)));
         return;
     }
     population::spawn_group(
