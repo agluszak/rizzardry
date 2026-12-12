@@ -337,6 +337,34 @@ fn a_members_blast_provokes_its_foe_pays_its_points_and_flies_to_it() {
     );
 }
 
+#[test]
+fn a_target_leaving_play_does_not_cancel_other_arrivals() {
+    use crate::game::hits::{
+        definitions::{Blow, Rows},
+        effects::Strike,
+    };
+    use bevy::ecs::{entity_disabling::Disabled, system::RunSystemOnce};
+
+    let (mut app, _, _) = app();
+    let world = app.world_mut();
+    let fight = world.spawn(Battle::default()).id();
+    let gone = monster(world, fight, 3.0);
+    let remaining = monster(world, fight, 4.0);
+    let strike = Strike::new(
+        Rows::Blow(Blow { damage: 5, effects: default(), by_monster: false }),
+        default(),
+        None,
+    );
+    world.spawn(hits::Deed::flying(strike, [(gone, Some(0.1)), (remaining, Some(0.1))]));
+    world.flush();
+    world.entity_mut(gone).insert(Disabled);
+    world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(200));
+    world.run_system_once(hits::fly).unwrap();
+
+    assert_eq!(world.get::<Vitals>(gone).unwrap().health.current, 20);
+    assert_eq!(world.get::<Vitals>(remaining).unwrap().health.current, 15);
+}
+
 /// A provoked neutral group stands hostile as the action starts, before what
 /// provoked it lands; a dead monster or one under Turncoat provokes nobody.
 /// Engagement is told, and the hostile group enters the fight at once.

@@ -9,6 +9,7 @@ pub mod definitions;
 pub mod effects;
 pub mod specials;
 
+use bevy::ecs::entity_disabling::Disabled;
 use bevy::prelude::*;
 
 use crate::content::items::EquipClass;
@@ -232,7 +233,9 @@ fn land_on(
     party_reached: &mut bool,
 ) -> Result {
     for victim in victims {
-        if world.get::<crate::game::characters::Vitals>(victim).is_none() {
+        if world.get::<Disabled>(victim).is_some()
+            || world.get::<crate::game::characters::Vitals>(victim).is_none()
+        {
             continue;
         }
         effects::land(world, strike, victim, report)?;
