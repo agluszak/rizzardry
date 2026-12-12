@@ -68,8 +68,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Settle,
         (
-            collapse,
-            come_round,
+            settle_exhaustion,
             notice_the_fallen,
             notice_the_raised,
             crate::game::items::weigh.run_if(not(resource_exists::<crate::game::combat::Battle>)),
@@ -120,21 +119,13 @@ fn woken_anew(
     });
 }
 
-/// Spent stamina leaves a body out cold (retail `FatigueCharacter`,
-/// `FatigueMonster`).
-fn collapse(mut bodies: Query<(&Vitals, &mut Conditions), (Changed<Vitals>, Placed)>) {
+/// Spent stamina knocks a body out. The exhausted wake above 9.
+fn settle_exhaustion(mut bodies: Query<(&Vitals, &mut Conditions), (Changed<Vitals>, Placed)>) {
     for (vitals, mut conditions) in &mut bodies {
         let spent = vitals.stamina.max > 0 && vitals.stamina.current == 0;
         if spent && !vitals.is_dead() && !conditions.exhausted() {
             conditions.exhaust();
-        }
-    }
-}
-
-/// The exhausted come round once stamina is above 9.
-fn come_round(mut bodies: Query<(&Vitals, &mut Conditions), (Changed<Vitals>, Placed)>) {
-    for (vitals, mut conditions) in &mut bodies {
-        if conditions.exhausted() && vitals.stamina.current > COMES_ROUND_ABOVE {
+        } else if conditions.exhausted() && vitals.stamina.current > COMES_ROUND_ABOVE {
             conditions.lift(Condition::Unconscious);
         }
     }

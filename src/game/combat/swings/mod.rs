@@ -17,9 +17,9 @@ use crate::content::characters::{Attribute, Skill};
 use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arms, Grip};
 use crate::game::actors::{
-    Abilities, Against, Armour, Attributes, Backstab, BlindFighting, Block, CanFight, CanGuard,
-    HitPlaces, KnockOut, Laying, Level, Modifiers, Places, Reduction, Skills, Unaware, Unseated,
-    fatigue, reaches,
+    Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, Backstab, BlindFighting,
+    CanFight, CanGuard, HitPlaces, KnockOut, Laying, Level, Modifiers, Places, Reduction, Skills,
+    Unseated, VulnerableFromBehind, fatigue, reaches,
 };
 use crate::game::characters::{Calling, Condition, Conditions, Practise, Vitals, skill_available};
 use crate::game::difficulty::Difficulty;
@@ -518,7 +518,7 @@ fn fate(
     )>,
     targets: Query<(
         &Armour,
-        &Unaware,
+        (&ArmourParts, Has<VulnerableFromBehind>),
         Has<Unseated>,
         &Attributes,
         Has<PartyMember>,
@@ -544,7 +544,7 @@ fn fate(
         arm.rating + aim_bonus(modifiers, conditions) + attack::mode_to_hit(with.mode) + surprised
             - tired;
     let in_place = moving(member, walking, &round) && !unseated;
-    let past = if surprise.any() { unaware.0 } else { 0 }
+    let past = if surprise.any() { caught_unaware(unaware) } else { 0 }
         + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
     let agility = attack::agility_difference(agility.agility(), their_agility.agility());
     let aim = base - 5 * (armour.total - past) + agility;
@@ -651,6 +651,12 @@ fn step_in(
     Ok(Some(victim))
 }
 
+fn caught_unaware((parts, vulnerable): (&ArmourParts, bool)) -> i32 {
+    parts.0[ArmourPart::Speed].max(0)
+        + parts.0[ArmourPart::Shield].max(0)
+        + 2 * i32::from(vulnerable)
+}
+
 /// What spells and conditions add to aim, five a point.
 fn aim_bonus(modifiers: &Modifiers, conditions: &Conditions) -> i32 {
     5 * (modifiers.laid.to_hit + conditions.to_hit())
@@ -664,11 +670,16 @@ fn land(
     attackers: Query<(&Modifiers, &Conditions, &Vitals, &Attributes, Allegiances)>,
     victims: Query<(
         (&HitPlaces, &Armour, &Against, &Modifiers),
-        (&Unaware, Has<Unseated>, &Attributes, Has<PartyMember>, Has<CombatMove>),
+        (
+            (&ArmourParts, Has<VulnerableFromBehind>),
+            Has<Unseated>,
+            &Attributes,
+            Has<PartyMember>,
+            Has<CombatMove>,
+        ),
     )>,
     round: Single<&Round, With<Battle>>,
     difficulty: Res<Difficulty>,
-    blocks: Query<&Block>,
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
 ) -> Result<Option<usize>> {
@@ -678,8 +689,14 @@ fn land(
         Fate::Reached { roll, lands: true, sure } => (roll, sure),
         Fate::Astray { roll, .. } => (roll, false),
         Fate::Reached { roll, .. } => {
-            let block = blocks.get(victim)?;
-            let within = if surprise.any() { block.unaware } else { block.aware };
+            let ((_, _, _, _), ((parts, vulnerable), ..)) = victims.get(victim)?;
+            let within = if vulnerable {
+                10
+            } else if surprise.any() {
+                0
+            } else {
+                5 * parts.0[ArmourPart::Shield]
+            };
             if roll as i32 - aim <= within {
                 let sound_class = arm.sound;
                 news.write(CombatNews::Blocked { victim, sound_class });
@@ -694,7 +711,7 @@ fn land(
     let place = attack::lands_at(rng.below(100), places, arm.lands_on_party.as_ref());
     let by = attack::piercing_mode(&mut rng, with.mode, arm.loaded);
     let in_place = moving(member, walking, &round) && !unseated;
-    let past = if surprise.any() { unaware.0 } else { 0 }
+    let past = if surprise.any() { caught_unaware(unaware) } else { 0 }
         + if in_place && !attack::keeps_distance(by) { 4 } else { 0 };
     let at_place = armour.at(&places.places[place.0]) + against.0[by] - 2 * past;
     let tired = if arm.fatigue_pierces { fatigue(vitals.stamina.spent_percent()) } else { 0 };

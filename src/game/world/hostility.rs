@@ -38,14 +38,14 @@ impl Stance {
 /// member the party's, a monster its group's while something has set one
 /// and otherwise what its kind and faction make it.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[require(Loyalty)]
 pub struct Side(Stance);
 
 /// Live allegiance, including Turncoat, for rules that compare actors.
 #[derive(bevy::ecs::query::QueryData)]
 pub struct Allegiances {
     side: &'static Side,
-    loyalty: &'static Loyalty,
+    allegiance: Option<&'static Allegiance>,
+    monster: Option<&'static super::population::Monster>,
     conditions: &'static Conditions,
 }
 
@@ -54,8 +54,16 @@ impl AllegiancesItem<'_, '_> {
         self.side.now(self.conditions)
     }
 
-    pub fn loyalty(&self) -> Loyalty {
-        self.loyalty.now(self.conditions)
+    fn loyalty(&self) -> Loyalty {
+        match (self.monster, self.allegiance) {
+            (Some(monster), _) if monster.species == BYSTANDER_SPECIES => Loyalty::Bystander,
+            (_, Some(own))
+                if own.faction != UNALIGNED && !self.conditions.has(Condition::Turncoat) =>
+            {
+                Loyalty::Faction(own.faction)
+            }
+            _ => Loyalty::None,
+        }
     }
 
     pub fn standing(&self) -> Standing {
@@ -97,7 +105,7 @@ impl Side {
 
 /// The band an actor keeps to besides its side, which two monsters on
 /// different sides weigh before they quarrel (retail `MonsterHostility`).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Loyalty {
     /// Of no faction: a member or an unaligned monster.
     #[default]
@@ -105,16 +113,6 @@ pub enum Loyalty {
     Faction(i32),
     /// A bystander, who stays out of every quarrel.
     Bystander,
-}
-
-impl Loyalty {
-    /// The band it keeps to now: one under Turncoat has broken with its own.
-    pub fn now(self, conditions: &Conditions) -> Self {
-        match self {
-            Loyalty::Faction(_) if conditions.has(Condition::Turncoat) => Loyalty::None,
-            loyalty => loyalty,
-        }
-    }
 }
 
 /// The species retail keeps out of every quarrel (record 0x224): neutral to
@@ -148,15 +146,6 @@ impl Allegiance {
             npc: species.npc.is_some(),
             grudge: intelligence * intelligence * crate::game::time::MINUTE_MS,
             offence: species.offence,
-        }
-    }
-
-    /// The band its kind keeps to.
-    pub fn loyalty(&self, species: u32) -> Loyalty {
-        match self.faction {
-            _ if species == BYSTANDER_SPECIES => Loyalty::Bystander,
-            UNALIGNED => Loyalty::None,
-            faction => Loyalty::Faction(faction),
         }
     }
 
@@ -253,16 +242,10 @@ fn take_side(
 fn made(
     made: On<Insert<Allegiance>>,
     mut monsters: Query<(Option<&Allegiance>, &mut Side, Option<&GroupMember>)>,
-    mut loyalties: Query<(&Allegiance, Option<&super::population::Monster>, &mut Loyalty)>,
     groups: Query<&MonsterGroup>,
     factions: Res<Factions>,
-) -> Result {
+) {
     take_side(made.entity, &mut monsters, &groups, &factions);
-    // Only a monster's kind gives it a loyalty.
-    if let (allegiance, Some(monster), mut loyalty) = loyalties.get_mut(made.entity)? {
-        *loyalty = allegiance.loyalty(monster.species);
-    }
-    Ok(())
 }
 
 /// A member raised is the party's again, whatever had turned them as they

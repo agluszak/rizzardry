@@ -31,7 +31,6 @@ use crate::content::ui::SpriteSheet;
 use crate::game::characters::Vitals;
 use crate::game::items::Items;
 use crate::game::party::roster::PartyRoster;
-use crate::game::world::containers::Recipient;
 use crate::game::world::interaction::{
     self, Action, AttemptOn, COMPONENTS, DeviceAction, DeviceInteraction, Observation, Work,
 };
@@ -623,9 +622,9 @@ fn press(
         }
         Control::TakeToParty | Control::TakeToMember => {
             let to = match control {
-                Control::TakeToParty => Recipient::Party,
+                Control::TakeToParty => None,
                 _ => match actor {
-                    Some(actor) => Recipient::Member(actor),
+                    Some(actor) => Some(actor),
                     None => return Ok(()),
                 },
             };

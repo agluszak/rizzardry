@@ -20,7 +20,7 @@ use crate::game::magic::reach::Aim;
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster;
 use crate::game::time::GameClock;
-use crate::game::world::hostility::{Loyalty, Side, Stance};
+use crate::game::world::hostility::{Side, Stance};
 use crate::game::world::identify::{GroupMember, Identified, MonsterGroup};
 use crate::game::world::level::Level;
 use crate::game::world::navigation::{Walker, WalkerMotionConfig};
@@ -107,7 +107,6 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
             crate::game::actors::Frame { health: 20, stamina: 100 },
             Transform::from_xyz(0.0, 0.0, distance),
             Side::new(Stance::Hostile),
-            Loyalty::None,
             Walker { speed: 1.0, float_height: 0.0 },
             Combatant(battle),
             GroupMember(group),

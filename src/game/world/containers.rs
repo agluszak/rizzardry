@@ -93,14 +93,6 @@ pub(crate) fn open(
     Ok(())
 }
 
-/// Where taken items go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recipient {
-    /// The party's shared pool.
-    Party,
-    Member(Entity),
-}
-
 /// The party takes the chosen items, and how many of each, from the
 /// container it is looking through.
 #[derive(EntityEvent, Clone, Debug)]
@@ -108,7 +100,7 @@ pub struct Take {
     #[event_target]
     pub attempt: Entity,
     pub picks: Vec<(Entity, u16)>,
-    pub to: Recipient,
+    pub to: Option<Entity>,
 }
 
 /// Take the chosen items, each whole or `amount` of it, in the order asked
@@ -135,11 +127,9 @@ pub(crate) fn take(
     if !entering.is_empty() || battle.is_some() {
         return Ok(());
     }
-    let receiver = match take.to {
-        Recipient::Party => None,
-        Recipient::Member(member) if able.contains(member) => Some(member),
-        Recipient::Member(_) => return Ok(()),
-    };
+    if take.to.is_some_and(|member| !able.contains(member)) {
+        return Ok(());
+    }
     let inside = held.stowed(device);
     for &(item, amount) in &take.picks {
         let units = held.units(item);
@@ -149,31 +139,26 @@ pub(crate) fn take(
         commands.trigger(Give {
             item,
             limit: Some(amount),
-            to: receiver,
-            pool_first: receiver.is_none(),
+            to: take.to,
+            pool_first: take.to.is_none(),
             told: true,
         });
     }
     Ok(())
 }
 
-/// A looked-through container with nothing left in it is done with.
+/// An empty container's attempt is done, and an empty ground bag is gone.
 pub(crate) fn emptied(
     event: On<Remove<Stows>>,
     containers: Query<&DeviceAttempt, With<Container>>,
-    mut commands: Commands,
-) {
-    for attempt in containers.get(event.entity).iter().flat_map(|attempts| attempts.iter()) {
-        commands.entity(attempt).try_despawn();
-    }
-}
-
-/// A bag lying in the world with nothing left in it is gone.
-pub(crate) fn bag_emptied(
-    event: On<Remove<Stows>>,
     bags: Query<(), (With<Bag>, With<Lying>)>,
     mut commands: Commands,
 ) {
+    if let Ok(attempt) = containers.get(event.entity) {
+        for attempt in attempt.iter() {
+            commands.entity(attempt).try_despawn();
+        }
+    }
     if bags.contains(event.entity) {
         commands.entity(event.entity).try_despawn();
     }

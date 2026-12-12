@@ -99,7 +99,6 @@ impl Plugin for WorldPlugin {
             .add_observer(damage::leave_loot)
             .add_observer(damage::clear_the_fallen)
             .add_observer(containers::emptied)
-            .add_observer(containers::bag_emptied)
             // Resolve travel intent early; activation owns the later level swap.
             .add_systems(PreUpdate, (level::answer_travel_questions, level::travel).chain())
             .add_observer(level::suspend_physics_for_entry)

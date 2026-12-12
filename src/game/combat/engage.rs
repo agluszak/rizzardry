@@ -89,14 +89,14 @@ pub(super) fn turn_by_radius(
 ) {
     let Some(root) = level.entity() else { return };
     for (group, members, owner) in &groups {
-        let fighting: Vec<_> = monsters.iter_many(members.iter()).matched().collect();
-        let Some(&(_, allegiance, side)) = fighting.first().filter(|_| owner.0 == root) else {
+        if owner.0 != root {
             continue;
-        };
+        }
+        let fighters = || monsters.iter_many(members.iter()).matched();
+        let Some((_, allegiance, side)) = fighters().next() else { continue };
         let Some(radius) = allegiance.hostility_radius() else { continue };
-        let nearest =
-            fighting.iter().map(|&(m, ..)| places.gap(m, *party)).fold(f32::INFINITY, f32::min);
-        let sees = fighting.iter().any(|&(m, ..)| making_out.contains(m));
+        let nearest = fighters().map(|(m, ..)| places.gap(m, *party)).fold(f32::INFINITY, f32::min);
+        let sees = fighters().any(|(m, ..)| making_out.contains(m));
         if side.own() != Stance::Hostile && sees && nearest <= radius {
             commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
         }
@@ -149,11 +149,7 @@ pub(super) fn look_to_open(
     level: PlayedLevel,
     perception: aim::Perception,
     aiming: aim::Aiming,
-    fighters: Query<(
-        &Monster,
-        &crate::game::actors::arm::Arms,
-        Has<crate::game::actors::CanFight>,
-    )>,
+    bodies: Query<(&Monster, &crate::game::actors::arm::Arms, Has<crate::game::actors::CanFight>)>,
     party: Single<Entity, With<Party>>,
     places: Places,
     mut commands: Commands,
@@ -167,13 +163,17 @@ pub(super) fn look_to_open(
         return;
     }
     for (members, owner) in &groups {
-        let fighting: Vec<_> = monsters.iter_many(members.iter()).matched().collect();
-        let hostile = fighting.first().is_some_and(|(.., side)| side.own() == Stance::Hostile);
-        if owner.0 != root || !hostile || !fighting.iter().any(|&(m, ..)| making_out.contains(m)) {
+        if owner.0 != root {
             continue;
         }
-        let can_act = |&(fighter, ..): &(Entity, &Allegiance, &Side)| {
-            let (monster, reach, fit) = fighters.get(fighter).expect("a fighter is a monster");
+        let fighters = || monsters.iter_many(members.iter()).matched();
+        if !fighters().next().is_some_and(|(.., side)| side.own() == Stance::Hostile)
+            || !fighters().any(|(m, ..)| making_out.contains(m))
+        {
+            continue;
+        }
+        let can_act = |(fighter, ..): (Entity, &Allegiance, &Side)| {
+            let (monster, reach, fit) = bodies.get(fighter).expect("a fighter is a monster");
             let close = reach.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
             fit && (reach.reaches(places.gap(fighter, *party))
                 || (close && monster.body.speed > 0.0)
@@ -192,8 +192,8 @@ pub(super) fn look_to_open(
                     })
                 }))
         };
-        if fighting.iter().any(can_act) {
-            for (fighter, ..) in fighting {
+        if fighters().any(can_act) {
+            for (fighter, ..) in fighters() {
                 commands.entity(fighter).insert(ComingIn);
             }
         }
@@ -231,9 +231,7 @@ pub(super) fn join(
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
-    let leader_in_reach = |fighters: &[Entity]| {
-        let leader = fighters.iter().copied().find(|&m| leading.contains(m));
-        let Some(leader) = leader.or(fighters.first().copied()) else { return false };
+    let leader_in_reach = |leader| {
         let (monster, nature, reach) = bodies.get(leader).expect("a fighter is a monster");
         let reach =
             reach.longest().map_or(0.0, |reach| reach.metres()) + nature.stride.unwrap_or(0.0);
@@ -253,20 +251,23 @@ pub(super) fn join(
             && places.gap(m, *party) <= crate::content::species::Reach::Extreme.metres()
     };
     for (members, owner) in &groups {
-        let fighters: Vec<_> = monsters.iter_many(members.iter()).matched().collect();
-        let Some(&(.., side)) = fighters.first().filter(|_| owner.0 == root) else { continue };
-        let fighting: Vec<Entity> = fighters.iter().map(|&(m, ..)| m).collect();
+        if owner.0 != root {
+            continue;
+        }
+        let fighters = || monsters.iter_many(members.iter()).matched();
+        let Some((first, _, side)) = fighters().next() else { continue };
+        let fighting = || fighters().map(|(m, ..)| m);
         let enters = match side.own() {
             Stance::Hostile => {
-                let makes_out = fighting.iter().any(|&m| making_out.contains(m));
-                (makes_out && leader_in_reach(&fighting))
-                    || fighting.iter().any(|&m| near_in_view(m))
+                let leader = fighting().find(|&m| leading.contains(m)).unwrap_or(first);
+                (fighting().any(|m| making_out.contains(m)) && leader_in_reach(leader))
+                    || fighting().any(near_in_view)
             }
-            Stance::Neutral => fighting.iter().any(|&m| reinforcing.contains(m)),
+            Stance::Neutral => fighting().any(|m| reinforcing.contains(m)),
             Stance::Friendly => false,
         };
         if enters {
-            for fighter in fighting {
+            for fighter in fighting() {
                 commands.entity(fighter).insert(ComingIn);
             }
         }

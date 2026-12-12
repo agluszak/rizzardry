@@ -1777,7 +1777,6 @@ mod tests {
             Observer::new(identify),
             Observer::new(outfit),
             Observer::new(crate::game::world::containers::emptied),
-            Observer::new(crate::game::world::containers::bag_emptied),
         ] {
             world.spawn(observer);
         }
@@ -2066,7 +2065,7 @@ mod tests {
     /// and the looking ends when it is empty.
     #[test]
     fn items_are_taken_from_a_container() {
-        use crate::game::world::containers::{Container, Recipient, Take, take};
+        use crate::game::world::containers::{Container, Take, take};
         use crate::game::world::interaction::{AttemptOn, DeviceInteraction, Work};
         let (mut world, member, _) = party();
         world.add_observer(take);
@@ -2079,7 +2078,7 @@ mod tests {
         }
         world.flush();
         let take = |world: &mut World, picks: Vec<(Entity, u16)>| {
-            world.trigger(Take { attempt, picks, to: Recipient::Member(member) });
+            world.trigger(Take { attempt, picks, to: Some(member) });
             world.flush();
         };
         let inside = |world: &mut World| {

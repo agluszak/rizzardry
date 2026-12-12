@@ -695,7 +695,6 @@ impl Pool {
     crate::game::actors::CanFight,
     crate::game::actors::fitness::Present,
     crate::game::world::hostility::Side,
-    crate::game::world::hostility::Loyalty,
     // What it is made of.
     crate::game::actors::Abilities,
     crate::game::actors::Traits,
@@ -707,8 +706,6 @@ impl Pool {
     crate::game::actors::Skills,
     crate::game::actors::Level,
     crate::game::actors::Mastery,
-    crate::game::actors::Unaware,
-    crate::game::actors::Block,
     crate::game::actors::Resistances,
     crate::game::actors::Immune,
     crate::game::actors::ArmourParts,

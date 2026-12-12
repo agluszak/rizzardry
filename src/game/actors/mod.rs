@@ -14,8 +14,7 @@ mod stats;
 pub mod time;
 
 pub use armour::{
-    Against, Armour, ArmourPart, ArmourParts, Block, HitPlace, HitPlaces, Unaware, Unseated,
-    VulnerableFromBehind,
+    Against, Armour, ArmourPart, ArmourParts, HitPlace, HitPlaces, Unseated, VulnerableFromBehind,
 };
 pub use fitness::{CanAct, CanFight, CanGuard, Lucid, Settle, Written, settle};
 pub use modifiers::Modifiers;
