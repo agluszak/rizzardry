@@ -7,8 +7,8 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::{MagicChoice, Source};
-use crate::content::characters::Skill;
+use super::{MagicChoice, Outcome, Report, Source, pay};
+use crate::content::characters::{Realm, Skill};
 use crate::content::items::UseType;
 use crate::content::spells::{PowerChoice, SpellDefinition, Working};
 use crate::game::actors::{CanFight, KeepsAlchemy, Laid, Skills, UsableSkills};
@@ -41,8 +41,20 @@ pub fn goes_again((stamina, pool): (u32, &SpellPoints), spell: &SpellDefinition)
 pub struct Powered {
     pub power: u32,
     pub strength: Strength,
-    pub failure: u32,
-    pub quiet: bool,
+    failure: u32,
+    quiet: bool,
+}
+
+impl Powered {
+    pub fn roll(self, rng: &mut GameRng, spell: &SpellDefinition, underwater: bool) -> Outcome {
+        roll::outcome(
+            rng,
+            self.failure,
+            self.quiet,
+            underwater && spell.realm == Some(Realm::Fire),
+            spell.can_backfire(),
+        )
+    }
 }
 
 /// An instrument or gadget played too badly to sound: it tires and trains
@@ -92,6 +104,25 @@ pub struct Means<'w, 's> {
 }
 
 impl Means<'_, '_> {
+    pub(super) fn pay_and_report(
+        &self,
+        (caster, choice, spell): (Entity, MagicChoice, &SpellDefinition),
+        (power, outcome): (u32, Outcome),
+        rng: &mut GameRng,
+        commands: &mut Commands,
+    ) -> Report {
+        let stamina = self.toll(caster, choice, spell, power, rng);
+        commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
+        Report {
+            caster,
+            spell: spell.id,
+            power,
+            item: self.name(choice.castable),
+            outcome,
+            effects: vec![],
+        }
+    }
+
     pub(super) fn context(&self) -> UseContext {
         self.occasion.context()
     }

@@ -59,7 +59,7 @@ pub(super) fn cast(
     mut commands: Commands,
 ) -> Result {
     let (talk, mut conversation, mut script) = conversation.into_inner();
-    let Worked { mut report, strength, marked, .. } = worked;
+    let Worked { mut report, strength, marked } = worked;
     let Marked::Body(body) = marked else { return Ok(()) };
     let mut npc = speakers.get_mut(conversation.actor)?;
     let (level, resistances, attributes, standing) = minds.get(body)?;

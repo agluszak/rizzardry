@@ -96,19 +96,16 @@ pub enum Lack {
     Skill(Skill),
 }
 
-/// How many alike this one entity stands for, and the most that go
-/// together. Only what stacks has a count; anything else is one.
+/// How many alike this one entity stands for. Only stacks have a count.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Count {
     pub of: u16,
-    pub limit: u16,
 }
 
-/// Uses or shots left, and the most it holds.
+/// Uses or shots left. Capacity comes from the item definition.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Charges {
     pub left: u16,
-    pub full: u16,
 }
 
 /// What the party knows of an item.
@@ -260,10 +257,9 @@ pub fn make(
         Known { identified: identified || definition.auto_identify, ..default() },
     ));
     if counted {
-        item.insert(Count { of: amount.max(1), limit: u16::from(definition.stack_limit) });
+        item.insert(Count { of: amount.max(1) });
     } else if definition.quantity != QuantityKind::None {
-        let full = definition.initial_quantity.maximum() as u16;
-        item.insert(Charges { left: amount, full });
+        item.insert(Charges { left: amount });
     }
     if definition.container {
         item.insert(Bag);
@@ -514,7 +510,14 @@ impl Items<'_, '_> {
         if target == source || item != other || known.identified != theirs.identified {
             return 0;
         }
-        count.limit.max(count.of) - count.of
+        self.room_in(item.0, count)
+    }
+
+    fn room_in(&self, id: ItemId, count: &Count) -> u16 {
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.items.get(id))
+            .map_or(0, |item| space(u16::from(item.stack_limit), count.of))
     }
 
     /// How many units of an item of this definition, known or not, the
@@ -531,7 +534,7 @@ impl Items<'_, '_> {
                 let (item, count, _, known) = self.items.get(stack).ok()?;
                 (item.0 == id && known.identified == identified).then_some(count?)
             })
-            .map(|count| u32::from(count.limit.max(count.of) - count.of))
+            .map(|count| u32::from(self.room_in(id, count)))
             .sum()
     }
 
@@ -630,9 +633,14 @@ pub struct Stack {
     pub from: Entity,
 }
 
+fn space(capacity: u16, held: u16) -> u16 {
+    capacity.max(held) - held
+}
+
 fn stack(
     event: On<Stack>,
     mut stacks: Query<(&Item, &mut Count, &Known)>,
+    content: Res<Catalogs>,
     mut commands: Commands,
 ) -> Result {
     let [(item, mut onto, known), (other, mut from, theirs)] =
@@ -640,7 +648,8 @@ fn stack(
     if item != other || known.identified != theirs.identified {
         return Ok(());
     }
-    let moved = (onto.limit.max(onto.of) - onto.of).min(from.of).min(event.limit);
+    let moved =
+        space(u16::from(content.items[item.0].stack_limit), onto.of).min(from.of).min(event.limit);
     onto.of += moved;
     from.of -= moved;
     if from.of == 0 {
@@ -733,12 +742,13 @@ fn load(
     mut commands: Commands,
 ) -> Result {
     // Only what holds charges is loaded.
-    let (_, Some(&taking), _) = stock.get(event.into)? else { return Ok(()) };
+    let (&Item(target), Some(&taking), _) = stock.get(event.into)? else { return Ok(()) };
     let (&Item(id), charges, count) = stock.get(event.from)?;
     let keeps = catalog.items.get(id).is_some_and(ItemDefinition::keeps_empty);
     let stacked = count.map(|count| count.of);
     let Some(available) = stacked.or(charges.map(|from| from.left)) else { return Ok(()) };
-    let moved = available.min(taking.full.max(taking.left) - taking.left);
+    let capacity = catalog.items[target].initial_quantity.maximum() as u16;
+    let moved = available.min(space(capacity, taking.left));
     if let (_, Some(mut into), _) = stock.get_mut(event.into)? {
         into.left += moved;
     }
@@ -1631,24 +1641,16 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use enumset::EnumSet;
 
-    fn arrows(world: &mut World, of: u16, identified: bool) -> Entity {
-        world
-            .spawn((Item(ItemId(7)), Known { identified, ..default() }, Count { of, limit: 100 }))
-            .id()
-    }
-
-    fn world() -> World {
-        let mut world = World::new();
-        world.add_observer(stack);
-        world.add_observer(put);
-        world
-    }
-
     /// Alike stacks join up to the limit, the emptied one going; stacks the
     /// party knows differently stay apart.
     #[test]
     fn alike_stacks_join_up_to_the_limit() {
-        let mut world = world();
+        let (mut world, _, _) = party();
+        let arrows = |world: &mut World, of, identified| {
+            let item = new(world, ARROWS, of);
+            world.get_mut::<Known>(item).unwrap().identified = identified;
+            item
+        };
         let (quiver, more, strange) = (
             arrows(&mut world, 70, true),
             arrows(&mut world, 50, true),
@@ -2036,7 +2038,7 @@ mod tests {
         assert_eq!(world.get::<Count>(part).unwrap().of, 4);
         assert_eq!(inside(&mut world), [arrows, bow]);
         // With a full pack and pool, only what joins what they carry goes.
-        world.entity_mut(part).insert(Count { of: 97, limit: 100 });
+        world.entity_mut(part).insert(Count { of: 97 });
         for slot in 1..PACK_SLOTS {
             let spare = new(&mut world, BOW, 1);
             world.trigger(Put { item: spare, at: Place::packed(member, slot) });

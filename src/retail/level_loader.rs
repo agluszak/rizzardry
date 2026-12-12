@@ -12,7 +12,7 @@ use bevy::reflect::TypePath;
 use super::LoadError;
 use super::links::{level_entrances, level_links, teleport_arrival};
 use super::oct::read_collision;
-use super::population::{LockKind, LockRecord, read_locks, read_placements, read_world_items};
+use super::population::{LockKind, LockRecord, Population, read_state};
 use super::prop::{PROP_COLLIDABLE, Prop};
 use super::prop_loader::{
     PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
@@ -719,31 +719,24 @@ impl AssetLoader for PvlDefinitionLoader {
             },
             None => None,
         };
-        let (monsters, items, locks) = match &state {
-            Some(state) => (read_placements(state)?, read_world_items(state)?, read_locks(state)?),
-            None => (vec![], vec![], vec![]),
-        };
-        let encounters = match (&state, level_index) {
-            (Some(state), Some(index)) => {
-                let mut encounters = super::encounters::read_generators(state)?.unwrap_or_default();
-                if !encounters.generators.is_empty() {
-                    let tables = self
-                        .encounter_tables
-                        .as_ref()
-                        .map_err(|e| LoadError::Invalid(e.clone()))?;
-                    super::encounters::assign_tables(&mut encounters, tables.clone());
-                    let levels = context
-                        .read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS))
-                        .await?;
-                    encounters.limits = super::encounters::read_limits(&levels, index)?
-                        .ok_or_else(|| {
-                            LoadError::Invalid(format!("LEVELS.DBS has no row for level {index}"))
-                        })?;
-                }
-                encounters
-            }
-            _ => default(),
-        };
+        let Population { monsters, items, locks, mut encounters } = state
+            .map(|state| read_state(&state, level_index.is_some()))
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(index) = level_index
+            && !encounters.generators.is_empty()
+        {
+            let tables =
+                self.encounter_tables.as_ref().map_err(|e| LoadError::Invalid(e.clone()))?;
+            super::encounters::assign_tables(&mut encounters, tables.clone());
+            let levels = context
+                .read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS))
+                .await?;
+            encounters.limits =
+                super::encounters::read_limits(&levels, index)?.ok_or_else(|| {
+                    LoadError::Invalid(format!("LEVELS.DBS has no row for level {index}"))
+                })?;
+        }
 
         let (mut triggers, prop_triggers) = level_triggers(&sections);
         apply_locks(&mut triggers, &locks);

@@ -129,7 +129,6 @@ fn pay(
 
 /// A utility cast after payment, passed to its gameplay rule.
 pub(crate) struct Worked {
-    pub caster: Entity,
     pub report: Report,
     pub strength: Strength,
     pub marked: Marked,
@@ -169,9 +168,7 @@ pub(super) fn utility(
             return Ok(());
         }
     };
-    let Some((worked, item)) =
-        world.run_system_cached_with(work, (caster, choice, spell, marked))?
-    else {
+    let Some(worked) = world.run_system_cached_with(work, (caster, choice, spell, marked))? else {
         return Ok(());
     };
     match working {
@@ -188,7 +185,7 @@ pub(super) fn utility(
             (worked, working == Working::DivineTrap),
         )?,
     };
-    if let Some(item) = item {
+    if let Some(item) = choice.castable.item() {
         world.trigger(crate::game::items::Spend { item, amount: 1 });
     }
     Ok(())
@@ -206,7 +203,7 @@ fn work(
     >,
     mut rng: ResMut<crate::game::rng::GameRng>,
     mut commands: Commands,
-) -> Option<(Worked, Option<Entity>)> {
+) -> Option<Worked> {
     let spell = content.spells.get(spell)?;
     let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
@@ -216,31 +213,13 @@ fn work(
         }
     };
     let power = powered.power;
-    // Fire under water is quenched.
-    let quenched = spell.realm == Some(crate::content::characters::Realm::Fire)
-        && underwater.is_some_and(|state| state.camera_sway);
-    let came = super::roll::outcome(
-        &mut rng,
-        powered.failure,
-        powered.quiet,
-        quenched,
-        spell.can_backfire(),
-    );
-    let stamina = means.toll(caster, choice, spell, power, &mut rng);
-    commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
+    let came = powered.roll(&mut rng, spell, underwater.is_some_and(|state| state.camera_sway));
+    let report =
+        means.pay_and_report((caster, choice, spell), (power, came), &mut rng, &mut commands);
     for (skill, usage) in means.practice(caster, choice, spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
-    let item = choice.castable.item();
-    let report = Report {
-        caster,
-        spell: spell.id,
-        power,
-        item: means.name(choice.castable),
-        outcome: came,
-        effects: vec![],
-    };
-    Some((Worked { caster, report, strength: powered.strength, marked }, item))
+    Some(Worked { report, strength: powered.strength, marked })
 }
 
 pub fn plugin(app: &mut App) {

@@ -17,8 +17,7 @@ const LEVEL_RECORD: usize = 0xd8;
 const LEVEL_LIMITS_AT: usize = 0x3c;
 
 /// A level's generators and running state from its `.sts` `MONG` chunk.
-pub fn read_generators(state: &[u8]) -> Result<Option<Encounters>, DecodeError> {
-    let Some(data) = super::population::level_chunk(state, b"MONG")? else { return Ok(None) };
+pub(super) fn read_generators(data: &[u8]) -> Result<Encounters, DecodeError> {
     let mut bytes = Bytes::new(data);
     let version = bytes.i32()?;
     if version > 4 {
@@ -74,7 +73,7 @@ pub fn read_generators(state: &[u8]) -> Result<Option<Encounters>, DecodeError> 
             })
         })
         .collect::<Result<_, DecodeError>>()?;
-    Ok(Some(Encounters {
+    Ok(Encounters {
         limits: EncounterLimits::default(),
         budget,
         held,
@@ -82,7 +81,7 @@ pub fn read_generators(state: &[u8]) -> Result<Option<Encounters>, DecodeError> 
         default_interval,
         generators,
         ..bevy::prelude::default()
-    }))
+    })
 }
 
 pub fn assign_tables(encounters: &mut Encounters, tables: std::sync::Arc<[EncounterTable]>) {
@@ -230,7 +229,7 @@ mod tests {
         assert_eq!(tables[0].entries[0].time, EncounterTime::Night);
         assert_eq!(tables[0].entries[0].script, "Patrol.MSF");
         let state = crate::retail::population::tests::level_state(b"MONG", &mong());
-        let mut encounters = read_generators(&state).unwrap().unwrap();
+        let mut encounters = super::super::population::read_state(&state, true).unwrap().encounters;
         assign_tables(&mut encounters, tables.into());
         assert_eq!(encounters.budget, 14);
         assert_eq!((encounters.default_chance, encounters.default_interval), (60, 25));

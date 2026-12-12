@@ -27,7 +27,8 @@ pub(super) fn set(
     level: Single<&Level, With<InPlay>>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { caster, report, .. } = worked;
+    let Worked { report, .. } = worked;
+    let caster = report.caster;
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));
     if outcome != Outcome::Cast {
@@ -57,7 +58,8 @@ pub(super) fn go_back(
     assets: Res<AssetServer>,
     mut news: MessageWriter<MagicNews>,
 ) -> Result {
-    let Worked { caster, report, .. } = worked;
+    let Worked { report, .. } = worked;
+    let caster = report.caster;
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));
     if outcome != Outcome::Cast {

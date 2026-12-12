@@ -560,7 +560,8 @@ pub(crate) fn cast_at(
     (mut news, mut told): (MessageWriter<LockNews>, MessageWriter<MagicNews>),
     mut commands: Commands,
 ) -> Result {
-    let Worked { caster, report, strength, marked } = worked;
+    let Worked { report, strength, marked } = worked;
+    let caster = report.caster;
     let Marked::Attempt(attempt) = marked else { return Ok(()) };
     let (outcome, level) = (report.outcome, workings::level(strength));
     told.write(MagicNews::Done(report));

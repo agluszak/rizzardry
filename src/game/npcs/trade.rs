@@ -379,7 +379,8 @@ impl Pricing<'_, '_> {
                 };
                 let mut item = commands.entity(sold);
                 item.entry::<Known>().and_modify(|mut known| known.identified = true);
-                item.entry::<Charges>().and_modify(|mut charges| charges.left = charges.full);
+                let capacity = terms.item.initial_quantity.maximum() as u16;
+                item.entry::<Charges>().and_modify(move |mut charges| charges.left = capacity);
                 commands.trigger(Put { item: sold, at: Place::Container(q.merchant) });
                 inventory.gold += q.gold;
             }

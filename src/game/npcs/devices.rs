@@ -305,14 +305,13 @@ const MISSILE_REACH: f32 = 30.0;
 /// Shield turns it aside.
 pub(super) fn shoots(
     In(row): In<Shooting>,
-    laid: Laid,
+    mut magic: ParamSet<(Laid, Laying)>,
     level: Single<&Level, With<InPlay>>,
     definitions: Res<Assets<LevelDefinition>>,
     party: Single<(&Position, &PartyRoster)>,
     mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against)>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
-    mut laying: Laying,
     (mut effects, mut damage): (MessageWriter<TriggerEffect>, MessageWriter<Damaged>),
 ) {
     let Shooting::Shoots { from, dice } = &row;
@@ -348,14 +347,14 @@ pub(super) fn shoots(
         let place = lands_at(rng.below(100), places, None);
         let mode = AttackMode::Thrust;
         let there = armour.at(&places.places[place.0]) + against.0[mode];
-        let aside = rng.below(100) < laid.for_actor(struck).missiles;
+        let aside = rng.below(100) < magic.p0().for_actor(struck).missiles;
         let through = (rng.below(100) as i32) < 50 + mode_penetration(mode) + 5 * (10 - there);
         if aside || !through {
             continue;
         }
         let rolled = rng.roll(dice);
         if rolled > 0 {
-            damage_member(struck, &mut vitals, rolled, &mut laying, &mut damage);
+            damage_member(struck, &mut vitals, rolled, &mut magic.p1(), &mut damage);
         }
     }
 }

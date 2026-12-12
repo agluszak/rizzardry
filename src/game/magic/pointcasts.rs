@@ -117,7 +117,7 @@ pub(super) fn lure(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, strength, marked, .. } = worked;
+    let Worked { report, strength, marked } = worked;
     let Marked::Spot(at) = marked else { return };
     let (outcome, spell) = (report.outcome, &spells.spells[report.spell]);
     news.write(MagicNews::Done(report));
@@ -232,7 +232,8 @@ pub(super) fn summon(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { caster, report, strength, marked, .. } = worked;
+    let Worked { report, strength, marked } = worked;
+    let caster = report.caster;
     let Marked::Spot(at) = marked else { return };
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));

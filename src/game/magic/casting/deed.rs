@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use super::means::Means;
-use super::{Cast, MagicNews, Practice, Recast, Refused, Report, pay};
+use super::{Cast, MagicNews, Practice, Recast, Refused};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
 use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
@@ -26,7 +26,7 @@ use crate::game::magic::castable::SpellSources;
 use crate::game::magic::landed::{Bursts, Leech, LetGo, TurnsBack};
 use crate::game::magic::may::{Refusal, UseContext};
 use crate::game::magic::reach::{Aim, blast_radius, flight};
-use crate::game::magic::{Outcome, power, roll};
+use crate::game::magic::{Outcome, power};
 use crate::game::party::roster::PartyMember;
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Allegiances, Provocation};
@@ -138,10 +138,7 @@ pub fn cast(
     }
 
     // Section 4: the roll; Fire under water is quenched.
-    let quenched =
-        spell.realm == Some(Realm::Fire) && underwater.is_some_and(|state| state.camera_sway);
-    let came =
-        roll::outcome(&mut rng, powered.failure, powered.quiet, quenched, spell.can_backfire());
+    let came = powered.roll(&mut rng, spell, underwater.is_some_and(|state| state.camera_sway));
 
     // Section 5: a blind caster's spell that came off may go astray (retail
     // `CheckSpellBackfire`), unless it is aimed at the caster, of the Mental
@@ -179,18 +176,14 @@ pub fn cast(
     let spot = about.spot;
 
     // Section 7: it is paid for, whatever the roll.
-    let stamina = means.toll(caster, choice, spell, power, &mut rng);
-    commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
+    news.write(MagicNews::Done(means.pay_and_report(
+        (caster, choice, spell),
+        (power, came),
+        &mut rng,
+        &mut commands,
+    )));
     let learned = matches!(choice.castable, super::Source::Learned(_));
     let item = choice.castable.item();
-    news.write(MagicNews::Done(Report {
-        caster,
-        spell: spell.id,
-        power,
-        item: means.name(choice.castable),
-        outcome: came,
-        effects: vec![],
-    }));
     let spend = |commands: &mut Commands| {
         if let Some(item) = item {
             commands.trigger(Spend { item, amount: 1 });

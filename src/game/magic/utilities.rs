@@ -43,7 +43,7 @@ pub(super) fn identify(
     mut news: MessageWriter<MagicNews>,
     mut commands: Commands,
 ) {
-    let Worked { report, strength, marked, .. } = worked;
+    let Worked { report, strength, marked } = worked;
     let Marked::Item(target) = marked else { return };
     let hard = held.obscurity(target);
     if report.outcome == Outcome::Cast
