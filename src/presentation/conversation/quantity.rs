@@ -1,60 +1,49 @@
 //! Retail split-item presentation. This edits a quote, never inventory itself.
 use super::*;
-use crate::content::ui::TextTable;
 use crate::game::npcs::trade;
-use crate::presentation::screen_art::StringTable;
-use bevy::ecs::system::RunSystemOnce;
 use bevy::text::{EditableTextFilter, TextEdit};
 use bevy::ui_widgets::ModalDialog;
 
 #[derive(Component)]
 pub(super) struct Draft {
     view: Entity,
-    quote: TradeQuote,
-    maximum: u32,
-    unit_weight: u16,
-    remaining_price: u32,
+    conversation: Entity,
+    source: TradeSource,
 }
 #[derive(Component)]
 pub(super) struct Count;
 #[derive(Component)]
-pub(super) struct Remaining;
-#[derive(Component)]
-pub(super) struct Price;
-#[derive(Component)]
-pub(super) struct RemainingPrice;
-#[derive(Component)]
-pub(super) struct Weight(bool);
+pub(super) enum Figure {
+    Remaining,
+    Price(bool),
+    Weight(bool),
+}
 #[derive(Component)]
 pub(super) enum Control {
     Accept,
     Adjust(i32),
 }
 
-fn stack(world: &mut World, q: TradeQuote) -> Option<(crate::content::items::ItemId, u32)> {
-    let c = world.get::<Conversation>(q.conversation)?;
-    match q.offer.source {
-        TradeSource::Stock(of) => {
-            let merchant = c.actor;
-            world
-                .run_system_once(
-                    move |held: crate::game::items::Items,
-                          content: Res<crate::game::data::Catalogs>| {
-                        let shelf = trade::shelf(&held, merchant, of, &content.items)?;
-                        Some((shelf.item, shelf.units))
-                    },
-                )
-                .ok()?
-        }
-        TradeSource::Party(item) => {
-            let id = world
-                .run_system_once(move |held: crate::game::items::Items| {
-                    Some((held.id(item)?, held.units(item)))
-                })
-                .ok()??;
-            Some(id)
-        }
+fn count(input: &EditableText) -> Option<u32> {
+    (!input.is_composing()).then(|| input.value().to_string().parse().ok()).flatten()
+}
+
+fn input(world: &World, panel: Entity) -> Option<Entity> {
+    world.get::<Children>(panel)?.iter().find(|&e| world.get::<Count>(e).is_some())
+}
+
+fn split_quote(
+    In((conversation, source, quantity)): In<(Entity, TradeSource, u32)>,
+    talks: Query<DialogueReadOnly>,
+    market: trade::Pricing,
+) -> Option<(TradeQuote, crate::content::items::ItemId, u32)> {
+    let talk = talks.get(conversation).ok()?;
+    if !talk.idle() {
+        return None;
     }
+    let (offer, item, maximum, _) =
+        market.quote_split(talk.conversation.actor, source, quantity).ok()?;
+    Some((TradeQuote { conversation, offer }, item, maximum))
 }
 
 pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
@@ -62,34 +51,19 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         return;
     }
     let Some(q) = world.get::<DialogueState>(view).and_then(|s| s.quote()) else { return };
-    if world
-        .run_system_cached_with(quote_trade, (q.conversation, q.offer.source, q.offer.quantity))
-        .unwrap()
-        .is_err()
-    {
+    let Some((_, item, maximum)) = world
+        .run_system_cached_with(split_quote, (q.conversation, q.offer.source, q.offer.quantity))
+        .ok()
+        .flatten()
+    else {
         return;
-    }
-    let Some((item, maximum)) = stack(world, q) else { return };
+    };
     let item = &world.resource::<crate::game::data::Catalogs>().items[item];
     if maximum < 2 || item.class == EquipClass::Ammunition {
         return;
     }
-    let (name, image, unit_weight, class, generic) =
-        (item.name.clone(), item.image.clone(), item.weight, item.class, item.kind_name.clone());
-    let remaining_price = if maximum == q.offer.quantity {
-        0
-    } else {
-        let Ok(remaining) = world
-            .run_system_cached_with(
-                quote_trade,
-                (q.conversation, q.offer.source, maximum - q.offer.quantity),
-            )
-            .unwrap()
-        else {
-            return;
-        };
-        remaining.offer.gold
-    };
+    let (name, image, class, generic) =
+        (item.name.clone(), item.image.clone(), item.class, item.kind_name.clone());
     let assets = world.resource::<AssetServer>().clone();
     let previous_focus = world.resource::<InputFocus>().get();
     let overlay = world
@@ -105,7 +79,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         .id();
     let panel = world
         .spawn((
-            Draft { view, quote: q, maximum, unit_weight, remaining_price },
+            Draft { view, conversation: q.conversation, source: q.offer.source },
             absolute(Vec2::new(161., 148.), Vec2::new(322., 189.)),
             ChildOf(overlay),
         ))
@@ -130,9 +104,8 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     ));
     label(world, panel, &name, Vec2::new(72., 15.), 226.);
     let class_name = world
-        .get_resource::<StringTable>()
-        .and_then(|strings| world.get_resource::<Assets<TextTable>>()?.get(&strings.0))
-        .and_then(|s| s.get(1087 + u8::from(class) as usize))
+        .get_resource::<crate::game::data::Catalogs>()
+        .and_then(|c| c.strings.get(1087 + u8::from(class) as usize))
         .unwrap_or("")
         .to_owned();
     label(world, panel, "Type", Vec2::new(72., 35.), 53.);
@@ -146,12 +119,12 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     label(world, panel, &description, Vec2::new(129., 35.), 169.);
     for (y, remaining) in [(53., true), (131., false)] {
         label(world, panel, "Weight", Vec2::new(72., y), 53.);
-        let weight = label(world, panel, "", Vec2::new(129., y), 54.);
-        world.entity_mut(weight).insert((Weight(remaining), ZIndex(1)));
+        label(world, panel, "Value", Vec2::new(187., y), 53.);
+        for (x, figure) in [(129., Figure::Weight(remaining)), (244., Figure::Price(remaining))] {
+            let text = label(world, panel, "", Vec2::new(x, y), 54.);
+            world.entity_mut(text).insert(figure);
+        }
     }
-    label(world, panel, "Value", Vec2::new(187., 53.), 53.);
-    let remaining_price_label = label(world, panel, "", Vec2::new(244., 53.), 54.);
-    world.entity_mut(remaining_price_label).insert((RemainingPrice, ZIndex(1)));
     let buying = matches!(q.offer.source, TradeSource::Stock(_));
     label(
         world,
@@ -167,11 +140,8 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         Vec2::new(72., 111.),
         110.,
     );
-    label(world, panel, "Value", Vec2::new(187., 131.), 53.);
     let remaining = label(world, panel, "", Vec2::new(188., 73.), 51.);
-    world.entity_mut(remaining).insert((Remaining, ZIndex(1)));
-    let price = label(world, panel, "", Vec2::new(244., 131.), 54.);
-    world.entity_mut(price).insert((Price, ZIndex(1)));
+    world.entity_mut(remaining).insert(Figure::Remaining);
     for at in [
         Vec2::new(188., 73.),
         Vec2::new(188., 111.),
@@ -220,28 +190,23 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         let path = if answer.is_some() { "popup_confirmationbuttons" } else { "popup_splititem" };
         let button = world
             .spawn((
-                Button,
-                FocusRing,
-                TabIndex(0),
-                Pickable::default(),
-                Picture {
-                    sheet: assets.load(format!("retail://data/dialogs/{path}.sti")),
-                    frame: first,
+                crate::presentation::retail_controls::button_art(
+                    assets.load(format!("retail://data/dialogs/{path}.sti")),
                     at,
-                    bounds: Some(first),
-                },
-                ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
+                    ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
+                ),
                 ChildOf(panel),
             ))
             .observe(move |_: On<Activate>, mut commands: Commands| {
                 commands.queue(move |world: &mut World| {
                     if let Some(accept) = answer {
                         finish(world, panel, accept);
-                    } else if let Some(draft) = world.get::<Draft>(panel) {
-                        let n = (draft.quote.offer.quantity as i64 + i64::from(delta))
-                            .clamp(1, i64::from(draft.maximum))
-                            as u32;
-                        change(world, panel, n, true);
+                    } else if let Some(mut input) =
+                        input(world, panel).and_then(|e| world.get_mut::<EditableText>(e))
+                    {
+                        let n = (i64::from(count(&input).unwrap_or(1)) + i64::from(delta)).max(1);
+                        input.clear();
+                        input.queue_edit(TextEdit::Insert(n.to_string().into()));
                     }
                 });
             })
@@ -254,10 +219,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     }
     let children: Vec<_> = world.get::<Children>(panel).into_iter().flatten().copied().collect();
     for child in children {
-        let right = world.get::<Remaining>(child).is_some()
-            || world.get::<Price>(child).is_some()
-            || world.get::<RemainingPrice>(child).is_some()
-            || world.get::<Weight>(child).is_some();
+        let right = world.get::<Figure>(child).is_some();
         if let Some(mut text) = world.get_mut::<BitmapText>(child) {
             text.justify =
                 if right { bevy::text::Justify::Right } else { bevy::text::Justify::Center };
@@ -277,83 +239,28 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     );
 }
 
-fn change(world: &mut World, panel: Entity, n: u32, rewrite: bool) {
-    let Some(d) = world.get::<Draft>(panel) else { return };
-    let (q, max) = (d.quote, d.maximum);
-    if n == 0 || n > max {
-        return;
-    }
-    if let Ok(quote) =
-        world.run_system_cached_with(quote_trade, (q.conversation, q.offer.source, n)).unwrap()
-    {
-        let remaining = if max == n {
-            0
-        } else {
-            let Ok(remaining) = world
-                .run_system_cached_with(quote_trade, (q.conversation, q.offer.source, max - n))
-                .unwrap()
-            else {
-                return;
-            };
-            remaining.offer.gold
-        };
-        let mut draft = world.get_mut::<Draft>(panel).unwrap();
-        draft.quote = quote;
-        draft.remaining_price = remaining;
-        if rewrite {
-            let children: Vec<_> =
-                world.get::<Children>(panel).into_iter().flatten().copied().collect();
-            for child in children {
-                if let Some(mut input) = world.get_mut::<EditableText>(child) {
-                    input.clear();
-                    input.queue_edit(TextEdit::Insert(n.to_string().into()));
-                }
-            }
-        }
-    }
-}
 fn finish(world: &mut World, panel: Entity, accept: bool) {
     let Some(d) = world.get::<Draft>(panel) else { return };
-    let (view, mut q, maximum) = (d.view, d.quote, d.maximum);
-    if accept {
-        let Some(count) = world
-            .get::<Children>(panel)
-            .into_iter()
-            .flatten()
-            .find_map(|e| world.get::<EditableText>(*e))
-        else {
-            return;
-        };
-        if count.is_composing() {
-            return;
-        }
-        let Ok(n) = count.value().to_string().parse::<u32>() else { return };
-        if n == 0 || n > maximum {
-            return;
-        }
-        q.offer.quantity = n;
-    }
     let Some(overlay) = world.get::<ChildOf>(panel).map(ChildOf::parent) else { return };
-    if accept
-        && world
-            .query::<DialogueReadOnly>()
-            .get(world, q.conversation)
-            .is_ok_and(|talk| talk.idle())
-    {
-        let Ok(verified) = world
-            .run_system_cached_with(quote_trade, (q.conversation, q.offer.source, q.offer.quantity))
-            .unwrap()
+    if accept {
+        let (view, conversation, source) = (d.view, d.conversation, d.source);
+        let Some(n) = input(world, panel).and_then(|e| count(world.get::<EditableText>(e)?)) else {
+            return;
+        };
+        let Some((quote, ..)) =
+            world.run_system_cached_with(split_quote, (conversation, source, n)).ok().flatten()
         else {
             return;
         };
-        if matches!(q.offer.source, TradeSource::Stock(_)) {
+        if matches!(source, TradeSource::Stock(_)) {
             let party = crate::game::party::roster::the_party(world);
-            let gold = world.get::<PartyInventory>(party).unwrap().gold;
-            if gold < verified.offer.gold {
+            if world.get::<PartyInventory>(party).is_none_or(|p| p.gold < quote.offer.gold) {
                 return;
             }
         }
-        select(world, view, q.offer.source, q.offer.quantity);
+        if let Some(mut state) = world.get_mut::<DialogueState>(view) {
+            state.selection = Some(Selection::Priced(quote));
+        }
     }
     world.despawn(overlay);
 }
@@ -361,66 +268,55 @@ pub(super) fn sync(
     mut commands: Commands,
     drafts: Query<(Entity, &Draft, &ChildOf)>,
     sessions: Query<DialogueReadOnly>,
-    inputs: Query<(Ref<EditableText>, &ChildOf), With<Count>>,
-    buttons: Query<(Entity, &ChildOf, &Control, Has<InteractionDisabled>)>,
-    parties: Query<&PartyInventory, With<crate::game::party::roster::Party>>,
-    mut labels: Query<
-        (&mut BitmapText, &ChildOf, Has<Remaining>, Has<RemainingPrice>, Option<&Weight>),
-        Or<(With<Remaining>, With<Price>, With<RemainingPrice>, With<Weight>)>,
-    >,
+    inputs: Query<&EditableText, With<Count>>,
+    children: Query<&Children>,
+    buttons: Query<(&Control, Has<InteractionDisabled>)>,
+    purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
+    market: trade::Pricing,
+    content: Res<crate::game::data::Catalogs>,
+    mut labels: Query<(&mut BitmapText, &Figure)>,
 ) {
     for (panel, d, parent) in &drafts {
-        if !sessions.get(d.quote.conversation).is_ok_and(|talk| talk.idle()) {
+        let Some(talk) = sessions.get(d.conversation).ok().filter(|talk| talk.idle()) else {
             commands.entity(parent.parent()).despawn();
             continue;
-        }
-        for (input, owner) in &inputs {
-            if owner.parent() == panel
-                && input.is_changed()
-                && !input.is_composing()
-                && let Ok(n) = input.value().to_string().parse::<u32>()
-                && n != d.quote.offer.quantity
-            {
-                commands.queue(move |world: &mut World| change(world, panel, n, false));
-            }
-        }
-    }
-    for (button, parent, kind, disabled) in &buttons {
-        let Ok((panel, d, _)) = drafts.get(parent.parent()) else { continue };
-        let entered = inputs
-            .iter()
-            .find(|(_, p)| p.parent() == panel)
-            .and_then(|(input, _)| input.value().to_string().parse::<u32>().ok());
-        let valid = entered.is_some_and(|n| n > 0 && n <= d.maximum && n == d.quote.offer.quantity);
-        let enabled = match kind {
-            Control::Accept => {
-                valid
-                    && (!matches!(d.quote.offer.source, TradeSource::Stock(_))
-                        || parties.single().is_ok_and(|p| p.gold >= d.quote.offer.gold))
-            }
-            Control::Adjust(delta) => {
-                if *delta < 0 {
-                    d.quote.offer.quantity > 1
-                } else {
-                    d.quote.offer.quantity < d.maximum
+        };
+        let Ok(children) = children.get(panel) else { continue };
+        let entered = children.iter().find_map(|e| inputs.get(e).ok()).and_then(count);
+        let result = |n| market.quote_split(talk.conversation.actor, d.source, n).ok();
+        let split = entered.and_then(result);
+        let shown = split.or_else(|| result(1));
+        for &button in children {
+            let Ok((kind, disabled)) = buttons.get(button) else { continue };
+            let enabled = match kind {
+                Control::Accept => split.is_some_and(|(offer, ..)| {
+                    !matches!(d.source, TradeSource::Stock(_))
+                        || purse.as_ref().is_some_and(|p| p.gold >= offer.gold)
+                }),
+                Control::Adjust(delta) if *delta < 0 => entered.is_some_and(|n| n > 1),
+                Control::Adjust(_) => {
+                    shown.is_some_and(|(_, _, maximum, _)| entered.unwrap_or(0) < maximum)
                 }
+            };
+            set_enabled(&mut commands, button, enabled, disabled);
+        }
+        let Some((offer, item, maximum, remaining_price)) = shown else { continue };
+        let quantity = offer.quantity;
+        let remaining = maximum - quantity;
+        let unit_weight = f64::from(content.items[item].weight) / 10.;
+        for &child in children {
+            let Ok((mut text, figure)) = labels.get_mut(child) else { continue };
+            let value = match *figure {
+                Figure::Remaining => remaining.to_string(),
+                Figure::Price(left) => if left { remaining_price } else { offer.gold }.to_string(),
+                Figure::Weight(left) => {
+                    let count = if left { remaining } else { quantity };
+                    format!("{:.1}", unit_weight * f64::from(count))
+                }
+            };
+            if text.value != value {
+                text.value = value;
             }
-        };
-        set_enabled(&mut commands, button, enabled, disabled);
-    }
-    for (mut text, parent, remaining, remaining_price, weight) in &mut labels {
-        let Ok((_, d, _)) = drafts.get(parent.parent()) else { continue };
-        let value = if let Some(weight) = weight {
-            let count =
-                if weight.0 { d.maximum - d.quote.offer.quantity } else { d.quote.offer.quantity };
-            format!("{:.1}", f64::from(d.unit_weight) * f64::from(count) / 10.)
-        } else if remaining {
-            (d.maximum - d.quote.offer.quantity).to_string()
-        } else {
-            (if remaining_price { d.remaining_price } else { d.quote.offer.gold }).to_string()
-        };
-        if text.value != value {
-            text.value = value;
         }
     }
 }

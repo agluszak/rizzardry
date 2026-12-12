@@ -12,11 +12,10 @@ use crate::game::party::body::{self, PartyBody};
 use crate::game::rng::GameRng;
 use crate::game::time::GameClock;
 use crate::game::world::hostility::{self, SetStance, Stance};
-use crate::game::world::identify::MonsterGroup;
-use crate::game::world::level::{Level, PlayedLevel};
+use crate::game::world::level::{InPlay, PlayedLevel};
 use crate::game::world::navigation::{LevelNavigation, Walker, WalkerMotionConfig, feet};
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::{self, Monster, MonsterBodies, Unborn};
+use crate::game::world::population::{self, Monster, MonsterBodies, PopulationIds, Unborn};
 use crate::game::world::{ActorPose, STEP_HEIGHT};
 
 /// A summoning landing: a group of `species` comes for the summoner.
@@ -42,12 +41,12 @@ const NEAR_PARTY: [f32; 3] = [0.0, 3.0, 6.0];
 pub fn summon(
     summon: On<Summon>,
     mut commands: Commands,
-    battle: Option<Single<Entity, With<Battle>>>,
-    party: Query<(&Position, &PartyBody)>,
+    battle: Single<Entity, With<Battle>>,
+    party: Single<(&Position, &PartyBody)>,
     monsters: Query<(&Monster, ActorPose, Option<&Walker>, &Vitals)>,
-    groups: Query<&MonsterGroup>,
-    sides: Query<(&hostility::Side, &crate::game::characters::Vitals)>,
-    mut levels: Query<(Entity, &LevelNavigation, &mut Unborn, &MonsterBodies), With<Level>>,
+    ids: PopulationIds,
+    sides: Query<hostility::Allegiances>,
+    levels: Single<(Entity, &LevelNavigation, &mut Unborn, &MonsterBodies), With<InPlay>>,
     level: PlayedLevel,
     obstacles: WorldObstacles,
     definitions: Res<Assets<MonsterBody>>,
@@ -57,33 +56,24 @@ pub fn summon(
     content: If<Res<crate::game::data::Catalogs>>,
     mut news: MessageWriter<CombatNews>,
 ) {
-    let (Some(battle), Some(far)) = (battle, level.view_distance()) else { return };
+    let Some(far) = level.view_distance() else { return };
     let species = &content.species;
-    let Ok((party_at, party_body)) = party.single() else { return };
-    let Ok((root, navigation, mut unborn, bodies)) = levels.single_mut() else { return };
+    let (party_at, party_body) = *party;
+    let (root, navigation, mut unborn, bodies) = levels.into_inner();
     let eye = PartyBody::eye(party_at);
-    // The next free ids, the unborn's counted too.
-    let (next_location, authored) = population::next_ids(
-        monsters.iter().map(|(m, ..)| m.location),
-        groups.iter().map(|g| g.authored),
-        &unborn,
-    );
+    let (next_location, authored) = ids.next(root, &unborn);
     let Summon { summoner, species: id } = *summon;
     let (caller, caller_at, caller_walker, _) = monsters.get(summoner).unwrap();
     let kind = &species[id];
     let definition = bodies.get(id, &definitions).expect("bodies load with the level");
     let count = rng.roll(kind.group_size);
-    let mut members = population::roll_group(
-        (next_location, authored),
-        (id, count),
-        (kind, definition),
-        &mut rng,
-    );
+    let mut members =
+        population::roll_group(next_location, (id, count), (kind, definition), &mut rng);
     let count = members.len();
     if count == 0 {
         return;
     }
-    let stance = match sides.get(summoner).map(|(side, vitals)| side.now(vitals)) {
+    let stance = match sides.get(summoner).map(|standing| standing.stance()) {
         Ok(Stance::Friendly) => Stance::Friendly,
         _ => Stance::Hostile,
     };
@@ -152,18 +142,18 @@ pub fn summon(
     }
     let set = Some(SetStance { stance, at: clock.ms });
     if kind.unborn {
-        unborn.0.extend(members);
+        unborn.0.extend(members.into_iter().map(|member| (authored, member)));
         return;
     }
-    let (_, joined) = population::spawn_group(
+    population::spawn_group(
         &mut commands,
         root,
         members,
         (authored, set),
-        species,
+        &content,
         (navigation, &mut configs),
+        |member| {
+            member.insert(Combatant(*battle));
+        },
     );
-    for member in joined {
-        commands.entity(member).insert(Combatant(*battle));
-    }
 }

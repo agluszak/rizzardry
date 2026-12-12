@@ -10,7 +10,7 @@ use super::navigation::links::DoorLink;
 use crate::content::level::{Animation, CollisionMesh, PropModel};
 
 /// A placed prop. Its parts are children carrying [`PropPart`]; what it is
-/// stays in its level's definition, and only its [`PropMotion`] changes.
+/// comes from its level; only the moving frame and target are state.
 #[derive(Component, Debug)]
 pub struct Prop {
     /// Its place among the level's props (`LevelDefinition::props`), which
@@ -30,9 +30,9 @@ impl Prop {
     pub fn model<'a>(
         &self,
         owner: &LevelOwned,
-        definitions: &'a super::level::OwnedDefinitions,
+        definitions: &'a super::level::PlayedLevel,
     ) -> Option<&'a PropModel> {
-        definitions.of(owner)?.props.get(self.definition)
+        definitions.of(owner.0)?.props.get(self.definition)
     }
 }
 
@@ -52,13 +52,7 @@ pub fn trimesh(
 /// moving parts and their colliders; a door also gets its doorway, from its
 /// closed shape (each part at its first pose), for walkers' links while it
 /// is open.
-pub fn build_prop(
-    entity: &mut EntityCommands,
-    index: usize,
-    prop: &PropModel,
-    door: bool,
-    colliders: Vec<Option<Collider>>,
-) {
+pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, door: bool) {
     let frame = 0.0;
     let doorway = door
         .then(|| {
@@ -78,10 +72,23 @@ pub fn build_prop(
         entity.insert(doorway);
     }
     entity.with_children(|parts| {
-        for ((part_index, part), collider) in prop.parts.iter().enumerate().zip(colliders) {
+        for (part_index, part) in prop.parts.iter().enumerate() {
             let at = if part.keys.is_empty() { part.transform } else { pose(&part.keys, frame) };
             let mut part_entity = parts.spawn((PropPart { part: part_index }, at));
-            let Some(collider) = collider else { continue };
+            // Only a camera-facing walk-through sprite has no fixed shape.
+            if prop.face_camera && !prop.collidable {
+                continue;
+            }
+            let collider = match trimesh(&part.collision, TrimeshFlags::empty()) {
+                Ok(collider) => collider,
+                Err(error) if prop.collidable => {
+                    panic!("solid prop {} has no collider: {error:?}", prop.name)
+                }
+                Err(error) => {
+                    warn!("walk-through prop {} has no collider: {error:?}", prop.name);
+                    continue;
+                }
+            };
             // Parts with a path can move (doors, lifts).
             let body = if part.keys.is_empty() { RigidBody::Static } else { RigidBody::Kinematic };
             part_entity.insert((body, collider));
@@ -141,10 +148,10 @@ pub fn pose(keys: &[Transform], frame: f32) -> Transform {
 
 /// Move props toward their target frame on the simulation step, carrying
 /// their parts (and the parts' colliders) along the authored paths.
-pub fn animate_props(
+pub(super) fn animate_props(
     time: Res<Time>,
-    definitions: super::level::OwnedDefinitions,
     mut props: Query<(&Prop, &LevelOwned, &mut PropMotion, &Children)>,
+    definitions: super::level::PlayedLevel,
     mut parts: Query<(&PropPart, &mut Transform)>,
 ) {
     for (prop, owner, mut motion, children) in &mut props {
@@ -159,11 +166,11 @@ pub fn animate_props(
             (motion.frame - step).max(motion.target)
         };
         for child in children {
-            if let Ok((part, mut transform)) = parts.get_mut(*child)
-                && let Some(keys) = model.parts.get(part.part).map(|p| &p.keys)
-                && !keys.is_empty()
-            {
-                *transform = pose(keys, motion.frame);
+            if let Ok((part, mut transform)) = parts.get_mut(*child) {
+                let keys = &model.parts[part.part].keys;
+                if !keys.is_empty() {
+                    *transform = pose(keys, motion.frame);
+                }
             }
         }
     }

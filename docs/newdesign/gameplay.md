@@ -1,0 +1,200 @@
+# Gameplay redesigns
+
+## Monster population
+
+Story arrivals now belong to their origin level and reserve distinct numbers
+within each ready batch. Encounter and summon paths still need one common
+allocator if they can allocate in the same step.
+
+Create the group entity on its origin level when requested. Allocate a body
+entity before birth wherever another actor or script can already refer to it.
+In the Sea Caves, a script starts with a named NPC, inspects its body's birth
+cycle, follows its group and wakes that group. A vector of anonymous placements
+cannot answer that query. Keep dormant bodies addressable through their
+relationships while excluding them from combat, perception and normal picking.
+Birth activates the existing group and members once; an asset becoming ready
+satisfies a prerequisite on those same entities. Travel cannot redirect the
+request. A species-wide birth command visits every matching group on its level.
+
+Use Bevy's default query filters for bodies whose whole gameplay presence is
+dormant. Register the birth marker as a disabling component at plugin setup.
+Combat, picking and perception then omit dormant bodies by default. The named
+NPC lookup opts in with Allow for that marker, and birth selects With that
+marker. Entity identity and group relationships survive. Removing the marker
+from the existing body makes normal queries include it once the structural
+change is applied. Disabling a group alone leaves its bodies individually
+queryable. Apply the marker to each body that must be excluded. An actor
+who merely sleeps or is unconscious must still be targetable under the
+applicable rules and belongs in the conditions model.
+[Bevy entity disabling](https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/entity_disabling.rs.html)
+
+### Identity and ordering
+
+Keep stable entity relationships for script bindings, membership and leadership.
+Preserve authored addresses at the script boundary. A body's placement number
+also contributes to its leadership rank: higher location breaks a tie at equal
+species level. Preserve the value needed by that rule, including for generated
+bodies. Reserve any needed range once on the origin level, across creation paths.
+
+Give the origin level one **placement number allocator** for generated bodies
+and groups. Bevy's Commands::spawn_empty allocates an Entity immediately and
+queues its insertion. That lets the caller refer to the same entity before any
+query can see it. Follow that separation for the retail numbers that gameplay
+actually uses. Reserve the group's number and the range of body locations in
+one mutable borrow on the level, after accepting the spawn count. Two arrivals
+in one system invocation see successive reservations even with every spawn
+still queued. Populate authored numbers first. On restore, recover the next
+reservation from saved allocation state if previous reservations must survive
+despawn; establish retail number reuse before choosing that persistence rule.
+Use Entity for runtime links. This replaces max scans in story arrival, summon,
+encounter and point casting and the encounter's private advancing pair.
+[Bevy command implementation](https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/system/commands/mod.rs.html) · [Population allocation](../../src/game/world/population.rs)
+
+Each targeting rule owns its ordering. Normal cursor picking takes the nearest
+selectable live model, retaining the first encountered at equal distance.
+Automatic party target selection compares candidate state, then reach, then
+distance. Its comparator leaves exact ties equal. Neither establishes a
+universal placement-number sort for spells. Verify each spell selector before
+changing its observable ordering. Check repeated birth, an NPC referenced before
+birth, and equal-level leader succession with distinct location numbers.
+[Decomp paths and boundary cases](retail-evidence.md#monster-groups-and-targeting)
+
+## Melee swings
+
+An attack spawns a swing, queues aiming, fate, guarding, landing, hitting and
+settlement, despawns the swing, then queues the next swing. A damage deed links
+back through `BlowOf`; its observer writes `Blew` onto the swing. Razor Cloak
+uses a second return path through `AnswerTo` and `Answered`.
+[Swing resolution](../../src/game/combat/swings/mod.rs)
+
+Keep turn scheduling, target selection and the next attack moment. When an
+attack comes due, resolve its swings in sequence. For each, read the live actor
+and target, calculate aim, select the actual defender after interception, apply
+the blow, resolve retaliation, and accumulate what happened. Give the shared
+hit rule a synchronous entry point returning the effects actually dealt. A
+redirected target and returned damage belong in local variables. Emit outcomes
+for reporting and other domains after the corresponding changes.
+
+Rewrite the whole path from `swing_again` through settlement. Recheck the
+attacker, target and ammunition between swings. Preserve a guarded hit, the
+separately reported retaliation, and termination when the target dies or the
+last shot is spent.
+
+## Actor fitness
+
+A strike currently reads target Vitals and attacker CanFight, which can reflect
+different points in the same moment. Recheck live eligibility between swings.
+Replace blanket change replay on wake only after the remaining derivations have
+defined their inputs and initialization.
+
+## Story execution
+
+Evaluate conditions as the sequence reaches them. A fact write and any immediate
+consequences must be visible to the next row. A nested fact runs before the caller
+resumes; genuinely delayed rows retain their subject and location. In the Astral
+Dominae acquisition sequence, preserve the order between clearing the scheduled
+item and deciding whether the retrieval quest is still active.
+[Retail evidence](retail-evidence.md)
+
+## Dialogue endpoints
+
+`NpcActors` bundles name lookup, time, level, party membership, monster
+conditions, position and device speakers. Its availability check can succeed
+through a member, body or device but returns only a boolean. Subsequent code
+has to discover the relevant endpoint again. [NPC access](../../src/game/npcs/access.rs) ·
+[Conversation actions](../../src/game/npcs/conversation/acts.rs)
+
+At admission, resolve both the persistent person and the endpoint through which
+the party reached them. Apply admission rules for that member, body or device
+and retain the endpoint on the conversation. Disposition, script identity and
+trade history belong to the person. Turning toward the party concerns a body.
+A word reply needs the conversation and its script. Use the existing person
+relationships and give endpoint disappearance an explicit dialogue outcome,
+verified against the interruption rules. Rewrite admission and the ongoing dialogue operations together, removing
+the superseded accessor.
+
+## Character advancement
+
+The level-up draft still clones actor components and uses a change-tick check to discard stale previews. [Draft implementation](../../src/game/characters/draft.rs)
+
+Keep the draft entity for the lifetime of the player's choice. Link it to the
+member and store the chosen profession, allocations and spell picks. Use one
+progression rule to evaluate those choices against the member's current state.
+The UI previews its result. Acceptance validates the choices again, applies the
+earned changes once, teaches the spells and announces the advancement so that
+equipment such as the omnigun can respond. If the underlying member changed,
+acceptance must preserve that newer state. Cancellation simply ends the draft.
+
+Rewrite profession switching, allocation, spell selection, preview and acceptance
+together. Remove the remaining actor copies and tick-based reconciliation.
+New-character creation owns a character with no prior member. Share progression
+formulas where they agree. Check a profession switch after points are spent,
+cancellation after picking a spell, and acceptance of the paired portal spells.
+
+### What preview and acceptance must agree on
+
+Evaluate the profession choice first. Continuing a profession pays down
+attribute debt; switching applies the new minimums and seeds profession skills.
+Crossing the first caster level can grant book training. Keep this intermediate
+training available to spell eligibility: the rule distinguishes book and realm skills before this level's freely allocated points, including
+their effective levels, from the profession and caster levels being previewed.
+Evaluate learning on that basis and refund tentative picks that lose eligibility.
+Cap available picks at the number of eligible spells. Changing profession discards the old tentative allocations and
+picks and evaluates the new choice from the member again.
+
+Acceptance checks whether the member can still advance, the profession is
+available, the allocations are legal and every chosen spell is still eligible
+and payable. Remaining points block acceptance only while a legal increase is
+available. If a choice has become invalid, keep the member untouched and return
+the reason to the draft. On success, teach each earned spell once, preserve
+current health and stamina as maxima change, and announce advancement after
+writing the result. A preview needs values to render; it never needs to spawn
+a learned-spell entity. [Profession and acceptance rules](../../src/game/characters/draft.rs)
+
+## Hostility
+
+A group's temporary stance is written to its members as Side, recomputed on
+membership or faction changes, and combined with Loyalty and Conditions into
+Standing. Provocation uses underlying allegiance while targeting needs effective
+standing. Death preserves the side an actor was on when it died. These are
+three different questions. [Hostility rules and propagation](../../src/game/world/hostility.rs)
+
+Keep allegiance on the actor, reputation with the faction and the timed grudge
+on the group. A cohesive read-only query follows membership and applies the
+group override or faction default to answer which side an actor belongs to.
+For the disposition between two actors, apply their personal conditions and
+loyalties. Record the historical side at death where subsequent rules need it.
+The group owns its stance timestamp and uses its species Intelligence for
+expiry. Preserve an individual disposition where the body resists group changes.
+A leader that preserves hostility can prevent the group change itself.
+A successful group change can reach its encounter leader and allied groups.
+Represent these links in the group model and retain the scope of the retail
+operation. Apply sight and target consequences to groups actually affected.
+
+Replace propagation writers and their combat, targeting and dialogue readers
+together. A newcomer can read its group stance directly. Distinguish the group change
+from each affected body’s combat response. Verify how a turned monster in a provoked group is
+treated when it dies and when it is raised, including which side counts for
+faction attribution.
+
+Bevy visibility separates the authored visibility choice, the result of
+hierarchy propagation and the outcome of checks by views. In particular,
+visibility to *some* view cannot answer whether one specific camera sees an
+object. Apply that distinction to hostility. A group's stance and a member's
+individual override can produce one effective allegiance per member. Whether
+actor A may attack B still requires both subjects. A combatant changing sides
+can change who may attack it even if the would-be attackers have changed no
+components. Keep pairwise decisions at target selection. If broad AI searches
+eventually need indexed sides, publish effective allegiance with a defined
+refresh point. The death rule reads the current side at death and records it
+once. Subsequent group changes must leave that attribution intact.
+[Bevy visibility implementation](https://docs.rs/bevy_camera/0.20.1/src/bevy_camera/visibility/mod.rs.html)
+
+## Party activity
+
+[Freedom](../../src/game/freedom.rs) governs ordinary movement and world actions.
+Preserve the exceptions: camp allows some utility magic, closing dialogue already
+releases ordinary world actions, and a travel question must be able to authorize
+its own transition. Advancement still treats closing dialogue differently; verify
+the intended behavior before sharing that rule. Keep footing and dialogue
+readiness as inputs to the spell rule.

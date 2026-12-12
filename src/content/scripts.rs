@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
+use super::factions::Stance;
+
 /// A place a script names.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptPlace {
@@ -33,14 +35,6 @@ pub enum ScriptCondition {
     Random(u32),
 }
 
-/// How a script says a group stands toward the party.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScriptStance {
-    Neutral,
-    Hostile,
-    Friendly,
-}
-
 /// One command of a script.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptStep {
@@ -67,13 +61,22 @@ pub enum ScriptStep {
     },
     Else,
     EndIf,
-    Disposition(ScriptStance),
+    Disposition(Stance),
     Trigger(String),
     /// Wait so many seconds.
     Delay(f32),
-    /// An animation, a sound, the camera or a death played out: told to
-    /// the screen as the command was written.
-    Show(String),
+    /// An animation played once.
+    Cycle {
+        name: String,
+        waits: bool,
+    },
+    /// A sound heard from where it stands: its file, and how loud of 127.
+    Sound {
+        path: String,
+        volume: f32,
+    },
+    /// The party turns to look at it.
+    LookHere,
     /// It is gone from the level.
     Vanish,
     /// One of the story's named happenings.
@@ -116,7 +119,7 @@ pub struct MonsterScript {
     /// Where each label is, by its name in capitals.
     pub labels: HashMap<String, usize>,
     /// The orders it ends with, if it has any.
-    pub orders: Option<StandingOrders>,
+    pub orders: Option<std::sync::Arc<StandingOrders>>,
 }
 
 const DIRECTIONS: [&str; 8] =
@@ -126,65 +129,43 @@ impl MonsterScript {
     /// Read a script's text (retail `ProcessScript`'s commands). A line that
     /// is no command is passed over, as the original passes it over.
     pub fn parse(text: &str) -> Self {
-        // Labels first, so a jump may go forward: where each would stand
-        // among the commands before the orders.
-        let lines: Vec<Vec<&str>> = text
-            .lines()
-            .map(|line| line.split_whitespace().collect::<Vec<_>>())
-            .filter(|words| !words.is_empty())
-            .collect();
-        let command = |words: &[&str]| words[0].to_ascii_uppercase();
-        let is_label = |words: &[&str]| words.len() == 1 && words[0].ends_with(':');
-        let mut labels = HashMap::new();
-        let mut at = 0;
-        for words in &lines {
-            if command(words) == "BEGINORDERS" {
-                break;
-            }
-            if is_label(words) {
-                labels.insert(command(words).trim_end_matches(':').to_owned(), at);
-            } else if Self::step(words, &HashMap::new(), 0).is_some() {
-                at += 1;
-            }
-        }
-        let mut script = Self { labels, ..default() };
-        let mut ordering = false;
-        for words in &lines {
-            let word = command(words);
-            if ordering {
-                let orders = script.orders.get_or_insert_default();
+        let mut script = Self::default();
+        let mut jumps = Vec::new();
+        for line in text.lines() {
+            let words: Vec<_> = line.split_whitespace().collect();
+            let Some(first) = words.first() else { continue };
+            let word = first.to_ascii_uppercase();
+            if let Some(orders) = &mut script.orders {
                 if word == "ENDORDERS" {
                     break;
                 }
-                Self::order(orders, &word, &words[1..]);
+                Self::order(std::sync::Arc::make_mut(orders), &word, &words[1..]);
             } else if word == "BEGINORDERS" {
-                ordering = true;
-                script.orders.get_or_insert_default();
-            } else if !is_label(words)
-                && let Some(step) = Self::step(words, &script.labels, script.steps.len())
-            {
+                script.orders = Some(Default::default());
+            } else if words.len() == 1 && word.ends_with(':') {
+                script.labels.insert(word.trim_end_matches(':').to_owned(), script.steps.len());
+            } else if let Some(step) = Self::step(&word, &words[1..]) {
+                let at = script.steps.len();
+                if matches!(step, ScriptStep::Goto(_)) {
+                    jumps.push((at, words.get(1).copied()));
+                }
                 script.steps.push(step);
             }
+        }
+        for (at, label) in jumps {
+            let to = label.and_then(|label| script.labels.get(&label.to_ascii_uppercase()));
+            script.steps[at] = ScriptStep::Goto(to.copied().unwrap_or(at + 1));
         }
         script
     }
 
-    /// The command a line is, as the step it would be at `at`.
-    fn step(words: &[&str], labels: &HashMap<String, usize>, at: usize) -> Option<ScriptStep> {
-        let word = words[0].to_ascii_uppercase();
-        let argument = words.get(1).copied();
+    fn step(word: &str, words: &[&str]) -> Option<ScriptStep> {
+        let argument = words.first().copied();
         let place = || argument.map(ScriptPlace::named);
         let waits = !words.iter().any(|word| word.eq_ignore_ascii_case("NOBLOCK"));
         let quote = argument.and_then(|quote| quote.parse::<u16>().ok());
-        Some(match word.as_str() {
-            // A label that is nowhere goes nowhere: the step ends, and the
-            // script carries on from the next line.
-            "GOTO" => ScriptStep::Goto(
-                argument
-                    .and_then(|label| labels.get(&label.to_ascii_uppercase()))
-                    .copied()
-                    .unwrap_or(at + 1),
-            ),
+        Some(match word {
+            "GOTO" => ScriptStep::Goto(0), // resolved after all labels are known
             "WALKTO" => ScriptStep::WalkTo { place: place()?, waits },
             "FACE" => ScriptStep::Face(place()?),
             "TELEPORT" => ScriptStep::Teleport(place()?),
@@ -192,23 +173,32 @@ impl MonsterScript {
             "NPCINTERACTION" => ScriptStep::Talk { quote },
             "IF" => {
                 let negated = argument.is_some_and(|word| word.eq_ignore_ascii_case("NOT"));
-                let asked = if negated { words.get(2).copied() } else { argument };
+                let asked = if negated { words.get(1).copied() } else { argument };
                 ScriptStep::If { condition: asked.and_then(condition), negated }
             }
             "ELSE" => ScriptStep::Else,
             "ENDIF" => ScriptStep::EndIf,
             "DISPOSITION" => {
                 ScriptStep::Disposition(match argument?.to_ascii_uppercase().as_str() {
-                    "DISP_NEUTRAL" => ScriptStance::Neutral,
-                    "DISP_HOSTILE" => ScriptStance::Hostile,
-                    "DISP_FRIENDLY" => ScriptStance::Friendly,
+                    "DISP_NEUTRAL" => Stance::Neutral,
+                    "DISP_HOSTILE" => Stance::Hostile,
+                    "DISP_FRIENDLY" => Stance::Friendly,
                     _ => return None,
                 })
             }
             "TRIGGER" => ScriptStep::Trigger(argument?.to_owned()),
             // Retail scales the number by a thousandth.
             "DELAY" => ScriptStep::Delay(argument?.parse::<f32>().ok()? / 1000.0),
-            "CYCLE" | "PLAY" | "LOOKHERE" | "DIE" => ScriptStep::Show(words.join(" ")),
+            "CYCLE" => ScriptStep::Cycle { name: argument?.to_ascii_uppercase(), waits },
+            "DIE" => ScriptStep::Cycle { name: "DIE".into(), waits: false },
+            // Retail reads a volume, then how far it carries, then the file,
+            // whose name may have spaces.
+            "PLAY" => {
+                let volume = argument?.parse::<f32>().ok()?;
+                let path = words.get(2..)?.join(" ").replace('\\', "/").to_lowercase();
+                ScriptStep::Sound { path, volume }
+            }
+            "LOOKHERE" => ScriptStep::LookHere,
             "DISAPPEAR" | "FADEOUT" => ScriptStep::Vanish,
             "DOACTION" => ScriptStep::DoAction(argument?.to_ascii_uppercase()),
             "END" => ScriptStep::End,

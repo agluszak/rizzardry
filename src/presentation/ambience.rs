@@ -13,7 +13,7 @@ use crate::presentation::PresentationRng;
 
 use super::environment::LevelAppearance;
 use crate::content::level::{AmbientSoundModel, LevelGeometry};
-use crate::game::world::level::SetAside;
+use crate::game::world::level::{Level, SetAside};
 use crate::presentation::party_view::PartyCamera;
 
 /// The inner part of the radius heard at full loudness.
@@ -35,7 +35,10 @@ pub struct AmbiencePlaced;
 
 pub fn place_ambient_sounds(
     mut commands: Commands,
-    levels: Query<(Entity, &LevelAppearance), Without<AmbiencePlaced>>,
+    levels: Query<
+        (Entity, &LevelAppearance),
+        (With<Level>, Without<AmbiencePlaced>, Without<crate::game::world::level::Destination>),
+    >,
     geometry: Res<Assets<LevelGeometry>>,
 ) {
     for (root, level) in &levels {
@@ -77,7 +80,7 @@ pub fn play_ambient_sounds(
     mut commands: Commands,
     time: Res<Time>,
     assets: Res<AssetServer>,
-    listener: Query<&GlobalTransform, With<PartyCamera>>,
+    listener: Single<&GlobalTransform, With<PartyCamera>>,
     levels: Query<(&LevelAppearance, Option<&crate::game::world::triggers::LevelState>)>,
     geometry: Res<Assets<LevelGeometry>>,
     mut emitters: Query<(
@@ -92,7 +95,6 @@ pub fn play_ambient_sounds(
     master: Option<Res<bevy::audio::GlobalVolume>>,
     mut rng: ResMut<PresentationRng>,
 ) {
-    let Ok(listener) = listener.single() else { return };
     let ear = listener.translation();
     for (entity, mut emitter, at, owner, playing, sink, settings) in &mut emitters {
         let Ok((appearance, state)) = levels.get(owner.parent()) else { continue };

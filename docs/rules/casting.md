@@ -147,6 +147,12 @@ the realm that is most short first (retail `RecalculateRealmSpellPoints`,
 maximum less what has been spent, so a drop in the maximum leaves a deficit
 that a later rise does not refill.
 
+The maximum is a figure of the actor's (`SpellPoints`), written by its own
+system as the spells learned, the level, Piety or the skills change; nothing
+works it out as it reads it. A spell learned carries its realm and cost,
+read from the spell as it is learned (`LearnedSpells`), so neither the
+figure nor whether a realm's skill is open looks the spell up again.
+
 **Auto power** is chosen for the aimed victim, never above what is affordable
 (retail `ChooseSpellPowerLevelForTarget`):
 
@@ -351,17 +357,16 @@ such, once; a quiet use is not told twice.
 
 ### The aim of a blind caster
 
-A blind caster's aim goes astray (retail `CheckSpellBackfire`): unless the
-spell is aimed at themselves, is of the Mental realm, is Rocket Blast, is a
-reflection or an auto recast, a Blind caster who does not have the Effective
-While Blind trait (a monster: is not a Monk) has a 20 percent chance that the
-aim is changed. A member with the trait escapes it with chance 50 scaled by
+A blind caster's aim goes astray (retail `CheckSpellBackfire`): once a
+spell has come off, unless it is aimed at the caster, is of the Mental realm,
+is Rocket Blast, is a reflection or an automatic recast, a Blind caster has a
+20 percent chance that the aim is changed. A member with the trait escapes it with chance 50 scaled by
 profession level, the rest of the time it is the same 20 percent. If it goes
 astray, a spell aimed at one body, a friend or a group takes a random other
 body in the fight (members and monsters alike, not the caster; for a group
 spell, that body's whole group or the party); a cone, a blast or a point
 spell goes to a random spot within the spell's reach of the caster. The
-player is told. The Rust code has no such rule (see *Open questions*).
+player is told.
 
 ## 5. Whom it reaches
 
@@ -377,7 +382,7 @@ then the monsters as they joined it.
 | --- | --- |
 | the caster | the caster |
 | a friend | the body aimed at, if it is the caster or a friend, and reached |
-| the party | every member of the party (the dead too: the rows decide) |
+| the party | every member of the party (the dead too: the rows decide); cast by a member, also the monsters on the party's side within the spell's radius plus 1 m of the party |
 | an enemy | the foe aimed at; or, aimed "ahead", the foe reached whose direction from the caster's eye is nearest to the way the caster faces, the nearer of two equal; a foe must be reached |
 | an enemy group | the foe aimed at, then every other of its group, reached or not (`PopulateSpellTargetMarkers`) |
 | a cone | every living body but the caster, reached, inside the cone toward the aimed foe |
@@ -758,13 +763,13 @@ practice even if it fizzles.
 - **Light, Detect Secrets, X-Ray, Chameleon, Shadow Hound, Magic Screen,
   Missile Shield, Armorplate, Enchanted Blade** and the others that only lay
   a spell on the party: each is an *Enchant* row (section 6) with what it
-  adds in [actors](actors.md): Armorplate armour `ceil(power/2)` boosted;
+  adds in [actors](actors.md): Armorplate armour against being pierced `ceil(power/2)` boosted;
   Enchanted Blade to-hit the same; Bless armour and to-hit `2` boosted;
-  Armormelt `-power` armour; Magic Screen `4*power + 7` resistance in every
+  Armormelt `-power` armour against being pierced; Magic Screen `4*power + 7` resistance in every
   realm; Element Shield `7*power` in Fire, Water, Air, Earth; Soul Shield
   `10*power` in Mental and Divine; Missile Shield `(power + 5) * 5` percent
   missile deflection; Superman `5*power` to every attribute; Haste `10*power`
-  Speed and `0.1*power` of stride; Body of Stone `power` armour and `8*power`
+  Speed and `0.1*power` of stride; Body of Stone `power` armour against being pierced and `8*power`
   percent damage cut, at most 100; Chameleon `power` against being seen. Light,
   Detect Secrets and X-Ray have no number in the game's rules: they change what
   the party sees. Shadow Hound lets the party see every monster in its line of
@@ -781,8 +786,13 @@ practice even if it fizzles.
 - **Sonic Boom and Alarm** also startle: monster groups within `30 m * power +
   50 m` of the spot take notice of the noise (retail `AlertMonsterGroupsToNoise`).
   The Rust code has no such rule (see *Open questions*).
-- **Spells with no row**: Rout, Dispel Undead, Death Curse and Booze are in the
-  original's spell list but have no row in the table; they cannot be cast.
+- **Rout** and **Alarm** frighten as Sonic Boom does; **Dispel Undead**
+  harms and one time in two tries to paralyze; **Rocket Blast** harms.
+- **Booze** does one of five things by a roll: nauseates 40, restores
+  stamina by its dice 40, puts to sleep 10, hexes 5, lays Superman 5 in a
+  hundred.
+- **Death Curse** has no row: it does nothing in the original either (its
+  effect is "not implemented" there).
 
 ## 9. Where member and monster differ
 
@@ -818,6 +828,43 @@ from the original. **Missing**: the original has a rule the Rust lacks.
 **Unknown**: looked at, not settled. Retail lines are in the decompilation's
 `src/wiz8/local_code/` unless another directory is named; Rust lines are in
 `src/game/`.
+
+### Changed by the rebuild (2026-11-17)
+
+What the player sees differently since the cast became an entity, each as
+the original has it:
+
+- **Victims are taken in the original's order**: the members by seat, then
+  the monsters as placed, not as they joined the fight.
+- **A member's blast, group or cone spell outside a fight** takes the
+  hostile monsters it reaches. The spells aimed at enemies that may be cast
+  outside one are Sonic Boom and Rocket Blast (a blast) and the thrown
+  weapons' group spells (121 to 128); before, they were refused for want of
+  a foe. *Defect* 19's fallback (any monster, when none is hostile) is still
+  not done.
+- **A friend outside the fight** may be aimed at.
+- **A blind caster's spell gone astray** goes where it strays: at a body
+  picked at random (members, then the monsters in the fight as placed;
+  `PickBackfireTarget`) whoever it is, and a cone or blast at the spot it
+  scatters to. Before, one at a body not of the right side, and every cone
+  and blast, quietly stayed as aimed.
+- **A group spell turned back** comes from the group's leader.
+- **The cone** takes off both bodies' radii and rounds down (retail
+  `TargetInRangeAndArcs`), and measures from where it goes off to the
+  body's centre; a cone reflected back is the same cone.
+- **While talking with someone** only Charm and Mindread may be cast; the
+  dialogue casts them under the camp flag (`RequestNpcSpellService3`,
+  `RequestNpcSpellService41`), and both are usable while camped.
+- **Boiling Blood's bursts land one after another**: a body an earlier
+  explosion killed is not taken in by a later one. Retail takes every
+  explosion's victims before any lands (`FinishSpellEffect`,
+  `Magic.cpp:796-826`); a dead body takes nothing more either way.
+- **Eye for an Eye** is told on its own, after the cast's own lines; with
+  bursts, after theirs. A reflection alone does not count as the cast
+  affecting anyone for practice (`SpellAffectedTarget`, `Magic.cpp:2668`).
+- **Open**: what may be cast while looting a container a lock guarded. The
+  game counts it as work at the lock (only Knock-Knock); the decomp does not
+  say.
 
 ### Defects
 
@@ -870,27 +917,34 @@ into the sections above.
     `foes_reached`). It needs a monster that is not a foe to be aimable
     outside a fight, and a blast and an all-enemies spell with a recipients
     rule that takes monsters only, not the party.
+35. **A negative caster level's strength.** Checked (`Magic.cpp:95`, `:2854`):
+    the original passes the caster's total caster level, which is negative for
+    one following a profession that cannot cast (or not yet), into
+    `GetSpellDifficulty`'s unsigned figure. It wraps, and the sum overflows
+    past the largest int: for -1 and -2 that reads as negative and is held at
+    0, but for -3 and -4 a power-1 cast of a spell of cost and level at most 1
+    lands on the largest int, a strength near two billion. The game gives a
+    negative caster level no strength at all, the original's result for -1
+    and -2 (`magic/power.rs` `strength`).
 
 ### Missing
 
-20. **A blind caster's aim** (`CheckSpellBackfire`, `Magic.cpp:3528-3593`): described
-    in section 4; not in the Rust.
-22. **Set Portal refused** where the level forbids it, the party has no walkable
-    ground, or the level moved this update (`Magic.cpp:2157-2160`).
-23. **Party spells reach allied monsters.** A spell aimed at the party also lays on
-    monsters on the party's side within the spell's radius of the party
-    (`Magic.cpp:3668-3708`), and a monster may cast one. The Rust reaches the
-    members only and refuses monsters the party spells (`combat/monster_spells.rs`
-    `castable`).
-24. **Sonic Boom and Alarm alert monsters** to the noise
-    (`Magic Effects.cpp:3252` region, `AlertMonsterGroupsToNoise`). There is
-    nothing in the Rust for a monster to hear.
-25. **Monsters' choices of spell**: the original does not offer an enemy-group
-    spell at a *group of monsters* on the other side nor a cone or blast that
-    would hit a neutral monster (`SpellAreaHitsNeutralMonster`,
-    `MonsterAI.cpp:1793-1823, 1862-2043`); the Rust offers the party only, and
-    never vetoes (`combat/monster_spells.rs` `aims`).
-26. **Rout, Dispel Undead, Death Curse, Booze** have no row (section 8).
+20. *Done:* a blind caster's aim (section 4).
+22. *Done, in part:* Set Portal waits while the party is in the air or
+    standing on a prop. The original also refuses it in the update a level
+    moved (`LevelMovedThisUpdate`), which is not here.
+23. *Done:* a member's spell aimed at the party also reaches the monsters on
+    the party's side within the spell's radius of the party (plus the party's
+    own 1 m). A monster never casts one: the original's monster targets have
+    no case for it (`CollectMonsterSpellTargets`), so it finds no target.
+24. *Done:* Sonic Boom and Alarm are heard ([monsters](monsters.md),
+    `assets/tables/noises.ron`).
+25. *Done:* a monster offers enemy-group spells at the other side's monster
+    groups as well as the party, and casts no cone or blast whose area would
+    take in a monster standing with neither side, judged at a power it rolls
+    for the purpose (`SpellAreaHitsNeutralMonster`). Not judged for a spell
+    aimed at all enemies, which takes only enemies.
+26. *Done:* Booze (section 8).
 
 ### Unknown
 
@@ -912,9 +966,8 @@ into the sections above.
     played; the Rust takes foes for a normal blast. Taken here as the listing's
     artefact. A cone's range is a fixed 25 m in the original (`GetGroundTargetRange`,
     `Combat Range.cpp:1040`); the Rust uses the spell's reach.
-30. **Order of victims.** The original takes party slots then monsters in the
-    order they were placed; the Rust, in the order they joined the fight
-    (`hits/reach.rs`). Only visible where order matters.
+30. *Settled:* the order of victims is retail's, members by seat then
+    monsters as placed ("How this is built").
 31. **Spell points and their recovery** (section 3) are taken from the Rust's
     comments naming `RecalculateRealmSpellPoints` and aging; the formulas were not
     re-read in the original. The ordinary item fatigue (`below(2) + 1`, doubled
@@ -935,50 +988,3 @@ into the sections above.
     that is real or an artefact was not settled. The Rust takes every body but the
     caster (`magic/casting.rs` `aim_at`, `Targeting::Cone`), and the same code serves
     a monster's breath (`combat/turn.rs` `breathe`).
-
-## How this is built
-
-The sections above are the rules. This says how the code is to be shaped
-around them; where the code differs from it, the code is wrong.
-
-**A rule is a function of the caster, the means and the spell.** What a
-cast comes from is read once: a learned spell at the power asked, an item
-with what it casts and how it is used, or a monster's own casting. Each rule
-above takes the caster itself, those means and the spell, and asks the means
-wherever the three differ: how likely it fails, what it goes off at, what it
-costs. None is handed a struct of facts copied out of the caster, the item's
-record or the spell.
-
-What an item casts, who may use it and how hard it is to identify are on the
-item, written when it is made; no rule looks an item's record up.
-
-Whom a cast reaches is read from the actors where they stand: who is in the
-fight and in what order, who is of whose group, who is reached. The same
-reading serves a blast, a burst where a victim fell, a spell turned back and
-a cloud's pulse.
-
-**A cast is one chain.** The observer of `Cast` reads what the rules need,
-asks them in the order of this page, and makes happen what they decide:
-points and charges are spent, a group provoked, the player told, and the
-deed made. It holds no arithmetic and no constant.
-
-**A deed is a thing.** What a cast does to others is an entity (`Deed`): the
-rows it follows, its strength, and whom it has yet to reach. It lands on each
-as it arrives, says `Landed` once all of it has, and is gone. What follows a
-deed is whatever its maker put beside it, read by the maker's own observer of
-`Landed`: a drain's share, the spell that may burst or be turned back, the
-caster's practice, an auto recast. The code that lands a deed knows nothing
-of spells, casters or fights; a breath, a cloud's pulse and a trap are deeds
-too, each followed by its own maker. A cast is told as it is made, and what
-its deed did as it lands.
-
-**What a spell does is its rows.** The code that applies an effect row never
-names a spell. Where one spell truly behaves alone, that is a kind of effect
-or a fact in its row. A strike names whose rows it follows (a spell's, its
-backfire's, its pulse's, a special attack's, a blow's); a row that says "the
-spell's own" dice, rounds or realm is read against the spell as it lands.
-Nothing is built from the tables beforehand.
-
-**A utility spell is a cast like any other** up to the point where it lands;
-what it then does (identify, open a portal, charm, lure, summon) is one
-observer each, of the same event.

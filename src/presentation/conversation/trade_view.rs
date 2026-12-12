@@ -11,7 +11,7 @@ pub(super) fn gift_amount(text: &EditableText) -> u32 {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct TradeWidgets<'w, 's> {
     lists: Query<'w, 's, (Entity, Option<&'static Children>), With<TradeList>>,
-    row_data: Query<'w, 's, (&'static mut TradeRow, &'static Children)>,
+    row_data: Query<'w, 's, (&'static TradeRow, &'static Children)>,
     offers: Query<'w, 's, Entity, With<Offer>>,
     captions: Query<'w, 's, (Entity, Has<TradeCount>), Or<(With<TradeCount>, With<TradePrice>)>>,
     quantities: Query<'w, 's, (Entity, Has<InteractionDisabled>), With<QuantityControl>>,
@@ -23,7 +23,6 @@ pub(super) struct TradeWidgets<'w, 's> {
 struct Listing<'a> {
     source: TradeSource,
     text: String,
-    quantity: u32,
     item: &'a crate::content::items::ItemDefinition,
     units: u32,
 }
@@ -35,15 +34,19 @@ pub(super) fn sync_trade_rows(
     content: If<Res<crate::game::data::Catalogs>>,
     sessions: Query<&Conversation>,
     stocks: Query<&MerchantStock>,
-    parties: Query<(Entity, &PartyRoster), With<crate::game::party::roster::Party>>,
-    members: Query<&crate::game::characters::Character>,
+    party: Single<(Entity, &PartyRoster), With<crate::game::party::roster::Party>>,
+    members: Query<(
+        (&crate::game::characters::Calling, &crate::game::characters::Birth),
+        &crate::game::actors::Attributes,
+        &crate::game::actors::Skills,
+    )>,
     held: crate::game::items::Items,
     selection: Res<SelectedMember>,
     widgets: TradeWidgets,
 ) {
     let TradeWidgets {
         lists,
-        mut row_data,
+        row_data,
         offers,
         captions,
         quantities,
@@ -53,7 +56,7 @@ pub(super) fn sync_trade_rows(
         mut gifts,
     } = widgets;
     let items = &content.items;
-    let Ok((party, roster)) = parties.single() else { return };
+    let (party, roster) = *party;
     for (list, children) in &lists {
         let session = views.session();
         let (state, c) = (views.state(), sessions.get(session).unwrap());
@@ -65,10 +68,14 @@ pub(super) fn sync_trade_rows(
         let allows = |d: &crate::content::items::ItemDefinition| {
             state.item_group.is_none_or(|group| group == ItemGroup::of(d.class))
                 && state.usability.is_none_or(|party_wide| {
+                    let admitted = |e| {
+                        let (sheet, attributes, skills) = members.get(e).unwrap();
+                        d.admits(sheet, attributes, skills)
+                    };
                     if party_wide {
-                        roster.iter().any(|e| members.get(e).unwrap().can_use(d))
+                        roster.iter().any(admitted)
                     } else {
-                        member.is_some_and(|e| members.get(e).unwrap().can_use(d))
+                        member.is_some_and(admitted)
                     }
                 })
         };
@@ -79,9 +86,8 @@ pub(super) fn sync_trade_rows(
                 let d = &items[shelf.item];
                 if !d.merchant_cannot_sell && allows(d) {
                     rows.push(Listing {
-                        source: TradeSource::Stock(shelf.items[0]),
+                        source: TradeSource::Stock(shelf.first),
                         text: format!("{} ({})", d.name, shelf.units),
-                        quantity: trade::trade_quantity(d, shelf.units),
                         item: d,
                         units: shelf.units,
                     });
@@ -97,7 +103,6 @@ pub(super) fn sync_trade_rows(
                     rows.push(Listing {
                         source: TradeSource::Party(item),
                         text: held.name(item, items, true).unwrap_or_default(),
-                        quantity: trade::trade_quantity(d, held.units(item)),
                         item: d,
                         units: held.units(item),
                     });
@@ -176,43 +181,35 @@ pub(super) fn sync_trade_rows(
                 });
             }
         }
-        let old: Vec<_> = children
-            .into_iter()
-            .flatten()
-            .filter_map(|e| row_data.get(*e).ok().map(|(r, _)| (*e, r.source)))
-            .collect();
-        for (entity, source) in &old {
-            if !rows.iter().any(|r| r.source == *source) {
-                commands.entity(*entity).despawn();
-            }
-        }
-        let mut ordered = Vec::with_capacity(rows.len());
-        for Listing { source, text, quantity, .. } in rows {
-            if let Some((entity, _)) = old.iter().find(|(_, s)| *s == source) {
-                ordered.push(*entity);
-                if let Ok((mut row, children)) = row_data.get_mut(*entity) {
-                    row.set_if_neq(TradeRow { source, quantity });
-                    if let Some(child) = children.first()
+        let listing: Vec<_> = rows.into_iter().map(|row| (row.source, row)).collect();
+        reconcile_rows(
+            &mut commands,
+            list,
+            children,
+            &listing,
+            |e| row_data.get(e).ok().map(|(r, _)| r.0),
+            |commands, entity, (source, Listing { text, .. })| {
+                if let Some(entity) = entity {
+                    if let Ok((_, children)) = row_data.get(entity)
+                        && let Some(child) = children.first()
                         && let Ok(mut label) = texts.get_mut(*child)
-                        && label.value != text
+                        && label.value != *text
                     {
-                        label.value = text;
+                        label.value.clone_from(text);
                     }
+                    entity
+                } else {
+                    let (entity, label) = row_button(
+                        commands,
+                        list,
+                        assets.load("retail://data/fonts/wiz_text_font.sti"),
+                        text.clone(),
+                    );
+                    commands.entity(label).insert(BitmapWrap { width: 280, line_spacing: 0 });
+                    commands.entity(entity).insert(TradeRow(*source));
+                    entity
                 }
-            } else {
-                let (entity, label) = row_button(
-                    &mut commands,
-                    list,
-                    assets.load("retail://data/fonts/wiz_text_font.sti"),
-                    text,
-                );
-                ordered.push(entity);
-                commands.entity(label).insert(BitmapWrap { width: 280, line_spacing: 0 });
-                commands.entity(entity).insert(TradeRow { source, quantity });
-            }
-        }
-        if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
-            commands.entity(list).replace_children(&ordered);
-        }
+            },
+        );
     }
 }

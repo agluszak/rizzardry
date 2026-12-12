@@ -7,9 +7,8 @@ use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
 use super::LoadError;
-use super::level_loader::{LoadedTextures, load_material};
+use super::level_loader::{LoadedTextures, record_parts};
 use super::mesh_record::read_mesh_record;
-use super::prop_loader::{PropLighting, record_meshes};
 use crate::bytes::Bytes;
 use crate::content::items::{ItemModel, ItemModelPart};
 
@@ -35,24 +34,11 @@ impl AssetLoader for ItmLoader {
         }
         let record = read_mesh_record(&mut bytes)?;
         let mut textures = LoadedTextures::default();
-        let mut materials = Vec::with_capacity(record.materials.len());
-        for (index, material) in record.materials.iter().enumerate() {
-            let label = format!("material/{index}");
-            materials.push(
-                load_material(context, label, "bitmaps", &mut textures, index, material).await,
-            );
-        }
-        // The vertex colours are the instance's to set; bake nothing.
-        let lighting = PropLighting { ambient: Vec3::ONE, offset: Vec3::ZERO };
-        let mut parts = Vec::new();
-        for (material, mut mesh, _) in record_meshes(&record, &lighting, |m| materials[m].emission)
-        {
-            mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
-            parts.push(ItemModelPart {
-                mesh: context.add_labeled_asset(format!("mesh/{material}"), mesh),
-                surface: materials[material].clone(),
-            });
-        }
+        let parts = record_parts(context, "", &record, &mut textures, None, None)
+            .await
+            .into_iter()
+            .map(|part| ItemModelPart { mesh: part.mesh, surface: part.surface })
+            .collect();
         Ok(ItemModel { parts })
     }
 

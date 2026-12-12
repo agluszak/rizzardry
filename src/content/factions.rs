@@ -23,3 +23,12 @@ pub enum Faction {
     RapaxArmy = 17,
     KingsAssassins = 18,
 }
+
+/// How someone stands toward the party (retail `W8Disposition`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub enum Stance {
+    #[default]
+    Neutral,
+    Hostile,
+    Friendly,
+}

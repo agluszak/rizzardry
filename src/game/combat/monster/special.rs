@@ -1,72 +1,105 @@
-//! A monster's special attack, a breath or a summoning (`docs/rules/monsters.md`
-//! section 4, "The special attack").
+//! A monster's special attack at its moment (`docs/rules/monsters.md`
+//! sections 4 and 7): a breath, or a summoning of its group.
 
-use super::close::{closes_in, reaches_party};
-use super::sight::MindItem;
-use crate::content::species::Reach;
-use crate::game::characters::Condition;
-use crate::game::hits::effects::BodyReadOnlyItem;
+use bevy::prelude::*;
+
+use super::aim::{Aiming, Views};
+use crate::content::species::{Reach, SpecialAttack};
+use crate::content::spells::SpellId;
+use crate::game::actors::arm::Arms;
+use crate::game::characters::{Condition, Conditions, Vitals};
+use crate::game::combat::action::{Attempt, Breathes};
+use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
-use crate::game::magic::reach::Aim;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::Stance;
+use crate::game::world::hostility::{Allegiances, Stance};
+use crate::game::world::population::Special;
 
-/// A special attack made: at what, and the stamina it costs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Made {
-    /// Where a breath is aimed; a summoning has no aim.
-    pub aim: Option<Aim>,
-    pub cost: u32,
+/// Whether a special attack calls up its group rather than breathes.
+pub fn summons(attack: &SpecialAttack) -> bool {
+    attack.kind.is_some_and(|kind| special(kind).summons.is_some())
 }
 
-/// Whether its special attack summons.
-pub fn summons(mind: &MindItem) -> bool {
-    mind.special.0.kind.is_some_and(|kind| special(kind).summons.is_some())
-}
-
-/// Whether a monster's special attack is ready, the party `gap` metres off:
-/// it has one with a chance, not cooling down, a tenth of its stamina to
-/// spend, and no silence on it that the attack honours. A breath needs one
-/// of `aims`; a summoning needs a fight under way, the party within long
-/// reach, and a summoner not friendly to it.
-pub fn ready(
-    own: &BodyReadOnlyItem,
-    mind: &MindItem,
-    gap: f32,
-    fighting: bool,
-    aims: &[Aim],
+/// A special attack must be off cooldown, with a tenth of full stamina.
+pub(crate) fn ready(
+    attack: &Special,
+    cooldown: Option<&SpecialCooldown>,
+    vitals: &Vitals,
+    conditions: &Conditions,
 ) -> bool {
-    let Some(kind) = mind.special.0.kind else { return false };
-    let stamina = own.vitals.stamina;
-    let silenced = own.vitals.conditions.has(Condition::Silenced) && special(kind).silenced;
-    let placed = if summons(mind) {
-        fighting && gap <= Reach::Long.metres() && own.stance() != Stance::Friendly
-    } else {
-        !aims.is_empty()
-    };
-    mind.special.0.chance != 0
-        && mind.cooldown.is_none_or(|cooldown| cooldown.0 == 0)
-        && stamina.current >= stamina.max / 10
-        && !silenced
-        && placed
+    attack
+        .0
+        .kind
+        .is_some_and(|kind| !conditions.has(Condition::Silenced) || !special(kind).silenced)
+        && attack.0.chance != 0
+        && cooldown.is_none_or(|cooldown| cooldown.0 == 0)
+        && vitals.stamina.current >= vitals.stamina.max / 10
 }
 
-/// Whether a monster makes its special attack now: not if it would close in;
-/// if it is ready, with its chance while an arm reaches the party and for
-/// sure when none does, at one of the aims, for a tenth of its stamina.
-pub fn makes(
-    rng: &mut GameRng,
-    own: &BodyReadOnlyItem,
-    mind: &MindItem,
-    gap: f32,
-    fighting: bool,
-    aims: &[Aim],
-) -> Option<Made> {
-    if closes_in(own, mind, gap) || !ready(own, mind, gap, fighting, aims) {
-        return None;
+#[derive(bevy::ecs::system::SystemParam)]
+#[allow(clippy::type_complexity)]
+pub(super) struct Specials<'w, 's> {
+    monsters: Query<
+        'w,
+        's,
+        (
+            &'static Special,
+            Allegiances,
+            &'static Arms,
+            &'static Vitals,
+            (
+                &'static crate::game::actors::Level,
+                Option<&'static SpecialCooldown>,
+                &'static Conditions,
+            ),
+        ),
+    >,
+    content: Res<'w, crate::game::data::Catalogs>,
+    places: crate::game::actors::Places<'w, 's>,
+}
+
+impl Specials<'_, '_> {
+    pub(super) fn choose(
+        &self,
+        monster: Entity,
+        gap: f32,
+        views: &Views,
+        aiming: &Aiming,
+        rng: &mut GameRng,
+    ) -> Option<Attempt> {
+        let (attack, standing, reach, vitals, (level, cooldown, conditions)) =
+            self.monsters.get(monster).ok()?;
+        if !ready(attack, cooldown, vitals, conditions) {
+            return None;
+        }
+        let attack = &attack.0;
+        let toward = if summons(attack) {
+            (gap <= Reach::Long.metres() && standing.stance() != Stance::Friendly)
+                .then_some(monster)?
+        } else {
+            let spell = self
+                .content
+                .spells
+                .get(SpellId::SPECIAL_ATTACK_CONE)
+                .filter(|spell| super::slot::aimed(spell))?;
+            let aims = aiming.aims(spell, true, monster, views);
+            if aims.is_empty() {
+                return None;
+            }
+            aims[rng.below(aims.len() as u32) as usize].body().unwrap_or(monster)
+        };
+        let chance = if reach.reaches(gap) { u32::from(attack.chance) } else { 100 };
+        if rng.below(100) >= chance {
+            return None;
+        }
+        let kind = attack.kind.expect("one that is ready has an attack");
+        Some(Attempt::Breathe(Breathes {
+            special: Some(kind),
+            summons: special(kind).summons,
+            strength: crate::game::hits::specials::strength(level.0 as u8, vitals.stamina),
+            toward: self.places.of(toward).feet,
+            cost: vitals.stamina.max / 10,
+            cooldown: attack.cooldown,
+        }))
     }
-    let aim = (!summons(mind)).then(|| aims[rng.below(aims.len() as u32) as usize]);
-    let chance =
-        if reaches_party(own.attacks, gap) { u32::from(mind.special.0.chance) } else { 100 };
-    (rng.below(100) < chance).then_some(Made { aim, cost: own.vitals.stamina.max / 10 })
 }

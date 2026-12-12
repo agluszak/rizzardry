@@ -22,23 +22,22 @@ use bevy::ui_widgets::{Activate, Button as UiButton, SliderRange, SliderValue};
 use bevy_enhanced_input::prelude::*;
 use enumset::EnumSet;
 
-use crate::content::characters::{Realm, Skill};
-use crate::content::spells::{MAX_POWER, PowerChoice, SpellCatalog, SpellDefinition, Targeting};
+use crate::content::characters::Realm;
+use crate::content::spells::{MAX_POWER, PowerChoice, SpellDefinition, Targeting};
 use crate::content::ui::SpriteSheet;
-use crate::game::characters::Condition;
-use crate::game::characters::{Character, Vitals};
-use crate::game::combat::Battle;
+use crate::game::actors::Skills;
+use crate::game::characters::{Birth, Calling, Condition, Conditions};
 use crate::game::data::Catalogs;
-use crate::game::difficulty::Difficulty;
 use crate::game::items::Items;
-use crate::game::magic::casting::{
-    MagicChoice, Source, learned_chance, resolvable, usable_item, usable_items,
+use crate::game::magic::castable::{
+    Learned, LearnedCaster, Source, SpellSources, affordable, silenced,
 };
-use crate::game::magic::may::{UseContext, silence_stops, usable_now};
+use crate::game::magic::casting::{MagicChoice, resolvable, usable_item};
+use crate::game::magic::may::{UseContext, usable_now};
+use crate::game::magic::occasion::Occasion;
 use crate::game::magic::power::AUTO as AUTO_POWER;
 use crate::game::magic::reach::Aim;
-use crate::game::magic::roll::Pace;
-use crate::game::magic::{LearnedSpells, MagicRequest, SpellPoints};
+use crate::game::magic::{MagicRequest, SpellPoints};
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::PartyRoster;
 use crate::presentation::retail_controls::{
@@ -46,6 +45,7 @@ use crate::presentation::retail_controls::{
 };
 use crate::presentation::screen_art::visible_if;
 use crate::presentation::screen_art::{BitmapText, Picture, absolute};
+use bevy::ecs::system::SystemParam;
 
 /// The view's art (retail catalog entries 0x190-0x198, 0x86, 0x8e, 0x97).
 #[derive(Resource, Clone)]
@@ -120,9 +120,12 @@ impl MagicView {
     /// Whether a portrait click now aims the spell rather than selects, for
     /// a view not casting at a device: a source is chosen whose spell is
     /// cast at one party member, and none is chosen yet.
-    pub fn wants_member(&self, targeting: &SourceTargeting) -> bool {
-        self.member.is_none()
-            && self.source.is_some_and(|source| targeting.of(source) == Some(Targeting::Ally))
+    pub(super) fn wants_member(&self, targeting: &SpellSources, at: Option<&CastsAt>) -> bool {
+        at.and_then(CastsAt::attempt).is_none()
+            && self.member.is_none()
+            && self.source.is_some_and(|source| {
+                targeting.spell(source).map(|spell| spell.targeting) == Some(Targeting::Ally)
+            })
     }
 
     pub fn aim_at(&mut self, member: Entity) {
@@ -132,40 +135,30 @@ impl MagicView {
 
 /// What a chosen source's spell is cast at, read from the caster's items,
 /// the party pool and the catalogs as they are now.
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct SourceTargeting<'w, 's> {
-    held: Items<'w, 's>,
-    content: If<Res<'w, Catalogs>>,
-}
-
-impl SourceTargeting<'_, '_> {
-    pub fn of(&self, source: Source) -> Option<Targeting> {
-        Some(self.content.spells[source.spell_id(&self.held)?].targeting)
-    }
-}
-
 /// The requested target is a draft; the view retains the actual relationship.
 #[derive(Clone, Copy)]
 pub enum ViewTarget {
     Device(Entity),
     Conversation(Entity),
 }
+/// The view closes with the device attempt or conversation it was opened for.
 #[derive(Component)]
-#[relationship(relationship_target = ConversationCasting)]
-pub(super) struct ConversationTarget(Entity);
+#[relationship(relationship_target = CastingView)]
+pub struct CastsAt {
+    #[relationship]
+    target: Entity,
+    device: bool,
+}
+
 #[derive(Component)]
-#[relationship_target(relationship = ConversationTarget, linked_spawn)]
-pub(super) struct ConversationCasting(Vec<Entity>);
-
-/// The device attempt a view casts at; the view closes with it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[relationship(relationship_target = AttemptCasting)]
-pub struct CastsAt(pub Entity);
-
-/// The view casting at an attempt, despawned with it.
-#[derive(Component, Debug)]
 #[relationship_target(relationship = CastsAt, linked_spawn)]
-pub struct AttemptCasting(Entity);
+pub struct CastingView(Entity);
+
+impl CastsAt {
+    fn attempt(&self) -> Option<Entity> {
+        self.device.then_some(self.target)
+    }
+}
 
 #[derive(Component)]
 pub(super) struct MagicScroll(Entity);
@@ -181,18 +174,8 @@ pub(super) struct RealmIcon(Realm);
 #[derive(Component, Clone, Copy)]
 pub(super) struct Row(usize, Option<Source>);
 
-/// Whether two sources are the same spell or stack, whatever the power.
-fn same_source(a: Source, b: Source) -> bool {
-    match (a, b) {
-        (Source::Spell { spell: a, .. }, Source::Spell { spell: b, .. }) => a == b,
-        (Source::Item(a), Source::Item(b)) => a == b,
-        _ => false,
-    }
-}
-#[derive(Component, Clone, Copy)]
-pub(super) struct RowText(usize);
-#[derive(Component, Clone, Copy)]
-pub(super) struct RowCost(usize);
+#[derive(Component)]
+pub(super) struct RowLabel(usize, bool);
 #[derive(Component, Clone, Copy)]
 pub(super) struct Pip(u32);
 #[derive(Component)]
@@ -247,7 +230,7 @@ pub fn open(
 ) {
     let art = art.clone();
     commands.queue(move |world: &mut World| {
-        use crate::game::world::interaction::{ReleasePins, current, magic_attempt};
+        use crate::game::world::interaction::{Action, DeviceAction, current, magic_attempt};
         let target = match requested_target {
             Some(ViewTarget::Conversation(entity)) => {
                 if current(world).is_some()
@@ -274,7 +257,7 @@ pub fn open(
             _ => None,
         };
         if let Some(attempt) = attempt {
-            world.trigger(ReleasePins { attempt, actor: caster });
+            world.trigger(DeviceAction { attempt, action: Action::ReleasePins(caster) });
         }
         // Serialize replacements, including multiple opens queued in one frame.
         // A replacement gives focus back to what the first view took it from.
@@ -337,35 +320,23 @@ fn spawn_view(
             DespawnOnExit(crate::presentation::screen::Screen::World),
         ))
         .id();
-    match target {
-        Some(ViewTarget::Device(entity)) => {
-            commands.entity(root).insert(CastsAt(entity));
-        }
-        Some(ViewTarget::Conversation(entity)) => {
-            commands.entity(root).insert(ConversationTarget(entity));
-        }
-        None => {}
+    if let Some(target) = target {
+        let (target, device) = match target {
+            ViewTarget::Device(entity) => (entity, true),
+            ViewTarget::Conversation(entity) => (entity, false),
+        };
+        commands.entity(root).insert(CastsAt { target, device });
     }
     let picture = |commands: &mut Commands, sheet: &Handle<SpriteSheet>, frame, at| {
         commands
             .spawn((Picture { sheet: sheet.clone(), frame, at, bounds: None }, ChildOf(root)))
             .id()
     };
-    let button = |commands: &mut Commands,
-                  sheet: &Handle<SpriteSheet>,
-                  at: Vec2,
-                  size: Vec2,
-                  skin: ControlSkin| {
+    let button = |commands: &mut Commands, sheet: &Handle<SpriteSheet>, at, size, skin| {
         commands
             .spawn((
-                UiButton,
-                TabIndex(0),
-                FocusRing,
-                Hovered::default(),
-                skin,
-                Picture { sheet: sheet.clone(), frame: skin.normal, at, bounds: None },
+                crate::presentation::retail_controls::button_art(sheet.clone(), at, skin),
                 absolute(at, size),
-                Pickable::default(),
                 ChildOf(root),
             ))
             .id()
@@ -383,7 +354,7 @@ fn spawn_view(
     let rows_at = if items { Vec2::new(168.0, 366.0) } else { Vec2::new(234.0, 366.0) };
     let rows_width = if items { 284.0 } else { 162.0 };
     // The view's first focus: its cancel button, which every view has.
-    let cancel = if items {
+    if items {
         commands
             .spawn((
                 UiButton,
@@ -421,15 +392,6 @@ fn spawn_view(
             Visibility::Hidden,
             ChildOf(root),
         ));
-        let cancel = button(
-            commands,
-            &art.cancel,
-            Vec2::new(584.0, 364.0),
-            Vec2::splat(27.0),
-            ControlSkin::new(4, 5, 6, 6, 7),
-        );
-        commands.entity(cancel).observe(cancel_view);
-        cancel
     } else {
         for (frame, x) in [(0, 23.0), (1, 230.0), (2, 420.0)] {
             picture(commands, &art.spell_panels, frame, Vec2::new(x, 358.0));
@@ -483,16 +445,15 @@ fn spawn_view(
             text(art, Vec2::new(434.0, 371.0), 34.0, bevy::text::Justify::Center),
             ChildOf(root),
         ));
-        let cancel = button(
-            commands,
-            &art.cancel,
-            Vec2::new(570.0, 364.0),
-            Vec2::splat(27.0),
-            ControlSkin::new(4, 5, 6, 6, 7),
-        );
-        commands.entity(cancel).observe(cancel_view);
-        cancel
-    };
+    }
+    let cancel = button(
+        commands,
+        &art.cancel,
+        Vec2::new(if items { 584.0 } else { 570.0 }, 364.0),
+        Vec2::splat(27.0),
+        ControlSkin::new(4, 5, 6, 6, 7),
+    );
+    commands.entity(cancel).observe(cancel_view);
     for i in 0..ROWS {
         let at = rows_at + Vec2::Y * ROW_HEIGHT * i as f32;
         commands
@@ -507,9 +468,9 @@ fn spawn_view(
                 ChildOf(root),
             ))
             .observe(choose_row);
-        commands.spawn((RowText(i), text(art, at, rows_width, left), ChildOf(root)));
+        commands.spawn((RowLabel(i, false), text(art, at, rows_width, left), ChildOf(root)));
         commands.spawn((
-            RowCost(i),
+            RowLabel(i, true),
             text(art, at, rows_width, bevy::text::Justify::Right),
             ChildOf(root),
         ));
@@ -522,41 +483,19 @@ fn spawn_view(
 struct Offer<'a> {
     source: Source,
     spell: &'a SpellDefinition,
-    label: String,
-    cost: String,
     available: bool,
     /// Barred by silence: shown orange, not red.
     silenced: bool,
 }
 
-fn context(
-    attempt: Option<Entity>,
-    dialogue: Option<Entity>,
-    conversations: &Query<crate::game::npcs::conversation::DialogueReadOnly>,
-    fighting: bool,
-    camped: bool,
-    attempts: &Query<&crate::game::world::interaction::DeviceInteraction>,
-) -> Option<UseContext> {
-    use crate::game::world::interaction::Work;
-    if let Some(entity) = dialogue {
-        return conversations
-            .get(entity)
-            .ok()
-            .filter(|c| c.idle())
-            .map(|_| UseContext::Conversation);
-    }
-    match attempt {
-        Some(attempt) => {
-            let interaction = attempts.get(attempt).ok()?;
-            match interaction.work {
-                Work::Picking(_) => Some(UseContext::Lock),
-                Work::Disarming(_) => Some(UseContext::Trap),
-                Work::Looting => None,
-            }
-        }
-        None if fighting => Some(UseContext::Combat),
-        None if camped => Some(UseContext::Camp),
-        None => Some(UseContext::World),
+/// Whether the party's moment still suits what the view was opened for:
+/// one opened at the one being talked with needs them waiting for the
+/// party's word; one opened at a lock or trap needs that attempt still under
+fn fits(target: Option<&CastsAt>, occasion: &Occasion) -> bool {
+    match target {
+        None => true,
+        Some(target) if target.device => occasion.at_device(target.target),
+        Some(_) => occasion.context() == UseContext::Conversation && occasion.spoken_to(),
     }
 }
 
@@ -572,100 +511,99 @@ fn glyph(targeting: Targeting) -> char {
     char::from_u32(0xfff0 + index).unwrap_or(' ')
 }
 
-#[allow(clippy::too_many_arguments)]
-fn offers<'a>(
-    view: &MagicView,
-    (member, character): (Entity, &Character),
-    (party, held): (Entity, &Items),
-    learned: &LearnedSpells,
-    points: &SpellPoints,
-    maximum: &enum_map::EnumMap<Realm, u32>,
-    spells: &'a SpellCatalog,
-    content: &'a Catalogs,
-    context: UseContext,
-    silenced: bool,
-) -> Vec<Offer<'a>> {
-    if view.items {
-        let sources: Vec<_> = if view.pool {
-            held.pool(party)
-                .iter()
-                .filter_map(|&item| {
-                    let spell = usable_item(character, item, held, content, false)?;
-                    Some((item, spell))
-                })
-                .collect()
-        } else {
-            usable_items(member, character, held, content)
-        };
-        return sources
-            .into_iter()
-            .filter_map(|(item, id)| {
-                let spell = &spells[id];
-                let silenced =
-                    silenced && held.casts(item)?.by == crate::content::items::UseType::Instrument;
-                let available = usable_now(spell, context) && !silenced;
-                if matches!(
-                    context,
-                    UseContext::Lock
-                        | UseContext::Trap
-                        | UseContext::Camp
-                        | UseContext::Conversation
-                ) && !available
-                {
-                    return None;
-                }
-                let identified = held.known(item)?.identified;
-                let label = match held.charges(item) {
-                    Some(_) if !identified => {
-                        format!("{} (?)", held.name(item, &content.items, false)?)
-                    }
-                    Some(uses) => format!("{} ({uses})", held.name(item, &content.items, false)?),
-                    None => held.name(item, &content.items, true)?,
-                };
-                let source = Source::Item(item);
-                Some(Offer { source, spell, label, cost: String::new(), available, silenced })
-            })
-            .collect();
-    }
-    let Some(realm) = view.realm else { return Vec::new() };
-    let mut offers: Vec<_> = learned
-        .0
-        .iter()
-        .map(|&id| &spells[id])
-        .filter(|s| s.realm == Some(realm))
-        .map(|s| {
-            let affordable = affordable(points, s, maximum);
-            let silenced = silenced && silence_stops(s, character.skill(Skill::Alchemy) > 0);
-            Offer {
-                source: Source::Spell { spell: s.id, power: 1 },
-                spell: s,
-                label: format!("{} {}", glyph(s.targeting), s.name),
-                cost: s.cost.to_string(),
-                available: affordable > 0
-                    && resolvable(s, content)
-                    && usable_now(s, context)
-                    && !silenced,
-                silenced,
-            }
-        })
-        .collect();
-    if matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation) {
-        offers.retain(|o| usable_now(o.spell, context));
-    }
-    // Castable first, then the rest (retail's two passes).
-    offers.sort_by_key(|o| !o.available);
-    offers
+#[derive(SystemParam)]
+pub(super) struct Sources<'w, 's> {
+    members: Query<
+        'w,
+        's,
+        (
+            (&'static Calling, &'static Birth),
+            &'static Conditions,
+            &'static Attributes,
+            &'static Skills,
+            &'static SpellPoints,
+            &'static Learned,
+        ),
+    >,
+    spells: SpellSources<'w, 's>,
+    party: Single<'w, 's, Entity, With<PartyRoster>>,
+    held: Items<'w, 's>,
 }
 
-/// The most the points pay for of a spell: its realm's points over its cost.
-fn affordable(
-    points: &SpellPoints,
-    spell: &SpellDefinition,
-    maximum: &enum_map::EnumMap<Realm, u32>,
-) -> u32 {
-    spell.realm.map_or(0, |realm| {
-        crate::game::magic::power::affordable(points.available(realm, maximum), spell.cost)
-    })
+impl Sources<'_, '_> {
+    fn candidates(&self, view: &MagicView) -> impl Iterator<Item = Source> + '_ {
+        let member = view.caster;
+        let (carried, pooled, learned) =
+            (view.items && !view.pool, view.items && view.pool, !view.items);
+        carried
+            .then(|| self.held.carried(member))
+            .into_iter()
+            .flatten()
+            .chain(
+                pooled.then(|| self.held.pool(*self.party).iter().copied()).into_iter().flatten(),
+            )
+            .map(Source::Item)
+            .chain(
+                learned
+                    .then(|| self.members.get(member).ok().map(|row| row.5))
+                    .flatten()
+                    .into_iter()
+                    .flat_map(|known| known.0.iter().copied().map(Source::Learned)),
+            )
+    }
+
+    fn offer(&self, view: &MagicView, source: Source, context: UseContext) -> Option<Offer<'_>> {
+        let (user, conditions, attributes, skills, points, _) =
+            self.members.get(view.caster).ok()?;
+        let spell = self.spells.spell(source)?;
+        let suits = usable_now(spell, context);
+        let restricted =
+            matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
+        let (available, silenced) = if let Source::Item(source) = source {
+            let there = if view.pool {
+                self.held.pooled(source)
+            } else {
+                self.held.bearer(source) == Some(view.caster)
+            };
+            if !there || !usable_item((user, attributes, skills), source, &self.held, spell) {
+                return None;
+            }
+            let silenced = conditions.has(Condition::Silenced)
+                && self.held.casts(source)?.use_type == crate::content::items::UseType::Instrument;
+            let available = suits && !silenced;
+            if (restricted || context == UseContext::Camp) && !available {
+                return None;
+            }
+            (available, silenced)
+        } else {
+            if !matches!(source, Source::Learned(_))
+                || view.realm.is_none()
+                || view.realm != spell.realm
+                || (restricted && !suits)
+            {
+                return None;
+            }
+            let silenced =
+                silenced(spell, conditions, skills[crate::content::characters::Skill::Alchemy] > 0);
+            (suits && !silenced && affordable(spell, points) > 0 && resolvable(spell), silenced)
+        };
+        Some(Offer { source, spell, available, silenced })
+    }
+
+    fn label(&self, offer: &Offer, items: &crate::content::items::ItemCatalog) -> String {
+        if let Some(source) = offer.source.item()
+            && let Some(known) = self.held.known(source)
+        {
+            if let Some(uses) = self.held.charges(source) {
+                let name = self.held.name(source, items, false).unwrap_or_default();
+                if known.identified { format!("{name} ({uses})") } else { format!("{name} (?)") }
+            } else {
+                self.held.name(source, items, true).unwrap_or_default()
+            }
+        } else {
+            format!("{} {}", glyph(offer.spell.targeting), offer.spell.name)
+        }
+    }
 }
 
 /// Retail `GetSpellCastRating`: the pip art by failure chance.
@@ -684,26 +622,19 @@ fn rating(chance: u32) -> usize {
 /// was opened for is gone.
 pub(super) fn follow_caster(
     mut commands: Commands,
-    mut views: Query<(Entity, &mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
+    view: Single<(Entity, &mut MagicView, Option<&CastsAt>)>,
     (selected, roster): (Res<super::SelectedMember>, Single<&PartyRoster>),
-    vitals: Query<&Vitals>,
-    (battle, camp, interaction, conversations): (
-        Option<Single<&Battle>>,
-        Option<Res<crate::game::camp::Camp>>,
-        Query<&crate::game::world::interaction::DeviceInteraction>,
-        Query<crate::game::npcs::conversation::DialogueReadOnly>,
-    ),
+    able: Query<(), With<crate::game::actors::CanAct>>,
+    occasion: Occasion,
 ) {
-    let Ok((root, mut view, casts_at, conversation_target)) = views.single_mut() else {
-        return;
-    };
-    let attempt = casts_at.map(|casts_at| casts_at.0);
+    let (root, mut view, target) = view.into_inner();
+    let attempt = target.and_then(CastsAt::attempt);
     if let Some(member) = selected.member(&roster)
         && member != view.caster
     {
         if let Some(attempt) = attempt {
-            commands
-                .trigger(crate::game::world::interaction::ReleasePins { attempt, actor: member });
+            use crate::game::world::interaction::{Action, DeviceAction};
+            commands.trigger(DeviceAction { attempt, action: Action::ReleasePins(member) });
         }
         *view = MagicView {
             caster: member,
@@ -715,16 +646,8 @@ pub(super) fn follow_caster(
             member: None,
         };
     }
-    let unable = attempt.is_some() && !vitals.get(view.caster).unwrap().can_act();
-    let context = context(
-        attempt,
-        conversation_target.map(|r| r.0),
-        &conversations,
-        battle.is_some(),
-        camp.is_some(),
-        &interaction,
-    );
-    if unable || context.is_none() {
+    let unable = attempt.is_some() && !able.contains(view.caster);
+    if unable || !fits(target, &occasion) {
         commands.entity(root).despawn();
     }
 }
@@ -734,18 +657,12 @@ pub(super) fn follow_caster(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_magic_view(
     mut commands: Commands,
-    mut views: Query<(&mut MagicView, &MagicScroll, Option<&CastsAt>, Option<&ConversationTarget>)>,
+    view: Single<(&mut MagicView, &MagicScroll, Option<&CastsAt>)>,
     sliders: Query<(&SliderValue, &SliderRange)>,
-    members: Query<(&Character, &Vitals, &Attributes)>,
-    casters: Query<(&LearnedSpells, &SpellPoints)>,
-    (battle, camp, interaction, (party, held)): (
-        Option<Single<&Battle>>,
-        Option<Res<crate::game::camp::Camp>>,
-        Query<&crate::game::world::interaction::DeviceInteraction>,
-        (Single<Entity, With<PartyRoster>>, Items),
-    ),
+    sources: Sources,
+    figures: Query<LearnedCaster>,
+    occasion: Occasion,
     content: If<Res<Catalogs>>,
-    conversations: Query<crate::game::npcs::conversation::DialogueReadOnly>,
     (art, assets, strings): (
         Res<MagicViewArt>,
         Res<AssetServer>,
@@ -753,14 +670,13 @@ pub(super) fn draw_magic_view(
     ),
     mut captions: Query<
         &mut BitmapText,
-        (With<Caption>, Without<CostLabel>, Without<RowText>, Without<RowCost>, Without<RealmText>),
+        (With<Caption>, Without<CostLabel>, Without<RowLabel>, Without<RealmText>),
     >,
     mut parts: ParamSet<(
-        Query<(&RealmButton, Has<Selected>, Entity)>,
+        Query<(&RealmButton, Has<Selected>, Entity, Has<bevy::ui::InteractionDisabled>)>,
         Query<(&RealmText, &mut BitmapText)>,
         Query<(&mut Row, &mut Visibility, &Hovered)>,
-        Query<(&RowText, &mut BitmapText)>,
-        Query<(&RowCost, &mut BitmapText)>,
+        Query<(&RowLabel, &mut BitmapText)>,
         Query<(&Pip, &Hovered, &mut Picture, &mut Visibility), (Without<Row>, Without<RealmIcon>)>,
         Query<&mut BitmapText, With<CostLabel>>,
         Query<
@@ -770,32 +686,21 @@ pub(super) fn draw_magic_view(
     )>,
     mut icons: Query<(&RealmIcon, &mut Picture), (Without<ItemIcon>, Without<Pip>)>,
     time: Res<Time<Real>>,
-) {
-    let Ok((mut view, scroll, casts_at, conversation_target)) = views.single_mut() else {
-        return;
-    };
-    let attempt = casts_at.map(|casts_at| casts_at.0);
-    let (spells, items) = (&content.spells, &content.items);
-    let Some(context) = context(
-        attempt,
-        conversation_target.map(|r| r.0),
-        &conversations,
-        battle.is_some(),
-        camp.is_some(),
-        &interaction,
-    ) else {
-        return;
-    };
-    let (character, vitals, attributes) = members.get(view.caster).unwrap();
-    let (learned, points) = casters.get(view.caster).unwrap();
-    let mana_maximum = character.max_points(attributes, learned, spells);
+) -> Result {
+    let (mut view, scroll, target) = view.into_inner();
+    let items = &content.items;
+    let context = occasion.context();
+    if !fits(target, &occasion) {
+        return Ok(());
+    }
+    let (_, _, _, _, points, _) = sources.members.get(view.caster)?;
     // Realms: their points, the chosen one latched; the first with points
     // chosen when none is.
     if !view.items {
         if view.realm.is_none() {
-            view.realm = EnumSet::<Realm>::all().iter().find(|&r| mana_maximum[r] > 0);
+            view.realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
         }
-        for (button, selected, entity) in &parts.p0() {
+        for (button, selected, entity, disabled) in &parts.p0() {
             let wanted = view.realm == Some(button.0);
             crate::presentation::retail_controls::set_selected(
                 &mut commands,
@@ -806,8 +711,8 @@ pub(super) fn draw_magic_view(
             crate::presentation::retail_controls::set_enabled(
                 &mut commands,
                 entity,
-                mana_maximum[button.0] > 0,
-                false,
+                points.most(button.0) > 0,
+                disabled,
             );
         }
         let step = (time.elapsed_secs() / 0.05) as usize;
@@ -823,27 +728,22 @@ pub(super) fn draw_magic_view(
             }
         }
         for (realm, mut label) in &mut parts.p1() {
-            let current = points.current(realm.0, &mana_maximum);
-            let value = format!("{current}/{}", mana_maximum[realm.0]);
+            let current = points.current(realm.0);
+            let value = format!("{current}/{}", points.most(realm.0));
             if label.value != value {
                 label.value = value;
             }
         }
     }
-    let silenced = vitals.conditions.has(Condition::Silenced);
-    let offers = offers(
-        &view,
-        (view.caster, character),
-        (*party, &held),
-        learned,
-        points,
-        &mana_maximum,
-        spells,
-        &content,
-        context,
-        silenced,
-    );
-    let Ok((scroll_value, scroll_range)) = sliders.get(scroll.0) else { return };
+    let mut offers: Vec<_> = sources
+        .candidates(&view)
+        .filter_map(|source| sources.offer(&view, source, context))
+        .collect();
+    if !view.items {
+        // Castable first, then the rest (retail's two passes).
+        offers.sort_by_key(|offer| !offer.available);
+    }
+    let (scroll_value, scroll_range) = sliders.get(scroll.0)?;
     let maximum = offers.len().max(ROWS) - ROWS;
     set_scroll_maximum(&mut commands, scroll.0, scroll_value, scroll_range, maximum as f32);
     let offset = (scroll_value.0 as usize).min(maximum);
@@ -855,8 +755,7 @@ pub(super) fn draw_magic_view(
         }
         visibility.set_if_neq(visible_if(shown.is_some()));
     }
-    let chosen =
-        |offer: &Offer| view.source.is_some_and(|source| same_source(source, offer.source));
+    let chosen = |offer: &Offer| view.source.is_some_and(|source| source == offer.source);
     let palette = |i: usize, offer: &Offer| {
         if chosen(offer) {
             Some(art.blue.clone())
@@ -871,33 +770,27 @@ pub(super) fn draw_magic_view(
         }
     };
     for (row, mut label) in &mut parts.p3() {
-        let (value, colour) = offers
-            .get(row.0 + offset)
-            .map_or((String::new(), None), |o| (o.label.clone(), palette(row.0, o)));
-        if label.value != value {
-            label.value = value;
-        }
-        if label.palette != colour {
-            label.palette = colour;
-        }
-    }
-    for (row, mut label) in &mut parts.p4() {
-        let (value, colour) = offers
-            .get(row.0 + offset)
-            .map_or((String::new(), None), |o| (o.cost.clone(), palette(row.0, o)));
-        if label.value != value {
-            label.value = value;
-        }
-        if label.palette != colour {
-            label.palette = colour;
-        }
+        let (value, colour) = offers.get(row.0 + offset).map_or_else(
+            || (String::new(), None),
+            |offer| {
+                let value = match (row.1, view.items) {
+                    (false, _) => sources.label(offer, items),
+                    (true, false) => offer.spell.cost.to_string(),
+                    (true, true) => String::new(),
+                };
+                (value, palette(row.0, offer))
+            },
+        );
+        label.reborrow().map_unchanged(|label| &mut label.value).set_if_neq(value);
+        label.reborrow().map_unchanged(|label| &mut label.palette).set_if_neq(colour);
     }
     let spell = offers.iter().find(|o| chosen(o)).map(|o| o.spell);
     // Pips: as many lit as the chosen power, rated by failure chance;
     // auto pips only where retail offers them.
     if !view.items {
-        let affordable = spell.map_or(0, |s| affordable(points, s, &mana_maximum));
-        for (pip, hovered, mut picture, mut visibility) in &mut parts.p5() {
+        let trained = figures.get(view.caster).ok();
+        let affordable = spell.map_or(0, |spell| affordable(spell, points));
+        for (pip, hovered, mut picture, mut visibility) in &mut parts.p4() {
             let index = pip.0 as usize;
             let shown = match (pip.0, spell.map(|s| s.power)) {
                 (7, Some(PowerChoice::ChosenOrRepeat)) => context != UseContext::Combat,
@@ -911,13 +804,9 @@ pub(super) fn draw_magic_view(
                     let rated = if pip.0 >= 7 {
                         0
                     } else {
-                        rating(learned_chance(
-                            character,
-                            spell,
-                            pip.0 + 1,
-                            Pace { difficulty: Difficulty::Normal, moment: 0 },
-                            false,
-                        ))
+                        rating(
+                            trained.as_ref().map_or(0, |trained| trained.failure(spell, pip.0 + 1)),
+                        )
                     };
                     let lit = match view.power {
                         Some(AUTO_POWER) => pip.0 >= 7,
@@ -943,7 +832,7 @@ pub(super) fn draw_magic_view(
             (Some(spell), Some(power)) => spell.cost_at(power).to_string(),
             _ => String::new(),
         };
-        for mut label in &mut parts.p6() {
+        for mut label in &mut parts.p5() {
             if label.value != cost {
                 label.value.clone_from(&cost);
             }
@@ -951,12 +840,10 @@ pub(super) fn draw_magic_view(
     } else {
         let icon = view
             .source
-            .and_then(|s| match s {
-                Source::Item(item) => held.id(item),
-                Source::Spell { .. } | Source::Innate { .. } => None,
-            })
+            .and_then(Source::item)
+            .and_then(|s| sources.held.id(s))
             .map(|id| &items[id]);
-        for (mut picture, mut visibility) in &mut parts.p7() {
+        for (mut picture, mut visibility) in &mut parts.p6() {
             visibility.set_if_neq(visible_if(icon.is_some()));
             if let Some(definition) = icon {
                 let sheet = assets.load(crate::content::paths::retail(&definition.image));
@@ -972,6 +859,7 @@ pub(super) fn draw_magic_view(
             }
         }
     }
+    Ok(())
 }
 
 /// Commit once the source, its power and its target are all chosen. A
@@ -979,27 +867,22 @@ pub(super) fn draw_magic_view(
 /// power as soon as it is chosen (retail `SC:990-1002`).
 pub(super) fn commit_magic_choice(
     mut commands: Commands,
-    mut views: Query<(Entity, &mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
-    (the_party, held): (Single<Entity, With<PartyRoster>>, Items),
-    content: If<Res<Catalogs>>,
-    (conversations, speakers, monsters, party): (
-        Query<crate::game::npcs::conversation::DialogueReadOnly>,
-        Query<&crate::game::npcs::NpcBody>,
-        Query<
-            (Entity, &crate::game::characters::Vitals, crate::game::world::ActorPose),
-            With<crate::game::world::population::Monster>,
-        >,
-        Query<(&avian3d::prelude::Position, &PartyBody)>,
+    view: Single<(Entity, &mut MagicView, Option<&CastsAt>)>,
+    (party, held): (
+        Single<(Entity, &avian3d::prelude::Position, &PartyBody), With<PartyRoster>>,
+        Items,
     ),
+    learned: SpellSources,
+    conversations: Query<crate::game::npcs::conversation::DialogueReadOnly>,
+    actors: crate::game::npcs::access::NpcActors,
     mut requests: MessageWriter<MagicRequest>,
-) {
-    let Ok((root, mut view, casts_at, conversation_target)) = views.single_mut() else {
-        return;
+) -> Result {
+    let (root, mut view, target) = view.into_inner();
+    let attempt = target.and_then(CastsAt::attempt);
+    let Some(source) = view.source else { return Ok(()) };
+    let Some(spell) = learned.spell(source) else {
+        return Ok(());
     };
-    let attempt = casts_at.map(|casts_at| casts_at.0);
-    let Some(source) = view.source else { return };
-    let Some(id) = source.spell_id(&held) else { return };
-    let spell = &content.spells[id];
     if !view.items && view.power.is_none() {
         match spell.power {
             PowerChoice::Maximum => view.power = Some(AUTO_POWER),
@@ -1009,16 +892,11 @@ pub(super) fn commit_magic_choice(
     }
     // An item casts at its own power.
     let power = if view.items { Some(1) } else { view.power };
-    let Some(power) = power else { return };
-    let aim = if let Some(relation) = conversation_target {
-        let Ok(conversation) = conversations.get(relation.0) else { return };
-        let Some((body, _, _)) = monsters.iter().find(|(entity, vitals, _)| {
-            !vitals.is_dead()
-                && speakers
-                    .get(*entity)
-                    .is_ok_and(|binding| binding.0 == conversation.conversation.actor)
-        }) else {
-            return;
+    let Some(power) = power else { return Ok(()) };
+    let aim = if let Some(relation) = target.filter(|t| !t.device) {
+        let conversation = conversations.get(relation.target)?;
+        let Some(body) = actors.active_body(conversation.conversation.actor) else {
+            return Ok(());
         };
         Aim::Body(body)
     } else if let Some(attempt) = attempt {
@@ -1028,17 +906,17 @@ pub(super) fn commit_magic_choice(
             Targeting::Point => {
                 // On the ground ahead of the party, as far as the spell
                 // reaches (ten metres at most).
-                let Ok((position, body)) = party.single() else { return };
+                let (_, position, body) = *party;
                 let feet = PartyBody::feet(position);
                 Aim::Point(feet + body.forward() * spell.reach.metres().min(10.0))
             }
-            Targeting::Item => match held.held(*the_party) {
+            Targeting::Item => match held.held(party.0) {
                 Some(item) => Aim::Item(item),
-                None => return,
+                None => return Ok(()),
             },
             Targeting::Ally => match view.member {
                 Some(member) => Aim::Body(member),
-                None => return,
+                None => return Ok(()),
             },
             // The game picks the monster ahead when the spell is cast.
             Targeting::Enemy | Targeting::EnemyGroup | Targeting::Cone | Targeting::Radius => {
@@ -1047,104 +925,67 @@ pub(super) fn commit_magic_choice(
             _ => Aim::Body(view.caster),
         }
     };
-    let source = match source {
-        Source::Spell { spell, .. } => Source::Spell { spell, power },
-        item => item,
-    };
-    requests.write(MagicRequest { caster: view.caster, choice: MagicChoice { source, aim } });
+    let choice = MagicChoice { castable: source, power, aim };
+    requests.write(MagicRequest { caster: view.caster, choice });
     commands.entity(root).despawn();
+    Ok(())
 }
 
-fn toggle_pool(_: On<Activate>, mut views: Query<&mut MagicView>) {
-    if let Ok(mut view) = views.single_mut() {
-        view.pool = !view.pool;
-        view.source = None;
-        view.power = None;
-        view.member = None;
-    }
+fn toggle_pool(_: On<Activate>, mut view: Single<&mut MagicView>) {
+    view.pool = !view.pool;
+    view.source = None;
+    view.power = None;
+    view.member = None;
 }
 
 fn choose_realm(
     click: On<Activate>,
     realms: Query<&RealmButton>,
-    mut views: Query<&mut MagicView>,
-) {
-    if let (Ok(realm), Ok(mut view)) = (realms.get(click.entity), views.single_mut()) {
-        view.realm = Some(realm.0);
-        view.source = None;
-        view.power = None;
-        view.member = None;
-    }
+    mut view: Single<&mut MagicView>,
+) -> Result {
+    let realm = realms.get(click.entity)?;
+    view.realm = Some(realm.0);
+    view.source = None;
+    view.power = None;
+    view.member = None;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn choose_row(
     click: On<Activate>,
     rows: Query<&Row>,
-    mut views: Query<(&mut MagicView, Option<&CastsAt>, Option<&ConversationTarget>)>,
-    members: Query<(&Character, &Vitals, &Attributes)>,
-    casters: Query<(&LearnedSpells, &SpellPoints)>,
-    battle: Option<Single<&Battle>>,
-    (camp, interaction, (party, held)): (
-        Option<Res<crate::game::camp::Camp>>,
-        Query<&crate::game::world::interaction::DeviceInteraction>,
-        (Single<Entity, With<PartyRoster>>, Items),
-    ),
-    content: If<Res<Catalogs>>,
-    conversations: Query<crate::game::npcs::conversation::DialogueReadOnly>,
-) {
-    let (Ok(row), Ok((mut view, casts_at, conversation_target))) =
-        (rows.get(click.entity), views.single_mut())
-    else {
-        return;
-    };
-    let spells = &content.spells;
-    let (character, vitals, attributes) = members.get(view.caster).unwrap();
-    let (learned, points) = casters.get(view.caster).unwrap();
-    let silenced = vitals.conditions.has(Condition::Silenced);
-    let mana_maximum = character.max_points(attributes, learned, spells);
-    let offers = offers(
-        &view,
-        (view.caster, character),
-        (*party, &held),
-        learned,
-        points,
-        &mana_maximum,
-        spells,
-        &content,
-        match context(
-            casts_at.map(|c| c.0),
-            conversation_target.map(|r| r.0),
-            &conversations,
-            battle.is_some(),
-            camp.is_some(),
-            &interaction,
-        ) {
-            Some(c) => c,
-            None => return,
-        },
-        silenced,
-    );
-    // The offer the row showed, as it stands now. Unavailable rows only
-    // explain themselves in retail; here they do nothing.
-    let Some(shown) = row.1 else { return };
-    if let Some(offer) =
-        offers.iter().find(|o| same_source(o.source, shown)).filter(|o| o.available)
+    view: Single<(&mut MagicView, Option<&CastsAt>)>,
+    sources: Sources,
+    occasion: Occasion,
+) -> Result {
+    let Some(shown) = rows.get(click.entity)?.1 else { return Ok(()) };
+    let (mut view, target) = view.into_inner();
+    let context = occasion.context();
+    if fits(target, &occasion)
+        && sources.candidates(&view).any(|source| source == shown)
+        && sources.offer(&view, shown, context).is_some_and(|offer| offer.available)
     {
-        view.source = Some(offer.source);
+        view.source = Some(shown);
         view.power = None;
         view.member = None;
     }
+    Ok(())
 }
 
-fn choose_power(click: On<Activate>, pips: Query<&Pip>, mut views: Query<&mut MagicView>) {
-    let (Ok(pip), Ok(mut view)) = (pips.get(click.entity), views.single_mut()) else { return };
+fn choose_power(
+    click: On<Activate>,
+    pips: Query<&Pip>,
+    mut view: Single<&mut MagicView>,
+) -> Result {
+    let pip = pips.get(click.entity)?;
     if view.source.is_none() {
-        return;
+        return Ok(());
     }
     let power = if pip.0 >= 7 { AUTO_POWER } else { (pip.0 + 1).min(MAX_POWER) };
     // Clicking the lit pip again takes the choice back.
     view.power = if view.power == Some(power) { None } else { Some(power) };
+    Ok(())
 }
 
 fn cancel_view(_: On<Activate>, views: Query<Entity, With<MagicView>>, mut commands: Commands) {

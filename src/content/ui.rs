@@ -105,18 +105,20 @@ pub fn glyph_index(c: char) -> Option<usize> {
     }
 }
 
-/// How wide a line of text is in a font, in pixels.
+fn glyph(font: &[Frame], c: char) -> Option<&Frame> {
+    if c == '\r' {
+        return None;
+    }
+    glyph_index(c).and_then(|i| font.get(i)).or_else(|| font.get(glyph_index('?').unwrap()))
+}
+
+fn advance(glyph: &Frame) -> u32 {
+    (glyph.width as i32 + glyph.offset[0] as i32).max(0) as u32
+}
+
 pub fn text_width(font: &[Frame], text: &str) -> u32 {
-    let glyph =
-        |c: char| glyph_index(c).filter(|&i| i < font.len()).or(glyph_index('?')).map(|i| &font[i]);
     text.split('\n')
-        .map(|line| {
-            line.chars()
-                .filter(|&c| c != '\r')
-                .filter_map(glyph)
-                .map(|g| (g.width as i32 + g.offset[0] as i32).max(0) as u32)
-                .sum()
-        })
+        .map(|line| line.chars().filter_map(|c| glyph(font, c)).map(advance).sum())
         .max()
         .unwrap_or(0)
 }
@@ -125,9 +127,6 @@ pub fn text_width(font: &[Frame], text: &str) -> u32 {
 /// kerning: each glyph advances by its width plus x offset, and a line is as
 /// tall as `A`, `spacing` apart. Unknown characters draw as `?`.
 pub(crate) fn render_text_spaced(font: &[Frame], text: &str, spacing: u32) -> (u32, u32, Vec<u8>) {
-    let glyph =
-        |c: char| glyph_index(c).filter(|&i| i < font.len()).or(glyph_index('?')).map(|i| &font[i]);
-    let advance = |g: &Frame| (g.width as i32 + g.offset[0] as i32).max(0) as u32;
     let line = font.first().map_or(0, |a| (a.height as i32 + a.offset[1] as i32).max(0) as u32);
     let width = text_width(font, text).max(1);
     let rows = text.split('\n').count() as u32;
@@ -135,7 +134,7 @@ pub(crate) fn render_text_spaced(font: &[Frame], text: &str, spacing: u32) -> (u
     let mut rgba = vec![0; (width * height * 4) as usize];
     for (row, text) in text.split('\n').enumerate() {
         let mut pen = 0;
-        for g in text.chars().filter(|&c| c != '\r').filter_map(glyph) {
+        for g in text.chars().filter_map(|c| glyph(font, c)) {
             for y in 0..g.height {
                 for x in 0..g.width {
                     let (dx, dy) =
@@ -157,33 +156,54 @@ pub(crate) fn render_text_spaced(font: &[Frame], text: &str, spacing: u32) -> (u
     (width, height, rgba)
 }
 
-/// Wrap paragraphs at word boundaries, splitting overlong words to keep them
-/// inside the viewport. Explicit empty lines are retained.
-pub fn wrap_text(font: &[Frame], text: &str, width: u32) -> String {
+/// Wrap each paragraph independently. Dialogue breaks overlong words to
+/// fit its viewport; retail notices keep words whole and wrap at the limit.
+pub fn wrapped_lines(font: &[Frame], text: &str, width: u32, split_words: bool) -> Vec<String> {
+    let fits = |span| if split_words { span <= width } else { span < width };
+    let width_of =
+        |word: &str| word.chars().filter_map(|c| glyph(font, c)).map(advance).sum::<u32>();
+    let space = width_of(" ");
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            let candidate =
-                if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if text_width(font, &candidate) <= width {
-                line = candidate;
+        let mut span = 0;
+        for word in paragraph
+            .split(|c: char| if split_words { c.is_whitespace() } else { c == ' ' })
+            .filter(|w| !w.is_empty())
+        {
+            let word_span = width_of(word);
+            if !line.is_empty() {
+                if fits(span + space + word_span) {
+                    line.push(' ');
+                    line.push_str(word);
+                    span += space + word_span;
+                    continue;
+                }
+                lines.push(std::mem::take(&mut line));
+                span = 0;
+            }
+            if !split_words || fits(word_span) {
+                line.push_str(word);
+                span = word_span;
                 continue;
             }
-            if !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-            }
             for c in word.chars() {
-                let candidate = format!("{line}{c}");
-                if !line.is_empty() && text_width(font, &candidate) > width {
+                let next = glyph(font, c).map_or(0, advance);
+                if !line.is_empty() && !fits(span + next) {
                     lines.push(std::mem::take(&mut line));
+                    span = 0;
                 }
                 line.push(c);
+                span += next;
             }
         }
         lines.push(line);
     }
-    lines.join("\n")
+    lines
+}
+
+pub fn wrap_text(font: &[Frame], text: &str, width: u32) -> String {
+    wrapped_lines(font, text, width, true).join("\n")
 }
 
 /// An image for pixel art: unfiltered, so scaled UI stays crisp.

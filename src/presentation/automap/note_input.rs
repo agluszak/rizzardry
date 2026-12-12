@@ -18,12 +18,13 @@ pub(crate) fn sync_note_input(
     mut commands: Commands,
     map: Option<Single<&Automap>>,
     viewport: Query<Entity, With<MapViewport>>,
+    notes: Query<&MapNotes>,
     editors: Query<Entity, With<NoteInput>>,
     assets: Res<AssetServer>,
     mut focus: ResMut<InputFocus>,
 ) {
-    let draft = map.as_ref().and_then(|map| map.editing.as_ref());
-    let Some(draft) = draft else {
+    let Some((map, draft)) = map.as_deref().and_then(|map| Some((map, map.editing.as_ref()?)))
+    else {
         for entity in &editors {
             commands.entity(entity).despawn();
         }
@@ -33,6 +34,10 @@ pub(crate) fn sync_note_input(
         return;
     }
     let Ok(parent) = viewport.single() else { return };
+    let text = draft
+        .original
+        .and_then(|i| notes.get(map.level).ok()?.notes.get(i))
+        .map_or("", |n| n.text.as_str());
     let entity = commands
         .spawn((
             NoteInput,
@@ -42,7 +47,7 @@ pub(crate) fn sync_note_input(
             EditableText {
                 max_characters: Some(crate::game::automap::MAX_NOTE_LENGTH),
                 allow_newlines: false,
-                ..EditableText::new(&draft.note.text)
+                ..EditableText::new(text)
             },
             EditableTextFilter::new(|c| crate::content::ui::glyph_index(c).is_some()),
             TextFont {
@@ -70,18 +75,19 @@ fn finish(
     mut event: On<FocusedInput<KeyboardInput>>,
     inputs: Query<&EditableText, With<NoteInput>>,
     mut commands: Commands,
-) {
-    let Ok(input) = inputs.get(event.original_event_target()) else { return };
+) -> Result {
+    let input = inputs.get(event.original_event_target())?;
     if !event.input.state.is_pressed() || input.is_composing() {
-        return;
+        return Ok(());
     }
     if !matches!(event.input.logical_key, Key::Enter | Key::Escape) {
-        return;
+        return Ok(());
     }
     event.propagate(false);
     let outcome =
         if event.input.logical_key == Key::Enter { FinishNote::Accept } else { FinishNote::Cancel };
     commands.entity(event.original_event_target()).insert((outcome, InteractionDisabled));
+    Ok(())
 }
 
 pub(super) fn cancel_from_controls(
@@ -107,34 +113,39 @@ pub(super) fn cancel_from_controls(
 /// A cancelled or replaced editor cannot commit later.
 pub(crate) fn finish_note_input(
     inputs: Query<(Entity, &EditableText, &FinishNote)>,
-    map: Option<Single<&mut Automap>>,
+    mut map: Single<&mut Automap>,
     mut commands: Commands,
-    mut notes: MessageWriter<crate::game::automap::CommitNote>,
 ) {
-    let Some(mut map) = map else { return };
     for (entity, input, outcome) in &inputs {
         if *outcome == FinishNote::Accept
             && (!input.pending_edits.is_empty() || input.pending_paste.is_some())
         {
             continue;
         }
-        if let Some(mut draft) = map.editing.take()
+        if let Some(draft) = map.editing.take()
             && *outcome == FinishNote::Accept
         {
-            draft.note.text = input.value().to_string();
-            notes.write(crate::game::automap::CommitNote(draft));
+            commands.trigger(CommitNote {
+                level: map.level,
+                original: draft.original,
+                note: MapNote {
+                    position: draft.at,
+                    layer: map.layer,
+                    text: input.value().to_string(),
+                },
+            });
         }
         commands.entity(entity).despawn();
     }
 }
 
 pub(crate) fn draw_note_input(
-    map: Option<Single<&Automap>>,
+    map: Single<&Automap>,
     art: Res<AutomapArt>,
     sheets: Res<Assets<SpriteSheet>>,
     mut inputs: Query<(&EditableText, &mut Node), With<NoteInput>>,
 ) {
-    let (Some(map), Some(font)) = (map, sheets.get(&art.font)) else { return };
+    let Some(font) = sheets.get(&art.font) else { return };
     let Some(draft) = &map.editing else { return };
     for (input, mut node) in &mut inputs {
         let height = font
@@ -143,7 +154,7 @@ pub(crate) fn draw_note_input(
             .map_or(11., |f| (i32::from(f.offset[1]) + f.height as i32).max(1) as f32);
         let size =
             Vec2::new(font.text_width(input.editor.raw_text()).max(20) as f32 + 2., height + 2.);
-        let at = map.project(draft.note.position) + Vec2::new(MARKER / 2. + 1., -size.y / 2.);
+        let at = map.project(draft.at) + Vec2::new(MARKER / 2. + 1., -size.y / 2.);
         node.set_if_neq(Node { border: UiRect::all(px(1)), ..absolute(at, size) });
     }
 }

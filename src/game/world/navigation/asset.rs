@@ -1,25 +1,18 @@
-//! Navmeshes, baked when a level asks for them and cached on disk.
-//!
-//! Each retail level has a `navmesh://` input per walker size class: the
-//! level's collision as walkers of that class meet it. [`NavmeshLoader`]
-//! keys the cache by those bytes, the bake settings and this format's
-//! version; on a miss it bakes off the main thread and writes the result
-//! whole, so concurrent games and tests can share the cache. Only the levels
-//! entered are baked.
+//! A level's navmeshes, baked from one collision mesh on demand and cached on disk.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext};
+use bevy::asset::LoadContext;
 use bevy::prelude::*;
-use bevy::reflect::TypePath;
 use bevy_landmass::{HeightNavigationMesh3d, HeightPolygon, NavMesh3d, NavigationMesh3d};
 
 use super::bake::{NavmeshBakeSettings, SIZE_CLASSES, bake};
 use crate::bytes::{Bytes, Truncated};
-use crate::content::navmesh::{LevelCollision, NAVMESH_EXTENSION};
+use crate::content::level::CollisionMesh;
+
+const NAVMESH_EXTENSION: &str = "navmesh";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NavmeshAssetError {
@@ -27,8 +20,6 @@ pub enum NavmeshAssetError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Truncated(#[from] Truncated),
-    #[error("navmesh input: {0}")]
-    Input(#[from] crate::bytes::DecodeError),
     #[error("navmesh bake failed: {0}")]
     Bake(String),
     #[error("not a navmesh file of format version {VERSION}")]
@@ -127,54 +118,55 @@ fn decode(data: &[u8]) -> Result<NavigationMesh3d, NavmeshAssetError> {
 /// Where baked navmeshes are cached, under the asset base path.
 pub const CACHE: &str = "imported_assets/navmesh";
 
-/// Loads a level's navmesh for one size class from its input, baking and
-/// caching it on a miss, validated for Landmass.
-#[derive(TypePath)]
-pub struct NavmeshLoader {
-    /// Where baked navmeshes are kept, by input path and key.
+/// Bakes all walker size classes from a level's collision.
+pub struct NavmeshCache {
     pub cache: PathBuf,
 }
 
-impl NavmeshLoader {
-    /// The navmesh of an input (at `input_path` under `navmesh://`): from
-    /// the cache, or baked and cached, replacing what the input's earlier
-    /// versions left there.
+pub fn cache_stem(level: &Path, class: usize) -> PathBuf {
+    let stem = level.file_stem().unwrap_or_default().to_string_lossy();
+    level.with_file_name(format!("{stem}_class{class}"))
+}
+
+/// Hash the collision once, rather than serializing it for each size class.
+pub fn collision_key(mesh: &CollisionMesh) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    mesh.vertices.len().hash(&mut hasher);
+    for v in &mesh.vertices {
+        v.to_array().map(f32::to_bits).hash(&mut hasher);
+    }
+    mesh.triangles.hash(&mut hasher);
+    mesh.walkable.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl NavmeshCache {
     pub fn navmesh(
         &self,
-        input_path: &Path,
-        input: &[u8],
+        level: &Path,
+        class: usize,
+        collision: &CollisionMesh,
+        key: u64,
     ) -> Result<NavigationMesh3d, NavmeshAssetError> {
-        let cached = self.cached(input_path, input);
+        let settings = NavmeshBakeSettings { agent_radius: SIZE_CLASSES[class], ..default() };
+        let mut hasher = std::hash::DefaultHasher::new();
+        (key, format!("{settings:?}"), VERSION).hash(&mut hasher);
+        let cached = self
+            .cache
+            .join(cache_stem(level, class))
+            .with_extension(format!("{:016x}.{NAVMESH_EXTENSION}", hasher.finish()));
         if let Some(mesh) = std::fs::read(&cached).ok().and_then(|bytes| decode(&bytes).ok()) {
             return Ok(mesh);
         }
-        let mesh = self.bake(input)?;
-        match publish(&cached, &encode(&mesh)) {
-            Ok(()) => remove_superseded(&cached),
-            Err(error) => warn!("could not cache {}: {error}", cached.display()),
-        }
-        Ok(mesh)
-    }
-
-    /// The cached file for an input: a re-bake follows any change to the
-    /// level, the settings or the format. (A changed hasher only re-bakes.)
-    fn cached(&self, input_path: &Path, input: &[u8]) -> PathBuf {
-        let mut hasher = std::hash::DefaultHasher::new();
-        (input, format!("{:?}", NavmeshBakeSettings::default()), VERSION).hash(&mut hasher);
-        self.cache
-            .join(input_path)
-            .with_extension(format!("{:016x}.{NAVMESH_EXTENSION}", hasher.finish()))
-    }
-
-    fn bake(&self, input: &[u8]) -> Result<NavigationMesh3d, NavmeshAssetError> {
-        let level = LevelCollision::decode(input)?;
-        let agent_radius = *SIZE_CLASSES.get(level.class).ok_or(NavmeshAssetError::Format)?;
-        let settings = NavmeshBakeSettings { agent_radius, ..default() };
-        let (mesh, report) = bake(&level.collision, &settings).map_err(NavmeshAssetError::Bake)?;
+        let (mesh, report) = bake(collision, &settings).map_err(NavmeshAssetError::Bake)?;
         if report.inverted_polygons > 0 {
             warn!("navmesh dropped folded polygons: {report:?}");
         } else if report != Default::default() {
             info!("navmesh repaired: {report:?}");
+        }
+        match publish(&cached, &encode(&mesh)) {
+            Ok(()) => remove_superseded(&cached),
+            Err(error) => warn!("could not cache {}: {error}", cached.display()),
         }
         Ok(mesh)
     }
@@ -210,25 +202,31 @@ fn remove_superseded(current: &Path) {
     }
 }
 
-impl AssetLoader for NavmeshLoader {
-    type Asset = NavMesh3d;
-    type Settings = ();
-    type Error = NavmeshAssetError;
-
-    async fn load(
+impl NavmeshCache {
+    pub fn from_level(
         &self,
-        reader: &mut dyn Reader,
-        _: &(),
         context: &mut LoadContext<'_>,
-    ) -> Result<NavMesh3d, NavmeshAssetError> {
-        let mut input = Vec::new();
-        reader.read_to_end(&mut input).await?;
-        let mesh = self.navmesh(context.path().path(), &input)?;
-        let valid = mesh.validate().map_err(|e| NavmeshAssetError::Invalid(format!("{e:?}")))?;
-        Ok(NavMesh3d { nav_mesh: Arc::new(valid) })
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &[NAVMESH_EXTENSION]
+        collision: &CollisionMesh,
+        props: &[crate::content::level::PropModel],
+    ) -> Result<Vec<Handle<NavMesh3d>>, NavmeshAssetError> {
+        let path = context.path().path().to_owned();
+        let mut collision = collision.clone();
+        for prop in props.iter().filter(|prop| prop.collidable) {
+            for part in &prop.parts {
+                collision.append(&part.collision, &part.transform, false);
+            }
+        }
+        let key = collision_key(&collision);
+        (0..SIZE_CLASSES.len())
+            .map(|class| {
+                let mesh = self.navmesh(&path, class, &collision, key)?;
+                let valid =
+                    mesh.validate().map_err(|e| NavmeshAssetError::Invalid(format!("{e:?}")))?;
+                Ok(context.add_labeled_asset(
+                    format!("walker_{class}"),
+                    NavMesh3d { nav_mesh: Arc::new(valid) },
+                ))
+            })
+            .collect()
     }
 }

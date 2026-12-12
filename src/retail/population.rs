@@ -3,23 +3,9 @@
 use crate::bytes::{Bytes, DecodeError, lenient_string, u32_at};
 use crate::content::level::TRAP_TYPES;
 
-/// One placed monster (a `MONS` monster record).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Placement {
-    /// Unique within the level; what triggers and groups refer to.
-    pub location: i32,
-    pub group: i32,
-    /// Index into `monsters.dbs`.
-    pub species: u32,
-    /// Retail units, at the feet.
-    pub position: [f32; 3],
-    /// Heading: the monster faces retail `(sin yaw, 0, cos yaw)`.
-    pub yaw: f32,
-    /// Frozen until a script births it.
-    pub unborn: bool,
-    /// The script it is placed with, by its file's name.
-    pub script: Option<String>,
-}
+use super::space::{retail_position, retail_yaw};
+use crate::content::items::ItemId;
+use crate::content::level::{Encounters, ItemPlacement, MonsterPlacement};
 
 const GROUP_VERSION_AT: usize = 0xc4;
 /// Where a monster record's position and yaw start.
@@ -32,11 +18,15 @@ fn chunk<'a>(bytes: &mut Bytes<'a>) -> Result<([u8; 4], &'a [u8]), DecodeError> 
     Ok((id, bytes.take(extent)?))
 }
 
-/// A level state chunk's payload, if the file has it.
-pub(super) fn level_chunk<'a>(
-    data: &'a [u8],
-    wanted: &[u8; 4],
-) -> Result<Option<&'a [u8]>, DecodeError> {
+#[derive(Default)]
+pub(super) struct Population {
+    pub monsters: Vec<MonsterPlacement>,
+    pub items: Vec<ItemPlacement>,
+    pub locks: Vec<LockRecord>,
+    pub encounters: Encounters,
+}
+
+pub(super) fn read_state(data: &[u8], generators: bool) -> Result<Population, DecodeError> {
     let mut bytes = Bytes::new(data);
     let (id, root) = chunk(&mut bytes)?;
     if &id != b"RIFF" {
@@ -51,34 +41,31 @@ pub(super) fn level_chunk<'a>(
     let mut level = Bytes::new(level);
     let children = level.u32()?;
     level.u32()?; // level id
+    let mut state = Population::default();
+    let mut seen = [false; 4];
     for _ in 0..children {
         let (id, payload) = chunk(&mut level)?;
-        if &id == wanted {
-            return Ok(Some(payload));
+        let index = match &id {
+            b"MONS" => 0,
+            b"ITEM" => 1,
+            b"LOCK" => 2,
+            b"MONG" if generators => 3,
+            _ => continue,
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        match index {
+            0 => state.monsters = read_monsters(payload)?,
+            1 => state.items = read_world_items(payload)?,
+            2 => state.locks = read_locks(payload)?,
+            _ => state.encounters = super::encounters::read_generators(payload)?,
+        }
+        if seen[..if generators { 4 } else { 3 }].iter().all(|&found| found) {
+            break;
         }
     }
-    Ok(None)
-}
-
-/// The monsters placed in a level's `.sts` file.
-pub fn read_placements(data: &[u8]) -> Result<Vec<Placement>, DecodeError> {
-    level_chunk(data, b"MONS")?.map_or(Ok(Vec::new()), read_monsters)
-}
-
-/// One item lying in a level (a `W8WorldItem` record of the `ITEM` chunk,
-/// retail `LoadItem`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct WorldItemRecord {
-    /// Index into `items.dbs`.
-    pub item: u32,
-    /// A stack's count, or charges or uses, by the item's quantity kind.
-    pub stack: u8,
-    pub uses: u8,
-    pub identified: bool,
-    /// Retail units: the item's origin, about 125 units above the ground.
-    pub position: [f32; 3],
-    /// Unseen until found by searching (`W8_WORLD_ITEM_HIDDEN`).
-    pub hidden: bool,
+    Ok(state)
 }
 
 const WORLD_ITEM_SIZE: usize = 0xad;
@@ -87,8 +74,7 @@ const WORLD_ITEM_HIDDEN: u32 = 1;
 /// The items lying in a level's `.sts` file. An entry may chain more items
 /// into a pile (retail builds those at runtime for its item picker); no
 /// retail level has one, and the chained items are skipped.
-pub fn read_world_items(data: &[u8]) -> Result<Vec<WorldItemRecord>, DecodeError> {
-    let Some(payload) = level_chunk(data, b"ITEM")? else { return Ok(Vec::new()) };
+fn read_world_items(payload: &[u8]) -> Result<Vec<ItemPlacement>, DecodeError> {
     let mut bytes = Bytes::new(payload);
     let count = bytes.u32()?;
     (0..count)
@@ -106,7 +92,14 @@ pub fn read_world_items(data: &[u8]) -> Result<Vec<WorldItemRecord>, DecodeError
                 let next = bytes.take(WORLD_ITEM_SIZE)?;
                 chained = Bytes::at(next, 0x31)?.u32()? != 0;
             }
-            Ok(WorldItemRecord { item, stack, uses, identified, position, hidden })
+            Ok(ItemPlacement {
+                item: ItemId(item as u16),
+                stack,
+                uses,
+                identified,
+                position: retail_position(position),
+                hidden,
+            })
         })
         .collect()
 }
@@ -138,8 +131,7 @@ pub enum LockKind {
 /// The authored locks and traps of a level's `.sts` file. Level state files
 /// carry the full records the editor writes; the shorter runtime records a
 /// saved game uses (`LCKS`) are not authored content.
-pub fn read_locks(data: &[u8]) -> Result<Vec<LockRecord>, DecodeError> {
-    let Some(payload) = level_chunk(data, b"LOCK")? else { return Ok(Vec::new()) };
+fn read_locks(payload: &[u8]) -> Result<Vec<LockRecord>, DecodeError> {
     let mut bytes = Bytes::new(payload);
     let version = bytes.i32()?;
     let count = bytes.i32()?.max(0);
@@ -176,7 +168,7 @@ pub fn read_locks(data: &[u8]) -> Result<Vec<LockRecord>, DecodeError> {
     Ok(locks)
 }
 
-fn read_monsters(data: &[u8]) -> Result<Vec<Placement>, DecodeError> {
+fn read_monsters(data: &[u8]) -> Result<Vec<MonsterPlacement>, DecodeError> {
     let mut bytes = Bytes::new(data);
     let groups = bytes.u32()?;
     let monsters = bytes.u32()?;
@@ -229,7 +221,15 @@ fn read_monsters(data: &[u8]) -> Result<Vec<Placement>, DecodeError> {
                     bytes.u8()?; // stay home
                 }
             }
-            Ok(Placement { location, group, species, position, yaw, unborn, script })
+            Ok(MonsterPlacement {
+                location,
+                group,
+                species,
+                position: retail_position(position),
+                yaw: retail_yaw(yaw, [0.0, 1.0, 0.0]),
+                unborn,
+                script,
+            })
         })
         .collect()
 }
@@ -274,7 +274,7 @@ pub(super) mod tests {
         payload.extend(record("chest2", 2, 3, 6, -1));
         payload.extend(record("Door", 1, 4, -1, 612));
         payload.extend(record("Gate", 3, 0, -1, 77));
-        let locks = read_locks(&level_state(b"LOCK", &payload)).unwrap();
+        let locks = read_state(&level_state(b"LOCK", &payload), false).unwrap().locks;
         let summary: Vec<_> = locks
             .iter()
             .map(|l| (l.trigger.as_str(), l.kind, l.difficulty, l.trap, l.key))
@@ -290,8 +290,8 @@ pub(super) mod tests {
         );
         // A saved game's short records are not authored content.
         let runtime = [2i32, 0, 0].map(i32::to_le_bytes).concat();
-        assert!(read_locks(&level_state(b"LOCK", &runtime)).is_err());
-        assert!(read_locks(&level_state(b"MONS", &runtime)).unwrap().is_empty());
+        assert!(read_state(&level_state(b"LOCK", &runtime), false).is_err());
+        assert!(read_state(&level_state(b"NONE", &runtime), false).unwrap().locks.is_empty());
     }
 
     /// Every level's locks decode and name triggers of their level; the
@@ -301,8 +301,9 @@ pub(super) mod tests {
     fn every_authored_lock_belongs_to_a_trigger_of_its_level() {
         let files = crate::retail::files::retail_files();
         for name in files.names().filter(|n| n.ends_with(".sts")) {
-            let locks = read_locks(&files.read(name).unwrap().unwrap())
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let locks = read_state(&files.read(name).unwrap().unwrap(), false)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .locks;
             let level = name.replace(".sts", ".pvl");
             let Some(Ok(data)) = files.read(&level) else { continue };
             let start = super::super::pvl::compiled_level_end(&data).unwrap();
@@ -322,15 +323,16 @@ pub(super) mod tests {
     fn the_monastery_has_items_lying_about() {
         let files = crate::retail::files::retail_files();
         let items =
-            read_world_items(&files.read("levels/monastery/monastery1.sts").unwrap().unwrap())
-                .unwrap();
+            read_state(&files.read("levels/monastery/monastery1.sts").unwrap().unwrap(), false)
+                .unwrap()
+                .items;
         assert_eq!(items.len(), 58);
         // The first: item 350 lying in the open; the second hidden.
-        assert_eq!((items[0].item, items[0].hidden), (350, false));
-        assert_eq!(items[0].position.map(f32::round), [89732.0, 6192.0, 83747.0]);
+        assert_eq!((items[0].item, items[0].hidden), (ItemId(350), false));
+        assert!(items[0].position.distance(retail_position([89732.0, 6192.0, 83747.0])) < 0.002);
         assert!(items[1].hidden);
         // A stack of 21 of item 132.
-        assert_eq!((items[2].item, items[2].stack), (132, 21));
+        assert_eq!((items[2].item, items[2].stack), (ItemId(132), 21));
     }
 
     #[test]
@@ -343,11 +345,12 @@ pub(super) mod tests {
         .unwrap();
         let models: Vec<&str> = species.iter().map(|s| s.model.as_str()).collect();
         let placements =
-            read_placements(&files.read("levels/monastery/monastery1.sts").unwrap().unwrap())
-                .unwrap();
+            read_state(&files.read("levels/monastery/monastery1.sts").unwrap().unwrap(), false)
+                .unwrap()
+                .monsters;
         assert_eq!(placements.len(), 28);
         let burz = placements.iter().find(|p| p.species == 218).unwrap();
-        assert_eq!(burz.position.map(f32::round), [112152.0, 17354.0, 34302.0]);
+        assert!(burz.position.distance(retail_position([112152.0, 17354.0, 34302.0])) < 0.002);
         assert_eq!(models[218], "trynnie_npc");
         for placement in &placements {
             let model = &models[placement.species as usize];
@@ -357,19 +360,19 @@ pub(super) mod tests {
         // that exist, so a level that fails preparation is a broken install.
         let catalog = crate::retail::items::retail_catalog(&files);
         for name in files.names().filter(|n| n.ends_with(".sts")) {
-            let state = files.read(name).unwrap().unwrap();
-            for placement in read_placements(&state).unwrap_or_else(|e| panic!("{name}: {e}")) {
+            let state = read_state(&files.read(name).unwrap().unwrap(), false)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            for placement in state.monsters {
                 let model = models.get(placement.species as usize).unwrap_or_else(|| {
                     panic!("{name}: species {} is not in the catalog", placement.species)
                 });
                 assert!(files.contains(&format!("data/monsters/{model}.mls")), "{name}: {model}");
             }
-            for item in read_world_items(&state).unwrap() {
-                let id = crate::content::items::ItemId(item.item as u16);
+            for item in state.items {
                 assert!(
-                    catalog.get(id).is_some(),
+                    catalog.get(item.item).is_some(),
                     "{name}: item {} is not in the catalog",
-                    item.item
+                    item.item.0
                 );
             }
         }

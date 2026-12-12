@@ -43,16 +43,21 @@ pub fn plugin(app: &mut App) {
 /// Rebuilding this small buffer covers initialization, motion, expiry, removal,
 /// travel and asset replacement without a separate invalidation flag/cache.
 fn update_lights(
-    levels: Query<(&LevelAppearance, Option<&LightActivation>)>,
+    level: Option<
+        Single<
+            (&LevelAppearance, Option<&LightActivation>),
+            With<crate::game::world::level::InPlay>,
+        >,
+    >,
     geometry: Res<Assets<LevelGeometry>>,
     torch: super::environment::PartyTorch,
     scene: Res<SceneLights>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let mut data = Vec::new();
-    if let Some((level, state)) = levels
-        .iter()
-        .find_map(|(appearance, state)| geometry.get(&appearance.0).map(|level| (level, state)))
+    if let Some(level) = level
+        && let (appearance, state) = *level
+        && let Some(level) = geometry.get(&appearance.0)
     {
         for light in &level.lighting.lights {
             let active = state

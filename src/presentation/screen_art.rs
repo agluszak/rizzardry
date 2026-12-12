@@ -21,11 +21,14 @@ pub fn empty_hands(race: crate::game::characters::Race) -> [&'static str; 2] {
 }
 
 /// The worst condition's icon name, `dead` for the dead.
-pub fn condition_icon(character: &Vitals) -> Option<String> {
-    if character.is_dead() {
+pub fn condition_icon(
+    vitals: &Vitals,
+    conditions: &crate::game::characters::Conditions,
+) -> Option<String> {
+    if vitals.is_dead() {
         Some("dead".into())
     } else {
-        character.conditions.worst().map(|c| format!("{c:?}").to_lowercase())
+        conditions.worst().map(|c| format!("{c:?}").to_lowercase())
     }
 }
 
@@ -209,7 +212,11 @@ pub fn render_pictures(
         }
         let frame = sheets.get(&source.sheet).and_then(|sheet| {
             Some((
-                sheet.images.get(source.frame)?,
+                sheet.images.get(source.frame).or_else(|| {
+                    (source.frame != usize::MAX && sheet.images.len() == 1)
+                        .then_some(sheet.images.first())
+                        .flatten()
+                })?,
                 sheet.frames.get(source.bounds.unwrap_or(source.frame))?,
             ))
         });
@@ -308,10 +315,10 @@ pub fn render_text(
 /// Fit the 640×480 screen layout into what the interface draws into (the
 /// window, or an offscreen image).
 pub fn scale_ui(
-    interface: Query<&Camera, With<bevy::ui::IsDefaultUiCamera>>,
+    interface: Option<Single<&Camera, With<bevy::ui::IsDefaultUiCamera>>>,
     mut scale: ResMut<UiScale>,
 ) {
-    if let Some(size) = interface.single().ok().and_then(Camera::logical_target_size) {
+    if let Some(size) = interface.and_then(|camera| camera.logical_target_size()) {
         let fit = (size.x / SCREEN.x).min(size.y / SCREEN.y);
         if scale.0 != fit {
             scale.0 = fit;
@@ -346,36 +353,21 @@ pub fn show_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: String
     }
 }
 
-/// The game's string table, loaded at startup.
-#[derive(Resource)]
-pub struct StringTable(pub(super) Handle<TextTable>);
-
-pub fn load_string_table(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.insert_resource(StringTable(assets.load(crate::content::paths::STRINGS)));
-}
-
-/// The game's strings, for views that name things the way retail does.
+/// The same retail strings used to name items during catalog decoding.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct GameStrings<'w> {
-    table: Option<Res<'w, StringTable>>,
-    tables: Option<Res<'w, Assets<TextTable>>>,
-}
+pub struct GameStrings<'w>(Option<Res<'w, crate::game::data::Catalogs>>);
 
 impl GameStrings<'_> {
     pub fn table(&self) -> Option<&TextTable> {
-        self.tables.as_ref()?.get(&self.table.as_ref()?.0)
+        self.0.as_ref().map(|catalogs| &catalogs.strings)
     }
 
-    /// Whether the table was chosen or has (re)loaded since last looked at.
     pub fn is_changed(&self) -> bool {
-        self.table.as_ref().is_some_and(|t| t.is_changed())
-            || self.tables.as_ref().is_some_and(|t| t.is_changed())
+        self.0.as_ref().is_some_and(|c| c.is_changed())
     }
 
-    /// The string, trimmed; empty until the table has loaded.
     pub fn get(&self, id: usize) -> &str {
-        let table = self.table();
-        table.and_then(|t| t.get(id)).map_or("", str::trim)
+        self.table().and_then(|t| t.get(id)).map_or("", str::trim)
     }
 }
 

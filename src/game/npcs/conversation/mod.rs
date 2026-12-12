@@ -9,6 +9,7 @@ mod acts;
 mod say;
 #[cfg(test)]
 mod tests;
+mod topics;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +17,8 @@ use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 
 pub use self::acts::{
-    Answer, Ask, Begin, EditNotebook, Invite, Leave, NotebookEdit, Offer, OfferGold, Overheard,
-    Reply, Sway, approach_ready, quote_trade,
+    Answer, Ask, Attack, Begin, EditNotebook, Invite, Leave, NotebookEdit, Offer, OfferGold,
+    Overheard, Reply, Sway, approach_ready, quote_trade,
 };
 pub use self::say::Spoken;
 pub(crate) use self::say::{Continue, Script};
@@ -28,25 +29,22 @@ use super::trade::{self, TradeError};
 #[derive(Component, Debug)]
 pub struct Closing;
 
+/// The party has taken its leave of a friend, who says farewell.
+#[derive(Component, Debug)]
+pub struct Parting;
+
 /// A question the person has put to the party; only an answer is taken
 /// while it stands.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub enum Asked {
     /// One of these words, chosen, or any word `typed`.
-    Options { quote: u16, words: Vec<String>, typed: bool },
+    Options { quote: u16, words: std::sync::Arc<[String]>, typed: bool },
     /// So much gold for a quote; `always`, however often it was paid for.
     Price { quote: u16, gold: u32, always: bool },
     /// Whether to give everything the party has.
     GiveAll { gold: u32 },
-}
-
-/// The person's script asks for something this game cannot do: nothing more
-/// is said, and the party can only leave.
-#[derive(Component, Clone, Debug, PartialEq)]
-pub struct Blocked {
-    pub quote: u16,
-    pub entry: usize,
-    pub reason: String,
+    /// Whether to turn on the person.
+    Attack,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,8 +81,7 @@ pub enum Approach {
     SmallTalk,
 }
 
-/// A price the party was quoted in a conversation; triggered, the party
-/// buys or sells at it.
+/// A price the party was quoted in a conversation.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct TradeQuote {
     #[event_target]
@@ -103,6 +100,10 @@ pub struct NpcSpeech {
 #[derive(Message, Clone, Copy, Debug)]
 pub struct PartyRemark {
     pub event: u16,
+    /// How many seconds from now.
+    pub after: f32,
+    /// The member who says it; anyone fit, if none is named.
+    pub speaker: Option<Entity>,
 }
 
 /// A line being spoken, until the screen says it has ended ([`Spoken`]).
@@ -135,8 +136,6 @@ impl Speaking {
 pub struct Conversation {
     /// Who is spoken with; a quote may hand over to another.
     pub actor: Entity,
-    /// The quote and line last begun.
-    pub current: Option<(u16, usize)>,
     pub transcript: Vec<TranscriptLine>,
     pub learned_topics: BTreeSet<String>,
     /// The person is not a friend yet: the party may only charm, chat, give
@@ -148,14 +147,7 @@ pub struct Conversation {
 
 impl Conversation {
     fn new(actor: Entity, menu: bool) -> Self {
-        Self {
-            actor,
-            current: None,
-            transcript: vec![],
-            learned_topics: default(),
-            menu,
-            charms: default(),
-        }
+        Self { actor, transcript: vec![], learned_topics: default(), menu, charms: default() }
     }
 
     /// The charm on the one spoken with.
@@ -179,29 +171,27 @@ pub struct Dialogue {
     script: &'static mut Script,
     pub speaking: Option<&'static Speaking>,
     pub asked: Option<&'static Asked>,
-    pub blocked: Option<&'static Blocked>,
     pub closing: Has<Closing>,
+    pub parting: Has<Parting>,
 }
 
 /// Nothing is being said, asked or still to come, and the party has not
 /// left: the party may act.
-fn idle(script: &Script, speaking: bool, asked: bool, blocked: bool, closing: bool) -> bool {
-    script.is_empty() && !speaking && !asked && !blocked && !closing
+fn idle(script: &Script, speaking: bool, asked: bool, closing: bool) -> bool {
+    script.is_empty() && !speaking && !asked && !closing
 }
 
 impl DialogueItem<'_, '_> {
     /// Whether the party may act now.
     pub fn idle(&self) -> bool {
-        let waits = (self.speaking.is_some(), self.asked.is_some(), self.blocked.is_some());
-        idle(&self.script, waits.0, waits.1, waits.2, self.closing)
+        idle(&self.script, self.speaking.is_some(), self.asked.is_some(), self.closing)
     }
 }
 
 impl DialogueReadOnlyItem<'_, '_> {
     /// Whether the party may act now.
     pub fn idle(&self) -> bool {
-        let waits = (self.speaking.is_some(), self.asked.is_some(), self.blocked.is_some());
-        idle(self.script, waits.0, waits.1, waits.2, self.closing)
+        idle(self.script, self.speaking.is_some(), self.asked.is_some(), self.closing)
     }
 }
 
@@ -210,11 +200,10 @@ pub fn install(app: &mut App) {
         .add_message::<PartyRemark>()
         .add_observer(say::carry_on)
         .add_observer(say::spoken)
-        .add_observer(say::deliver)
         .add_observer(say::interrupt)
         .add_observer(acts::begin)
         .add_observer(acts::overhear)
-        .add_observer(acts::ask)
+        .add_observer(topics::ask)
         .add_observer(acts::answer)
         .add_observer(acts::offer)
         .add_observer(acts::offer_gold)
@@ -222,5 +211,6 @@ pub fn install(app: &mut App) {
         .add_observer(acts::invite)
         .add_observer(acts::trade)
         .add_observer(acts::leave)
+        .add_observer(acts::attack)
         .add_observer(acts::edit_notebook);
 }

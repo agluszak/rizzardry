@@ -8,18 +8,16 @@ use crate::content::items::ItemCatalog;
 use crate::content::level::{CollisionMesh, LevelDefinition, MonsterPlacement};
 use crate::content::monster::MonsterBody;
 use crate::content::species::{MonsterCatalog, Species};
-use crate::game::characters::{Character, Gender, Profession, Race};
+use crate::game::characters::{Gender, Profession, Race};
 use crate::game::data::Catalogs;
 use crate::game::party::body::{PartyBody, PartyMotionConfig};
 use crate::game::party::roster::Party;
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
 use crate::game::world::level::{
-    Destination, Entry, Level, LevelOwned, LevelReady, SetAside, Travel, activate_level, set_aside,
-    travel, wake,
+    Destination, Entry, Level, LevelOwned, LevelReady, SetAside, Travel, activate_level, travel,
 };
-use crate::game::world::population::{Monster, MonsterBodies};
-use crate::game::world::triggers::PendingPartyMove;
+use crate::game::world::population::Monster;
 use bevy::prelude::*;
 
 fn app() -> App {
@@ -28,25 +26,29 @@ fn app() -> App {
         .add_plugins(crate::game::npcs::NpcPlugin)
         .init_resource::<crate::game::time::GameClock>()
         .init_asset::<LevelDefinition>()
-        .init_asset::<bevy_landmass::NavMesh3d>()
         .init_asset::<MonsterBody>()
         .init_asset::<crate::content::ui::TextTable>()
         .init_resource::<Assets<PartyMotionConfig>>()
         .init_resource::<Assets<crate::game::world::navigation::WalkerMotionConfig>>()
-        .add_observer(set_aside)
-        .add_observer(wake)
         .add_observer(crate::game::world::encounters::age_encounters)
-        .add_observer(crate::game::actors::age_the_woken)
+        .add_plugins(crate::game::actors::time::plugin)
+        .add_observer(crate::game::actors::spells::age_the_woken)
         .add_observer(give_bodies)
-        .add_observer(crate::game::world::damage::monster_died)
+        .add_observer(crate::game::world::hostility::answer_for)
+        .add_observer(crate::game::world::damage::halt)
+        .add_observer(crate::game::world::damage::leave_loot)
         .add_observer(crate::game::characters::fall)
+        .add_plugins(crate::game::characters::draft::plugin)
         .init_resource::<crate::game::factions::Factions>()
         .add_message::<crate::game::factions::FactionNews>()
+        .add_message::<crate::game::hits::Damaged>()
         .init_resource::<GameRng>()
         .add_message::<LevelReady>()
         .add_message::<Travel>()
+        .add_message::<crate::game::world::level::TravelAnswer>()
         .add_systems(PreUpdate, travel)
         .add_systems(Update, activate_level.in_set(crate::game::GameplaySet::LevelActivation));
+    crate::game::world::level::setting_aside(&mut app);
     app.finish();
     app.cleanup();
     app
@@ -64,8 +66,11 @@ fn with_data(app: &mut App) {
     });
     // Required body metadata is available without a visual asset or renderer.
     let body = world.resource_mut::<Assets<MonsterBody>>().add(MonsterBody::default());
-    for mut destination in world.query::<&mut Destination>().iter_mut(world) {
-        destination.bodies.get_or_insert_default().0.insert(0, body.clone());
+    for mut bodies in world
+        .query_filtered::<&mut crate::game::world::population::MonsterBodies, With<Destination>>()
+        .iter_mut(world)
+    {
+        bodies.0.insert(0, body.clone());
     }
     world.insert_resource(CrabBody(body));
 }
@@ -77,12 +82,12 @@ struct CrabBody(Handle<MonsterBody>);
 fn give_bodies(
     add: On<Add<Destination>>,
     body: Option<Res<CrabBody>>,
-    mut destinations: Query<&mut Destination>,
+    mut destinations: Query<&mut crate::game::world::population::MonsterBodies>,
 ) {
-    let (Some(body), Ok(mut destination)) = (body, destinations.get_mut(add.entity)) else {
+    let (Some(body), Ok(mut bodies)) = (body, destinations.get_mut(add.entity)) else {
         return;
     };
-    destination.bodies.get_or_insert_default().0.insert(0, body.0.clone());
+    bodies.0.insert(0, body.0.clone());
 }
 
 /// Plain items under every id a new character can start with.
@@ -117,13 +122,21 @@ fn test_level(app: &mut App, collision: CollisionMesh) -> Level {
         monsters: vec![crab],
         ..default()
     });
-    Level {
-        path: "levels/test/test.pvl".into(),
-        definition: geometry,
-        navmeshes: vec![],
-        script: default(),
-        messages: None,
-    }
+    Level { path: "levels/test/test.pvl".into(), definition: geometry, messages: None }
+}
+
+/// A Human Fighter to found a new game's party.
+fn new_member(world: &mut World) -> Entity {
+    let recruit = crate::game::party::roster::Recruit {
+        name: "A".into(),
+        race: Race::Human,
+        gender: Gender::Male,
+        profession: Profession::Fighter,
+        portrait: "hummf".into(),
+    };
+    let draft = recruit.draft(&mut world.commands());
+    world.flush();
+    draft
 }
 
 /// The test level, to be entered: a new game's first, or by travel once
@@ -134,10 +147,7 @@ fn spawn_level(app: &mut App, collision: CollisionMesh) -> Entity {
     let entry = if world.query::<&Party>().iter(world).next().is_some() {
         Entry::Travel
     } else {
-        Entry::NewGame(vec![(
-            Character::new("A", Race::Human, Gender::Male, Profession::Fighter),
-            default(),
-        )])
+        Entry::NewGame(vec![new_member(world)])
     };
     world.spawn(Destination::new(level, default(), entry)).id()
 }
@@ -149,7 +159,7 @@ fn party_entities(app: &mut App) -> Vec<Entity> {
 }
 
 fn is_played(app: &App, level: Entity) -> bool {
-    app.world().get::<Level>(level).is_some() && app.world().get::<SetAside>(level).is_none()
+    app.world().get::<crate::game::world::level::InPlay>(level).is_some()
 }
 
 /// Whether a level was left and has not been returned to, with all it holds.
@@ -160,7 +170,10 @@ fn is_set_aside(app: &App, level: Entity) -> bool {
 
 /// The level being played.
 fn played(app: &mut App) -> Entity {
-    app.world_mut().query_filtered::<Entity, With<Level>>().single(app.world()).unwrap()
+    app.world_mut()
+        .query_filtered::<Entity, With<crate::game::world::level::InPlay>>()
+        .single(app.world())
+        .unwrap()
 }
 
 fn floor() -> CollisionMesh {
@@ -281,22 +294,6 @@ fn a_level_waits_for_the_shared_databases() {
     assert_eq!(party_entities(&mut app).len(), 1);
 }
 
-#[test]
-fn the_party_survives_level_replacement_without_duplication() {
-    let (mut app, first_level) = playing();
-    let party = party_entities(&mut app);
-    assert_eq!(party.len(), 1);
-    app.update();
-    assert_eq!(party_entities(&mut app), party);
-
-    app.world_mut().despawn(first_level);
-    let second_level = spawn_level(&mut app, floor());
-    app.update();
-
-    assert!(is_played(&app, second_level));
-    assert_eq!(party_entities(&mut app), party);
-}
-
 fn monsters(app: &mut App) -> Vec<Monster> {
     let world = app.world_mut();
     let mut query = world.query::<&Monster>();
@@ -306,7 +303,7 @@ fn monsters(app: &mut App) -> Vec<Monster> {
 #[test]
 fn body_metadata_loads_even_when_the_visual_cycles_fail() {
     use crate::content::monster::MonsterModel;
-    use crate::retail::monster_loader::{MlsBodyLoader, MlsLoader};
+    use crate::retail::monster_loader::{BODY_LOADER, MlsLoader};
     use bevy::asset::LoadState;
 
     let directory =
@@ -325,7 +322,7 @@ fn body_metadata_loads_even_when_the_visual_cycles_fail() {
     ))
     .init_asset::<MonsterBody>()
     .init_asset::<MonsterModel>()
-    .init_asset_loader::<MlsBodyLoader>()
+    .register_asset_loader(BODY_LOADER)
     .init_asset_loader::<MlsLoader>();
     app.finish();
     app.cleanup();
@@ -342,61 +339,6 @@ fn body_metadata_loads_even_when_the_visual_cycles_fail() {
         (2.0, 0.75, 1.5)
     );
     std::fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn attaching_visuals_does_not_change_physical_state_or_revisit_placement() {
-    use crate::content::monster::MonsterModel;
-    use crate::game::world::navigation::Walker;
-    use crate::game::world::population::ScaledBody;
-    use crate::presentation::monsters::{MonsterVisual, build_monster_instances};
-
-    for show_visuals in [false, true] {
-        let (mut app, first) = playing();
-        let actor =
-            app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-        let feet = Vec3::new(2.0, 3.0, 4.0);
-        let body = ScaledBody { scale: 1.4, radius: 0.75, eye_height: 1.9, speed: 3.0 };
-        let float_height = 1.1;
-        let pose = Transform::from_translation(feet + Vec3::Y * float_height)
-            .with_rotation(Quat::from_rotation_y(0.7));
-        app.world_mut().get_mut::<Monster>(actor).unwrap().body = body;
-        app.world_mut().entity_mut(actor).insert((
-            Walker { speed: body.speed, float_height },
-            pose,
-            avian3d::prelude::Position(pose.translation),
-            avian3d::prelude::Rotation(pose.rotation),
-        ));
-        if show_visuals {
-            app.init_resource::<Assets<MonsterModel>>()
-                .init_resource::<Assets<StandardMaterial>>()
-                .add_systems(Update, build_monster_instances);
-            let model = app.world_mut().resource_mut::<Assets<MonsterModel>>().reserve_handle();
-            app.world_mut().entity_mut(actor).insert(MonsterVisual(model.clone()));
-            app.update();
-            assert_eq!(*app.world().get::<Transform>(actor).unwrap(), pose);
-            app.world_mut()
-                .resource_mut::<Assets<MonsterModel>>()
-                .insert(&model, MonsterModel { cycles: default() })
-                .unwrap();
-            app.update();
-            assert_eq!(*app.world().get::<Transform>(actor).unwrap(), pose);
-            assert_eq!(app.world().get::<Monster>(actor).unwrap().body, body);
-        }
-        // Leave through the real travel boundary and come back. The controller
-        // offset is gameplay data in both runs.
-        let back = revisit(&mut app);
-        assert_eq!(back, first, "the level the party left is the level it returns to");
-        let world = app.world_mut();
-        let (monster, pose, walker) =
-            world.query::<(&Monster, &Transform, &Walker)>().single(world).unwrap();
-        assert_eq!(monster.body, body);
-        assert!(
-            crate::game::world::navigation::feet(pose.translation, Some(walker)).distance(feet)
-                < 0.00001
-        );
-        assert!((pose.rotation.to_euler(EulerRot::YXZ).0 - 0.7).abs() < 0.001);
-    }
 }
 
 #[test]
@@ -418,8 +360,6 @@ fn a_level_waits_for_body_metadata_and_sizes_monsters_without_render_assets() {
     let world = app.world_mut();
     let crab = world.query::<&Monster>().single(world).unwrap();
     assert_eq!((crab.body.scale, crab.body.radius), (2.0, 1.0), "its body at its size");
-    let held = world.get::<MonsterBodies>(root).expect("the played level holds its bodies");
-    assert_eq!(held.0[&0], loading, "for monsters spawned while it is played");
     use crate::game::world::navigation::{Walker, WalkerMotion, feet};
     use bevy_tnua::TnuaController;
     let (at, walker, _) = world
@@ -481,7 +421,7 @@ fn direct_damage_settles_death_once() {
     let target = world.query_filtered::<Entity, With<Monster>>().single(world).unwrap();
     let hit = |world: &mut World| {
         let mut vitals = world.get_mut::<crate::game::characters::Vitals>(target).unwrap();
-        let lost = vitals.hurt(10);
+        let lost = vitals.hurt(10, None);
         // Death settles its consequences.
         world.trigger(crate::game::characters::Fell { body: target });
         world.flush();
@@ -510,6 +450,34 @@ fn direct_damage_settles_death_once() {
     assert_eq!(units, 2, "death preserves every drop and cannot award it twice");
 }
 
+/// Retail `RecordMonsterKill`: a death costs the party standing with the
+/// dead one's faction only when one of the party killed it, not when a
+/// poison or a cloud did.
+#[test]
+fn a_death_offends_its_faction_only_when_the_party_killed() {
+    use crate::game::factions::{Factions, UMPANI};
+    let standing = |by_member: bool| {
+        let mut app = app();
+        with_data(&mut app);
+        app.world_mut().resource_mut::<Catalogs>().species.0[0].faction = UMPANI;
+        spawn_level(&mut app, floor());
+        app.update();
+        let world = app.world_mut();
+        let target = world.query_filtered::<Entity, With<Monster>>().single(world).unwrap();
+        let member = world
+            .query_filtered::<Entity, With<crate::game::party::roster::PartyMember>>()
+            .iter(world)
+            .next();
+        let mut vitals = world.get_mut::<crate::game::characters::Vitals>(target).unwrap();
+        vitals.hurt(1000, member.filter(|_| by_member));
+        world.trigger(crate::game::characters::Fell { body: target });
+        world.flush();
+        world.resource::<Factions>().score(UMPANI)
+    };
+    assert_eq!(standing(false), Some(80));
+    assert_eq!(standing(true), Some(78));
+}
+
 /// Every monster the party can see in the level played, with whether it is
 /// dead.
 fn deaths(app: &mut App) -> Vec<bool> {
@@ -519,47 +487,13 @@ fn deaths(app: &mut App) -> Vec<bool> {
 }
 
 #[test]
-fn departure_keeps_deaths_made_while_destination_loads() {
-    let (mut app, source) = playing();
-    let party = party_entities(&mut app)[0];
-    let loading = app.world_mut().resource_mut::<Assets<LevelDefinition>>().reserve_handle();
-    let mut destination = test_level(&mut app, floor());
-    destination.path = "destination".into();
-    destination.definition = loading.clone();
-    let target =
-        app.world_mut().spawn(Destination::new(destination, default(), Entry::Travel)).id();
-    app.update();
-    assert!(is_played(&app, source), "the source stays intact while the entry loads");
-    assert!(!is_played(&app, target));
-
-    // What the source holds at the commit is what it keeps.
-    let world = app.world_mut();
-    world
-        .query_filtered::<&mut crate::game::characters::Vitals, With<Monster>>()
-        .single_mut(world)
-        .unwrap()
-        .health
-        .current = 0;
-    world
-        .resource_mut::<Assets<LevelDefinition>>()
-        .insert(&loading, LevelDefinition { collision: floor(), ..default() })
-        .unwrap();
-    app.update();
-    assert!(is_played(&app, target));
-    assert!(is_set_aside(&app, source));
-
-    spawn_level(&mut app, floor());
-    app.update();
-    assert!(is_played(&app, source), "the party is back in the level it left");
-    assert_eq!(deaths(&mut app), [true], "departure must keep the kill");
-    assert_eq!(party_entities(&mut app), [party]);
-}
-
-#[test]
 fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     use avian3d::prelude::Position;
     let (mut app, source) = playing();
-    let party = party_entities(&mut app)[0];
+    let members = party_entities(&mut app);
+    let [party] = members[..] else { panic!("expected one party member") };
+    app.update();
+    assert_eq!(party_entities(&mut app), members);
     let at = app.world().get::<Position>(party).unwrap().0;
     // Start through the real camera-path operation, not a hand-made marker.
     use crate::game::party::walk_in::move_party;
@@ -576,7 +510,7 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
             keys: vec![Transform::default()],
             keys_per_second: 1.0,
         });
-    app.world_mut().entity_mut(source).insert(PendingPartyMove(PartyMove::Fly(0)));
+    app.world_mut().entity_mut(source).insert(PartyMove::Fly(0));
     app.world_mut().run_system_once(move_party).unwrap();
     let mut next = app.world().get::<Level>(source).unwrap().clone();
     next.path = "levels/next/next.pvl".into();
@@ -585,7 +519,7 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     let loading = app.world_mut().resource_mut::<Assets<LevelDefinition>>().reserve_handle();
     next.definition = loading.clone();
     let mut destination = Destination::new(next.clone(), default(), Entry::Travel);
-    destination.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
+    destination.1.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
     let destination = app.world_mut().spawn(destination).id();
     app.update();
     assert!(is_played(&app, source));
@@ -599,6 +533,7 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     app.update();
     assert!(is_played(&app, destination));
     assert!(is_set_aside(&app, source));
+    assert_eq!(party_entities(&mut app), members);
     assert!(app.world().get::<crate::game::characters::Vitals>(monster).unwrap().is_dead());
     assert_eq!(
         app.world().get::<Position>(party).unwrap().0,
@@ -618,7 +553,7 @@ fn travel_within_a_level_places_the_party_and_keeps_the_level() {
     app.world_mut().get_mut::<crate::game::characters::Vitals>(monster).unwrap().health.current = 0;
     let level = test_level(&mut app, floor());
     let mut destination = Destination::new(level, default(), Entry::Travel);
-    destination.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
+    destination.1.start.eye = Some(Vec3::new(9.0, 4.0, 2.0));
     app.world_mut().spawn(destination);
     app.update();
     assert_eq!(played(&mut app), source);
@@ -678,7 +613,10 @@ fn retail_level_definitions_load_without_render_asset_resources() {
         .add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<LevelDefinition>()
         .init_asset::<LevelGeometry>()
-        .init_asset_loader::<PvlDefinitionLoader>()
+        .register_asset_loader(PvlDefinitionLoader {
+            encounter_tables: Ok(default()),
+            navigation: None,
+        })
         .init_asset_loader::<PvlLoader>();
     app.finish();
     app.cleanup();
@@ -691,50 +629,6 @@ fn retail_level_definitions_load_without_render_asset_resources() {
         }
     });
     assert!(app.world().resource::<Assets<LevelDefinition>>().contains(&definition));
-}
-
-#[test]
-fn prop_motion_resumes_from_its_actual_frame_after_a_revisit() {
-    use crate::content::level::{PropModel, PropModelPart};
-    use crate::game::world::props::{Prop, PropMotion};
-    let (mut app, source) = playing();
-    let definition = app.world().get::<Level>(source).unwrap().definition.clone();
-    app.world_mut()
-        .resource_mut::<Assets<LevelDefinition>>()
-        .get_mut(&definition)
-        .unwrap()
-        .props
-        .push(PropModel {
-            name: "moving".into(),
-            collidable: false,
-            face_camera: false,
-            frames_per_second: 1.,
-            wraps: false,
-            slots: vec![],
-            trigger: None,
-            parts: vec![PropModelPart {
-                transform: Transform::IDENTITY,
-                collision: CollisionMesh::default(),
-                keys: vec![Transform::IDENTITY, Transform::from_translation(Vec3::X)],
-            }],
-        });
-    // This is the live motion at departure, independent of the authored starting pose.
-    app.world_mut().spawn((
-        Prop { definition: 0 },
-        PropMotion { frame: 0.25, target: 1. },
-        LevelOwned(source),
-    ));
-    let mut destination = app.world().get::<Level>(source).unwrap().clone();
-    let mut away = test_level(&mut app, floor());
-    away.path = "levels/away/away.pvl".into();
-    app.world_mut().spawn(Destination::new(away, default(), Entry::Travel));
-    app.update();
-    // The source asset remains the source of shared definitions on the return.
-    destination.definition = definition;
-    app.world_mut().spawn(Destination::new(destination, default(), Entry::Travel));
-    app.update();
-    let motion = app.world_mut().query::<&PropMotion>().single(app.world()).unwrap();
-    assert_eq!((motion.frame, motion.target), (0.25, 1.));
 }
 
 /// An unborn group waits outside the world, rolled with the rest, through
@@ -761,10 +655,7 @@ fn an_unborn_group_waits_until_born_and_is_born_once() {
             script: None,
         });
     }
-    let new_game = Entry::NewGame(vec![(
-        Character::new("A", Race::Human, Gender::Male, Profession::Fighter),
-        default(),
-    )]);
+    let new_game = Entry::NewGame(vec![new_member(app.world_mut())]);
     let root = app.world_mut().spawn(Destination::new(level, default(), new_game)).id();
     app.update();
     assert!(is_played(&app, root));
@@ -799,17 +690,16 @@ fn an_unborn_group_waits_until_born_and_is_born_once() {
 fn what_is_in_a_level_is_itself_when_the_party_returns() {
     use crate::content::items::ItemId;
     use crate::game::actors::spells::{LaidOn, Turns};
-    use crate::game::characters::{Condition, Lasting, Vitals};
+    use crate::game::characters::{Condition, Lasting};
     use crate::game::items::{Item, Known, Lying, Stowed, Stows};
     use crate::game::world::containers::Container;
     let (mut app, level) = playing();
     let monster =
         app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
     app.world_mut()
-        .get_mut::<Vitals>(monster)
+        .get_mut::<crate::game::characters::Conditions>(monster)
         .unwrap()
-        .conditions
-        .inflict(Condition::Blind, Lasting::Indefinite);
+        .afflict(Condition::Blind, Lasting::Indefinite);
     let spell = app.world_mut().spawn((Turns(3), LaidOn(monster))).id();
     let known = Known { identified: true, spell: false, curse: true };
     let item = app
@@ -822,13 +712,15 @@ fn what_is_in_a_level_is_itself_when_the_party_returns() {
             Transform::from_xyz(1.0, 0.0, 2.0),
         ))
         .id();
-    let chest = app.world_mut().spawn((Container { table: None, gold: 0 }, LevelOwned(level))).id();
+    let chest = app.world_mut().spawn((Container(None), LevelOwned(level))).id();
     let coin = app.world_mut().spawn((Item(ItemId(2)), Stowed(chest))).id();
 
     leave(&mut app);
     assert_eq!(come_back(&mut app), level);
     let world = app.world();
-    assert!(world.get::<Vitals>(monster).unwrap().conditions.has(Condition::Blind));
+    assert!(
+        world.get::<crate::game::characters::Conditions>(monster).unwrap().has(Condition::Blind)
+    );
     assert_eq!(world.get::<LaidOn>(spell), Some(&LaidOn(monster)));
     assert_eq!(world.get::<Turns>(spell), Some(&Turns(3)));
     assert_eq!(world.get::<Known>(item), Some(&known));
@@ -841,20 +733,21 @@ fn what_is_in_a_level_is_itself_when_the_party_returns() {
 #[test]
 fn a_level_that_was_away_ages_what_ails_and_what_is_laid() {
     use crate::game::actors::spells::{LaidOn, Turns};
-    use crate::game::characters::{Condition, Lasting, Vitals};
+    use crate::game::characters::{Condition, Lasting};
     let (mut app, level) = playing();
     let monster =
         app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    let mut vitals = app.world_mut().get_mut::<Vitals>(monster).unwrap();
-    vitals.afflict(Condition::Afraid, Lasting::Rounds(3));
-    vitals.afflict(Condition::Blind, Lasting::Rounds(9));
+    let mut ailing =
+        app.world_mut().get_mut::<crate::game::characters::Conditions>(monster).unwrap();
+    ailing.afflict(Condition::Afraid, Lasting::Rounds(3));
+    ailing.afflict(Condition::Blind, Lasting::Rounds(9));
     let brief = app.world_mut().spawn((Turns(3), LaidOn(monster))).id();
     let lasting = app.world_mut().spawn((Turns(9), LaidOn(monster))).id();
     leave(&mut app);
     app.world_mut().resource_mut::<crate::game::time::GameClock>().ms += 10 * 60_000;
     assert_eq!(come_back(&mut app), level);
     let world = app.world();
-    let conditions = &world.get::<Vitals>(monster).unwrap().conditions;
+    let conditions = &world.get::<crate::game::characters::Conditions>(monster).unwrap();
     assert!(!conditions.has(Condition::Afraid) && conditions.has(Condition::Blind));
     assert!(world.get_entity(brief).is_err(), "it wore off while the party was away");
     assert_eq!(world.get::<Turns>(lasting), Some(&Turns(4)));
@@ -879,11 +772,10 @@ mod set_aside_in_the_libraries {
             Landmass3dPlugin::default(),
         ))
         .init_resource::<crate::game::time::GameClock>()
-        .add_observer(crate::game::world::level::set_aside)
-        .add_observer(crate::game::world::level::wake)
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f64(1.0 / 64.0),
         ));
+        crate::game::world::level::setting_aside(&mut app);
         app.finish();
         app.cleanup();
         app

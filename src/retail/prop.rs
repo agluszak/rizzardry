@@ -44,19 +44,10 @@ pub struct Prop {
     /// Retail units; the origin of props without positioned parts.
     pub location: [f32; 3],
     pub frames_per_second: f32,
-    /// Three detail channels; retail draws the highest non-empty one up
-    /// close.
-    pub channels: [Vec<PropPart>; 3],
+    pub parts: Vec<PropPart>,
     /// A whole-prop path, for props without positioned parts.
     pub path: Option<Vec<PathKey>>,
     pub trigger: Option<Trigger>,
-}
-
-impl Prop {
-    /// The most detailed non-empty channel.
-    pub fn detailed_parts(&self) -> &[PropPart] {
-        self.channels.iter().rev().find(|c| !c.is_empty()).map_or(&[], Vec::as_slice)
-    }
 }
 
 pub fn read_animated_mesh(bytes: &mut Bytes) -> Result<AnimatedMesh, DecodeError> {
@@ -87,8 +78,8 @@ pub struct Animation {
     /// reverses the last (ping-pong).
     pub wraps: bool,
     pub path: Option<Vec<PathKey>>,
-    /// Three detail channels of parts.
-    pub channels: [Vec<PropPart>; 3],
+    /// Parts of the highest non-empty detail channel.
+    pub parts: Vec<PropPart>,
 }
 
 /// Skip an animation's embedded lights. Props may not carry any; monster
@@ -173,7 +164,8 @@ pub fn read_animation(bytes: &mut Bytes, lights_allowed: bool) -> Result<Animati
             }
         }
     }
-    Ok(Animation { frames_per_second, wraps, path, channels })
+    let parts = channels.into_iter().rev().find(|c| !c.is_empty()).unwrap_or_default();
+    Ok(Animation { frames_per_second, wraps, path, parts })
 }
 
 pub fn read_prop(bytes: &mut Bytes) -> Result<Prop, DecodeError> {
@@ -186,7 +178,7 @@ pub fn read_prop(bytes: &mut Bytes) -> Result<Prop, DecodeError> {
         slots: Vec::new(),
         location: [0.0; 3],
         frames_per_second: 15.0,
-        channels: Default::default(),
+        parts: Vec::new(),
         path: None,
         trigger: None,
     };
@@ -195,7 +187,7 @@ pub fn read_prop(bytes: &mut Bytes) -> Result<Prop, DecodeError> {
         if version >= 2 {
             prop.frames_per_second = bytes.f32()?;
         }
-        prop.channels[0] = vec![PropPart { mesh: read_animated_mesh(bytes)?, path: None }];
+        prop.parts.push(PropPart { mesh: read_animated_mesh(bytes)?, path: None });
     } else {
         bytes.u8()?; // frame count
         if version > 4 {
@@ -218,7 +210,7 @@ pub fn read_prop(bytes: &mut Bytes) -> Result<Prop, DecodeError> {
         prop.frames_per_second = animation.frames_per_second;
         prop.wraps = animation.wraps;
         prop.path = animation.path;
-        prop.channels = animation.channels;
+        prop.parts = animation.parts;
     }
     if version > 2 && bytes.u8()? != 0 {
         prop.trigger = Some(read_trigger(bytes)?);

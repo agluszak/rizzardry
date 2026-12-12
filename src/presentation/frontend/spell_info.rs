@@ -2,19 +2,16 @@
 use super::creator_spells::{SpellArt, SpellOption};
 use crate::content::spells::{PowerChoice, SpellId, SpellText, Spellbook};
 use crate::content::ui::SpriteSheet;
-use crate::presentation::retail_controls::{ControlSkin, FocusRing, ScrollWheel, step_scrollbar};
+use crate::presentation::retail_controls::{ControlSkin, ScrollWheel, button_art, step_scrollbar};
 use crate::presentation::screen_art::{BitmapText, Picture, absolute, spawn_picture};
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input_focus::{
-    FocusCause, FocusedInput, InputFocus,
-    tab_navigation::{TabGroup, TabIndex},
-};
+use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, tab_navigation::TabGroup};
 use bevy::picking::{
     events::{PointerClick, PointerRelease},
     pointer::PointerButton,
 };
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button, ModalDialog, SliderValue};
+use bevy::ui_widgets::{Activate, ModalDialog};
 
 #[derive(Component)]
 pub(super) struct SpellInfo {
@@ -24,9 +21,7 @@ pub(super) struct SpellInfo {
     font: Handle<SpriteSheet>,
 }
 #[derive(Component)]
-pub(super) struct Scroll(Entity);
-#[derive(Component)]
-pub(super) struct Lines;
+pub(super) struct Populated;
 #[derive(Component)]
 pub(super) struct RealmAnimation {
     timer: Timer,
@@ -41,11 +36,11 @@ pub(super) fn open(
     assets: Res<AssetServer>,
     mut commands: Commands,
     mut focus: ResMut<InputFocus>,
-) {
+) -> Result {
     if click.button != PointerButton::Secondary || !existing.is_empty() {
-        return;
+        return Ok(());
     }
-    let Ok(option) = options.get(click.entity) else { return };
+    let option = options.get(click.entity)?;
     let root = commands
         .spawn((
             SpellInfo {
@@ -70,17 +65,11 @@ pub(super) fn open(
     spawn_picture(&mut commands, root, background, 0, Vec2::new(156., 90.));
     let close = commands
         .spawn((
-            Button,
-            TabIndex(0),
-            FocusRing,
-            ControlSkin::new(0, 1, 4, 4, 0),
-            Picture {
-                sheet: assets.load("retail://data/dialogs/popup_confirmationbuttons.sti"),
-                frame: 0,
-                at: Vec2::new(438., 350.),
-                bounds: Some(0),
-            },
-            Pickable::default(),
+            button_art(
+                assets.load("retail://data/dialogs/popup_confirmationbuttons.sti"),
+                Vec2::new(438., 350.),
+                ControlSkin::new(0, 1, 4, 4, 0),
+            ),
             ChildOf(root),
         ))
         .observe(move |_: On<Activate>, mut commands: Commands| {
@@ -88,6 +77,7 @@ pub(super) fn open(
         })
         .id();
     focus.set(close, FocusCause::Navigated);
+    Ok(())
 }
 fn close_right(
     event: On<PointerRelease>,
@@ -141,7 +131,7 @@ fn label(
 
 pub(super) fn populate(
     // Built once its contents have loaded, which gives it its scrollbar.
-    dialogs: Query<(Entity, &SpellInfo), Without<Scroll>>,
+    dialogs: Query<(Entity, &SpellInfo), Without<Populated>>,
     assets: Res<AssetServer>,
     content: If<Res<crate::game::data::Catalogs>>,
     game_strings: crate::presentation::screen_art::GameStrings,
@@ -300,9 +290,7 @@ pub(super) fn populate(
         for (id, value) in entries {
             let prefix = format!("{}: ", string(id));
             let wrapped =
-                crate::presentation::notices::wrap(&format!("{prefix}{value}"), 270, |s| {
-                    font.text_width(s)
-                });
+                crate::presentation::notices::wrap(font, &format!("{prefix}{value}"), 270);
             let count = wrapped.len();
             for (index, line) in wrapped.into_iter().enumerate() {
                 let (heading, body) = if index == 0 && line.starts_with(&prefix) {
@@ -314,24 +302,31 @@ pub(super) fn populate(
             }
         }
         let line_height = font.line_height();
-        let viewport = commands
-            .spawn((
-                Node {
-                    overflow: Overflow::clip(),
-                    ..absolute(Vec2::new(173., 157.), Vec2::new(270., 185.))
-                },
-                Pickable::IGNORE,
-                ChildOf(root),
-            ))
-            .id();
-        let content = commands
-            .spawn((
-                Lines,
-                absolute(Vec2::ZERO, Vec2::new(270., lines.len() as f32 * (line_height + 1.))),
-                Pickable::IGNORE,
-                ChildOf(viewport),
-            ))
-            .id();
+        let max = lines.len() - lines.len().min((185. / line_height).floor() as usize);
+        spawn_picture(
+            &mut commands,
+            root,
+            assets.load("retail://data/dialogs/popup_spellinfo.sti"),
+            1,
+            Vec2::new(455., 157.),
+        );
+        let track = step_scrollbar(
+            &mut commands,
+            root,
+            assets.load("retail://data/main interface/main_scroll.sti"),
+            Vec2::new(455., 157.),
+            153.,
+            max as f32,
+        );
+        commands.entity(root).insert((Populated, ScrollWheel(track)));
+        let content = crate::presentation::retail_controls::text_viewport(
+            &mut commands,
+            root,
+            Vec2::new(173., 157.),
+            Vec2::new(270., 185.),
+            (lines.len() as f32 * (line_height + 1.), line_height),
+            track,
+        );
         let bronze = assets.load("retail://data/fonts/palettebronze.sti");
         let mut y = 0.;
         for (heading, line, end_entry) in &lines {
@@ -360,40 +355,6 @@ pub(super) fn populate(
                 false,
             );
             y += line_height + if *end_entry { 1. } else { 0. };
-        }
-        let max = lines.len() - lines.len().min((185. / line_height).floor() as usize);
-        spawn_picture(
-            &mut commands,
-            root,
-            assets.load("retail://data/dialogs/popup_spellinfo.sti"),
-            1,
-            Vec2::new(455., 157.),
-        );
-        let track = step_scrollbar(
-            &mut commands,
-            root,
-            assets.load("retail://data/main interface/main_scroll.sti"),
-            Vec2::new(455., 157.),
-            153.,
-            max as f32,
-        );
-        commands.entity(root).insert(Scroll(track)).insert(ScrollWheel(track));
-    }
-}
-pub(super) fn scroll(
-    dialogs: Query<&Scroll>,
-    sliders: Query<&SliderValue>,
-    mut lines: Query<&mut Node, With<Lines>>,
-    sheets: Res<Assets<SpriteSheet>>,
-    infos: Query<&SpellInfo>,
-) {
-    let (Ok(dialog), Ok(info)) = (dialogs.single(), infos.single()) else { return };
-    let (Ok(value), Some(font)) = (sliders.get(dialog.0), sheets.get(&info.font)) else { return };
-    let height = font.line_height();
-    for mut node in &mut lines {
-        let top = px(-value.0 * height);
-        if node.top != top {
-            node.top = top;
         }
     }
 }

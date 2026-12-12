@@ -16,14 +16,8 @@ const LEVEL_RECORD: usize = 0xd8;
 /// Where a row's encounter bounds start.
 const LEVEL_LIMITS_AT: usize = 0x3c;
 
-/// A level's generators and running state as its `.sts` file holds them,
-/// with their tables resolved from `tables`; `None` when it has no `MONG`
-/// chunk.
-pub fn read_generators(
-    state: &[u8],
-    tables: &[EncounterTable],
-) -> Result<Option<Encounters>, DecodeError> {
-    let Some(data) = super::population::level_chunk(state, b"MONG")? else { return Ok(None) };
+/// A level's generators and running state from its `.sts` `MONG` chunk.
+pub(super) fn read_generators(data: &[u8]) -> Result<Encounters, DecodeError> {
     let mut bytes = Bytes::new(data);
     let version = bytes.i32()?;
     if version > 4 {
@@ -56,7 +50,7 @@ pub fn read_generators(
             let interval = bytes.u16()?;
             bytes.u16()?; // unknown
             let position = retail_position(bytes.f32s::<3>()?);
-            let table = usize::try_from(bytes.i32()?).ok().and_then(|i| tables.get(i)).cloned();
+            let table = usize::try_from(bytes.i32()?).ok();
             let progress = if version > 1 {
                 let progress = bytes.f32()?;
                 bytes.f32()?; // duration scale, reset on arrival
@@ -70,10 +64,7 @@ pub fn read_generators(
                 disabled: flags & 1 != 0,
                 uses_defaults: flags & 8 != 0,
                 // `SetEncounterTable` marks harassment tables so.
-                harasses: flags & 0x20 != 0
-                    || table.as_ref().is_some_and(|t: &EncounterTable| {
-                        t.name.to_ascii_uppercase().starts_with("HARASSMENT")
-                    }),
+                harasses: flags & 0x20 != 0,
                 chance,
                 interval,
                 position,
@@ -82,14 +73,25 @@ pub fn read_generators(
             })
         })
         .collect::<Result<_, DecodeError>>()?;
-    Ok(Some(Encounters {
+    Ok(Encounters {
         limits: EncounterLimits::default(),
         budget,
         held,
         default_chance,
         default_interval,
         generators,
-    }))
+        ..bevy::prelude::default()
+    })
+}
+
+pub fn assign_tables(encounters: &mut Encounters, tables: std::sync::Arc<[EncounterTable]>) {
+    for generator in &mut encounters.generators {
+        generator.table = generator.table.filter(|&index| index < tables.len());
+        generator.harasses |= generator
+            .table
+            .is_some_and(|index| tables[index].name.to_ascii_uppercase().starts_with("HARASSMENT"));
+    }
+    encounters.tables = tables;
 }
 
 /// A level's bounds on random encounters, by its index in `LEVELS.DBS`.
@@ -122,12 +124,16 @@ pub fn read_tables(data: &[u8]) -> Result<Vec<EncounterTable>, DecodeError> {
             let rarity = bytes.take(entries)?;
             let time = bytes.take(entries)?;
             let challenge = bytes.take(entries)?;
-            bytes.take(entries * 64)?; // monster script names
+            let scripts = bytes.take(entries * 64)?;
             if version != 1 {
                 bytes.u8()?; // flags
             }
             let entries = (0..entries)
                 .map(|i| EncounterEntry {
+                    // An entry that names no script runs the default.
+                    script: Some(lenient_string(&scripts[i * 64..(i + 1) * 64]))
+                        .filter(|script| !script.is_empty())
+                        .unwrap_or_else(|| "Default.MSF".to_owned()),
                     species: u32::from(u16::from_le_bytes([species[2 * i], species[2 * i + 1]])),
                     rarity: rarity[i],
                     time: match time[i] {
@@ -170,7 +176,9 @@ mod tests {
             bytes.extend([20, 70].iter().take(usize::from(entries)));
             bytes.extend([1, 2].iter().take(usize::from(entries)));
             bytes.extend([5, 9].iter().take(usize::from(entries)));
-            bytes.extend(vec![0; 64 * usize::from(entries)]);
+            for script in ["Patrol.MSF", ""].iter().take(usize::from(entries)) {
+                bytes.extend(name(script, 64));
+            }
             bytes.push(0);
         }
         bytes
@@ -210,11 +218,19 @@ mod tests {
         assert_eq!(tables.len(), 2);
         assert_eq!(
             tables[1].entries[1],
-            EncounterEntry { species: 300, rarity: 70, time: EncounterTime::Always, challenge: 9 }
+            EncounterEntry {
+                script: "Default.MSF".to_owned(),
+                species: 300,
+                rarity: 70,
+                time: EncounterTime::Always,
+                challenge: 9
+            }
         );
         assert_eq!(tables[0].entries[0].time, EncounterTime::Night);
+        assert_eq!(tables[0].entries[0].script, "Patrol.MSF");
         let state = crate::retail::population::tests::level_state(b"MONG", &mong());
-        let encounters = read_generators(&state, &tables).unwrap().unwrap();
+        let mut encounters = super::super::population::read_state(&state, true).unwrap().encounters;
+        assign_tables(&mut encounters, tables.into());
         assert_eq!(encounters.budget, 14);
         assert_eq!((encounters.default_chance, encounters.default_interval), (60, 25));
         let generator = &encounters.generators[0];
@@ -224,7 +240,7 @@ mod tests {
         assert_eq!((generator.chance, generator.interval), (40, 90));
         assert_eq!(generator.position, Vec3::new(1.0, 0.0, -2.0));
         assert!((generator.progress - 0.3).abs() < 1e-6);
-        assert_eq!(generator.table.as_ref().unwrap().name, "HARASSMENT Rattkin");
+        assert_eq!(encounters.tables[generator.table.unwrap()].name, "HARASSMENT Rattkin");
 
         let mut levels = 3u32.to_le_bytes().to_vec();
         for level in 0..3i32 {

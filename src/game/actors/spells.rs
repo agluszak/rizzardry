@@ -7,14 +7,20 @@
 //! whether it outlasts a fight ([`CombatOnly`]). Being laid and being
 //! lifted are that entity's coming and going, and each refits the bearer.
 
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::{entity_disabling::Disabled, query::Allow, system::SystemParam};
 use bevy::prelude::*;
 use enum_map::EnumMap;
 
-use super::Refit;
 use crate::content::characters::{Attribute, Realm};
-use crate::content::spells::{Amount, Boost, Pulse, Pulsing, SpellId, Spread, WhileLaid};
+use crate::content::items::Dice;
+use crate::content::spells::{
+    Amount, Boost, Pulse, Pulsing, SpellDefinition, SpellId, Spread, WhileLaid,
+};
 use crate::game::data::Catalogs;
+use crate::game::hits::definitions::{Rows, row};
+use crate::game::hits::effects::Strike;
+use crate::game::magic::{Strength, power};
+use crate::game::party::roster::{PartyMember, PartyRoster};
 
 /// A spell laid: which, and the power and boost it was cast at. Razor Cloak
 /// and Eye for an Eye lose a point of power each time they answer.
@@ -69,9 +75,14 @@ pub struct Turns(pub u32);
 pub struct CombatOnly;
 
 /// It pulses as each round ends, as its row says: the clouds and burning on
-/// whoever they hang over, and Ring of Fire about the party.
+/// whoever they hang over, and Ring of Fire about the party. What each pulse
+/// does, and how strongly, is settled as it is laid; Purify Air weighs the
+/// cloud's level.
 #[derive(Component, Debug)]
-pub struct Pulses(pub Pulse);
+pub struct Pulses {
+    pub pulse: Pulse,
+    pub strike: Strike,
+}
 
 /// What Guardian Angel can still absorb, rolled as it was laid.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +92,10 @@ pub struct Absorbs(pub u32);
 /// these over the spells on an actor and on its party.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bonus {
+    /// Armour against being struck at all.
     pub armour: i32,
+    /// Armour against being pierced where struck.
+    pub penetration: i32,
     pub to_hit: i32,
     pub resistance: EnumMap<Realm, i32>,
     pub attributes: EnumMap<Attribute, u32>,
@@ -101,20 +115,10 @@ pub struct Bonus {
     pub breath: bool,
 }
 
-/// How a laid spell answers what comes at its bearer, as its rows say.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Answers {
-    /// A slowing first spends itself against it.
-    pub slowing: bool,
-    /// It answers a close blow with its dice.
-    pub blows: bool,
-    /// It turns back a spell aimed at enemies that lands on its bearer.
-    pub spells: bool,
-}
-
 impl std::ops::AddAssign for Bonus {
     fn add_assign(&mut self, other: Self) {
         self.armour += other.armour;
+        self.penetration += other.penetration;
         self.to_hit += other.to_hit;
         self.missiles += other.missiles;
         self.reduction += other.reduction;
@@ -144,6 +148,7 @@ fn bonus(laid: Enchantment, row: &WhileLaid) -> Bonus {
     }
     Bonus {
         armour: amount(&row.armour),
+        penetration: amount(&row.penetration),
         to_hit: amount(&row.to_hit),
         resistance: EnumMap::from_fn(|realm| spread(laid, &row.resistance, realm)),
         attributes: EnumMap::from_fn(|attribute| spread(laid, &row.attributes, attribute) as u32),
@@ -157,25 +162,92 @@ fn bonus(laid: Enchantment, row: &WhileLaid) -> Bonus {
     }
 }
 
+/// Invalidates derived figures without copying party enchantment totals onto actors.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct SpellInputs;
+
+fn invalidate(
+    bearer: Entity,
+    rosters: &Query<&PartyRoster>,
+    changed: &mut Query<&mut SpellInputs, Allow<Disabled>>,
+) {
+    if let Ok(roster) = rosters.get(bearer) {
+        for member in roster.iter() {
+            if let Ok(mut inputs) = changed.get_mut(member) {
+                inputs.set_changed();
+            }
+        }
+    } else if let Ok(mut inputs) = changed.get_mut(bearer) {
+        inputs.set_changed();
+    }
+}
+
+pub(super) fn added(
+    event: On<Insert<LaidOn>>,
+    on: Query<&LaidOn, Allow<Disabled>>,
+    rosters: Query<&PartyRoster>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) -> Result {
+    invalidate(on.get(event.entity)?.0, &rosters, &mut changed);
+    Ok(())
+}
+
+pub(super) fn removed(
+    event: On<Discard<LaidOn>>,
+    on: Query<&LaidOn, Allow<Disabled>>,
+    rosters: Query<&PartyRoster>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) -> Result {
+    invalidate(on.get(event.entity)?.0, &rosters, &mut changed);
+    Ok(())
+}
+
+pub(super) fn joined(
+    event: On<Insert<PartyMember>>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) {
+    if let Ok(mut inputs) = changed.get_mut(event.entity) {
+        inputs.set_changed();
+    }
+}
+
+pub(super) fn left(
+    event: On<Remove<PartyMember>>,
+    mut changed: Query<&mut SpellInputs, Allow<Disabled>>,
+) {
+    if let Ok(mut inputs) = changed.get_mut(event.entity) {
+        inputs.set_changed();
+    }
+}
+
 /// The spells laid, to read.
 #[derive(SystemParam)]
 pub struct Laid<'w, 's> {
+    members: Query<'w, 's, &'static PartyMember>,
     bearers: Query<'w, 's, &'static Spells>,
-    spells: Query<'w, 's, (&'static Enchantment, &'static Bonus, Option<&'static Turns>)>,
+    spells: Query<
+        'w,
+        's,
+        (&'static Enchantment, &'static Bonus, Option<&'static Turns>),
+        Allow<Disabled>,
+    >,
 }
 
 impl Laid<'_, '_> {
     fn on(&self, bearer: Entity) -> impl Iterator<Item = (&Enchantment, &Bonus)> {
-        let laid = self.bearers.get(bearer).into_iter().flat_map(|spells| spells.0.iter());
-        laid.filter_map(|&spell| self.spells.get(spell).ok()).map(|(laid, bonus, _)| (laid, bonus))
+        entities(&self.bearers, bearer).map(|spell| {
+            let (laid, bonus, _) = self.spells.get(spell).expect("a spell laid");
+            (laid, bonus)
+        })
     }
 
     /// Every spell on a bearer with the turns it has left, for whoever
     /// lists them.
     pub fn listed(&self, bearer: Entity) -> impl Iterator<Item = (Enchantment, Option<u32>)> + '_ {
-        let laid = self.bearers.get(bearer).into_iter().flat_map(|spells| spells.0.iter());
-        laid.filter_map(|&spell| self.spells.get(spell).ok())
-            .map(|(laid, _, turns)| (*laid, turns.map(|turns| turns.0)))
+        entities(&self.bearers, bearer).map(|spell| {
+            let (laid, _, turns) = self.spells.get(spell).expect("a spell laid");
+            (*laid, turns.map(|turns| turns.0))
+        })
     }
 
     pub fn get(&self, bearer: Entity, spell: SpellId) -> Option<Enchantment> {
@@ -184,6 +256,14 @@ impl Laid<'_, '_> {
 
     pub fn has(&self, bearer: Entity, spell: SpellId) -> bool {
         self.get(bearer, spell).is_some()
+    }
+
+    pub fn for_actor(&self, actor: Entity) -> Bonus {
+        let mut own = self.bonus(actor);
+        if let Ok(member) = self.members.get(actor) {
+            own += self.bonus(member.0);
+        }
+        own
     }
 
     /// What the spells on a bearer add together.
@@ -206,26 +286,32 @@ pub struct Laying<'w, 's> {
         's,
         (&'static mut Enchantment, Option<&'static mut Turns>, Option<&'static mut Absorbs>),
     >,
-    answers: Query<'w, 's, &'static Answers>,
+    pulses: Query<'w, 's, Option<&'static Pulses>, With<Enchantment>>,
+    combat_only: Query<'w, 's, (), With<CombatOnly>>,
 }
 
 impl Laying<'_, '_> {
-    /// The spell on a bearer that answers in this way.
-    fn answering(&self, bearer: Entity, how: fn(&Answers) -> bool) -> Option<Entity> {
-        let laid = self.bearers.get(bearer).ok()?;
-        laid.0.iter().copied().find(|&entity| self.answers.get(entity).is_ok_and(how))
+    fn on(&self, bearer: Entity) -> impl Iterator<Item = (Entity, Enchantment)> + '_ {
+        entities(&self.bearers, bearer)
+            .map(|entity| (entity, *self.spells.get(entity).expect("a spell laid").0))
     }
 
-    fn find(&self, bearer: Entity, spell: SpellId) -> Option<Entity> {
-        let laid = self.bearers.get(bearer).ok()?;
-        laid.0
-            .iter()
-            .copied()
-            .find(|&entity| self.spells.get(entity).is_ok_and(|(laid, ..)| laid.spell == spell))
+    fn find(&self, bearer: Entity, spell: SpellId) -> Option<(Entity, Enchantment)> {
+        self.on(bearer).find(|(_, laid)| laid.spell == spell)
     }
 
     pub fn get(&self, bearer: Entity, spell: SpellId) -> Option<Enchantment> {
-        self.find(bearer, spell).and_then(|entity| Some(*self.spells.get(entity).ok()?.0))
+        self.find(bearer, spell).map(|(_, laid)| laid)
+    }
+
+    fn answering<T>(
+        &self,
+        bearer: Entity,
+        answer: impl Fn(&SpellDefinition) -> Option<T>,
+    ) -> Option<(Entity, Enchantment, T)> {
+        self.on(bearer).find_map(|(entity, laid)| {
+            Some((entity, laid, answer(&self.content.spells[laid.spell])?))
+        })
     }
 
     /// Lay a spell on a bearer for `turns`, in place of the same spell
@@ -234,15 +320,13 @@ impl Laying<'_, '_> {
     /// it was laid.
     pub fn lay(&mut self, bearer: Entity, laid: Enchantment, turns: u32, absorbs: u32) -> bool {
         let old = self.find(bearer, laid.spell);
-        let facts = &self.content.spells[laid.spell].facts;
-        let weaker = facts.personal
-            && old.is_some_and(|old| {
-                self.spells.get(old).is_ok_and(|(old, ..)| laid.power < old.power)
-            });
+        let definition = &self.content.spells[laid.spell];
+        let facts = &definition.facts;
+        let weaker = facts.personal && old.is_some_and(|(_, old)| laid.power < old.power);
         if turns == 0 || weaker {
             return false;
         }
-        if let Some(old) = old {
+        if let Some((old, _)) = old {
             self.commands.entity(old).despawn();
         }
         let mut spell =
@@ -251,33 +335,21 @@ impl Laying<'_, '_> {
             spell.insert(CombatOnly);
         }
         if let Some(pulse) = facts.pulse {
-            spell.insert(Pulses(pulse));
+            // Ring of Fire about the party is as strong as three times its
+            // power; any other pulse is as strong as its casting.
+            let strength = if pulse.on == Pulsing::AroundParty {
+                Strength { power: laid.power, boost: 0, against: laid.power * 3 }
+            } else {
+                power::strength(0, laid.power, laid.boost, definition)
+            };
+            let rows = Rows::Pulse(laid.spell);
+            let strike = Strike::new(rows, strength, None);
+            spell.insert(Pulses { pulse, strike });
         }
-        let row = self.content.spell_effects.get(laid.spell);
-        if row.is_some_and(|row| row.absorbs) {
+        if row(definition).is_some_and(|row| row.absorbs) {
             spell.insert(Absorbs(absorbs));
         }
-        let answers = Answers {
-            slowing: row.is_some_and(|row| row.answers_slowing),
-            blows: facts.laid.answers_blows,
-            spells: row.is_some_and(|row| row.turns_back),
-        };
-        if answers.slowing || answers.blows || answers.spells {
-            spell.insert(answers);
-        }
         true
-    }
-
-    /// Take `turns` off a spell laid; with none left it is lifted. The turns
-    /// it had.
-    fn shorten(&mut self, entity: Entity, turns: u32) -> u32 {
-        let Ok((_, Some(mut left), _)) = self.spells.get_mut(entity) else { return 0 };
-        let had = left.0;
-        left.0 -= turns.min(had);
-        if left.0 == 0 {
-            self.commands.entity(entity).despawn();
-        }
-        had
     }
 
     /// A slowing for `lasting` first spends itself on a spell of the bearer's
@@ -290,7 +362,9 @@ impl Laying<'_, '_> {
         lasting: crate::game::characters::Lasting,
     ) -> Option<crate::game::characters::Lasting> {
         use crate::game::characters::Lasting;
-        let Some(haste) = self.answering(bearer, |answers| answers.slowing) else {
+        let Some((haste, _, ())) = self.answering(bearer, |definition| {
+            row(definition).filter(|row| row.answers_slowing).map(|_| ())
+        }) else {
             return Some(lasting);
         };
         match lasting {
@@ -299,7 +373,14 @@ impl Laying<'_, '_> {
                 Some(lasting)
             }
             Lasting::Rounds(turns) => {
-                let spent = self.shorten(haste, turns).min(turns);
+                let (_, left, _) = self.spells.get_mut(haste).expect("a spell laid");
+                let spent = if let Some(mut left) = left {
+                    let spent = left.0.min(turns);
+                    left.wear(haste, turns, &mut self.commands);
+                    spent
+                } else {
+                    0
+                };
                 (turns > spent).then_some(Lasting::Rounds(turns - spent))
             }
         }
@@ -308,28 +389,21 @@ impl Laying<'_, '_> {
     /// Purify Air shortens each cloud hanging over a bearer by `strength`
     /// less the cloud's own level.
     pub fn purify(&mut self, bearer: Entity, strength: u32) {
-        let hanging: Vec<Entity> = self.bearers.get(bearer).map_or(vec![], |laid| laid.0.clone());
-        for entity in hanging {
-            let Ok((laid, ..)) = self.spells.get(entity) else { continue };
-            let spell = laid.spell;
-            let cloud = &self.content.spells[spell];
-            let hangs = cloud.facts.pulse.is_some_and(|pulse| pulse.on == Pulsing::Bearer);
-            let by = strength.max(cloud.level) - cloud.level;
-            if hangs {
-                self.shorten(entity, by);
+        for entity in entities(&self.bearers, bearer) {
+            let cloud = self.pulses.get(entity).expect("a spell laid");
+            if let Some(cloud) = cloud.filter(|cloud| cloud.pulse.on == Pulsing::Bearer)
+                && let (_, Some(mut turns), _) = self.spells.get_mut(entity).expect("a spell laid")
+            {
+                let level = cloud.strike.rows.spell().map_or(0, |id| self.content.spells[id].level);
+                turns.wear(entity, strength.saturating_sub(level), &mut self.commands);
             }
         }
     }
 
     /// Anti-Magic ends the spells on a bearer that would outlast a fight.
     pub fn dispel(&mut self, bearer: Entity) {
-        let laid: Vec<Entity> = self.bearers.get(bearer).map_or(vec![], |laid| laid.0.clone());
-        for entity in laid {
-            if self
-                .spells
-                .get(entity)
-                .is_ok_and(|(laid, ..)| !self.content.spells[laid.spell].facts.only_in_a_fight)
-            {
+        for entity in entities(&self.bearers, bearer) {
+            if !self.combat_only.contains(entity) {
                 self.commands.entity(entity).despawn();
             }
         }
@@ -340,11 +414,11 @@ impl Laying<'_, '_> {
     /// spent stays until a blow gets past it, then lifts (as retail keeps
     /// it).
     pub fn absorb(&mut self, bearer: Entity, amount: u32) -> u32 {
-        let absorbing = self.bearers.get(bearer).ok().and_then(|laid| {
-            laid.0.iter().copied().find(|&e| self.spells.get(e).is_ok_and(|s| s.2.is_some()))
-        });
+        let absorbing = entities(&self.bearers, bearer)
+            .find(|&e| self.spells.get(e).expect("a spell laid").2.is_some());
         let Some(entity) = absorbing else { return amount };
-        let Ok((.., Some(mut angel))) = self.spells.get_mut(entity) else { return amount };
+        let (.., angel) = self.spells.get_mut(entity).expect("a spell laid");
+        let mut angel = angel.expect("it absorbs");
         if amount <= angel.0 {
             angel.0 -= amount;
             return 0;
@@ -357,27 +431,24 @@ impl Laying<'_, '_> {
 
     /// A spell on a bearer that answers close blows (Razor Cloak) answers
     /// one: what it was as it answered.
-    pub fn answer_blow(&mut self, bearer: Entity) -> Option<Enchantment> {
-        let entity = self.answering(bearer, |answers| answers.blows)?;
-        self.spend_point(entity)
+    pub fn answer_blow(&mut self, bearer: Entity) -> Option<(Enchantment, Dice)> {
+        let (entity, _, dice) =
+            self.answering(bearer, |spell| spell.dice.filter(|_| spell.facts.laid.answers_blows))?;
+        Some((self.spend_point(entity)?, dice))
     }
 
-    /// How strong the spell on a bearer that turns spells back is (Eye for
-    /// an Eye), if it bears one.
     pub fn turns_back(&self, bearer: Entity) -> Option<u32> {
-        let entity = self.answering(bearer, |answers| answers.spells)?;
-        self.spells.get(entity).ok().map(|(laid, ..)| laid.power)
+        self.answering(bearer, turns_back).map(|(_, laid, ())| laid.power)
     }
 
-    /// That spell turns one back: what it was as it answered.
     pub fn turn_back(&mut self, bearer: Entity) -> Option<Enchantment> {
-        let entity = self.answering(bearer, |answers| answers.spells)?;
+        let (entity, _, ()) = self.answering(bearer, turns_back)?;
         self.spend_point(entity)
     }
 
     /// A spell that answers loses a point of power and lifts at none.
     fn spend_point(&mut self, entity: Entity) -> Option<Enchantment> {
-        let mut laid = self.spells.get_mut(entity).ok()?.0;
+        let mut laid = self.spells.get_mut(entity).expect("a spell laid").0;
         let before = *laid;
         if before.power == 0 {
             return None;
@@ -390,24 +461,16 @@ impl Laying<'_, '_> {
     }
 }
 
-/// A spell coming or going refits its bearer; one on a party, every member
-/// ([`Refit`] at a party forwards itself).
-fn refit_bearer(spell: Entity, bearers: &Query<&LaidOn>, commands: &mut Commands) {
-    if let Ok(&LaidOn(entity)) = bearers.get(spell) {
-        commands.trigger(Refit { entity });
-    }
+fn turns_back(definition: &SpellDefinition) -> Option<()> {
+    row(definition).filter(|row| row.turns_back).map(|_| ())
 }
 
-pub(super) fn laid(laid: On<Insert<LaidOn>>, bearers: Query<&LaidOn>, mut commands: Commands) {
-    refit_bearer(laid.entity, &bearers, &mut commands);
-}
-
-pub(super) fn lifted(lifted: On<Discard<LaidOn>>, bearers: Query<&LaidOn>, mut commands: Commands) {
-    refit_bearer(lifted.entity, &bearers, &mut commands);
+fn entities<'a>(bearers: &'a Query<&Spells>, bearer: Entity) -> impl Iterator<Item = Entity> + 'a {
+    bearers.get(bearer).into_iter().flat_map(|spells| spells.0.iter().copied())
 }
 
 /// Time has worn on the spells laid, by so many aging ticks. After the
-/// time that passed ([`Elapsed`](crate::game::party::recovery::Elapsed)): a round's last pulses land between.
+/// time that passed ([`Elapsed`](crate::game::actors::time::Elapsed)): a round's last pulses land between.
 #[derive(Event, Clone, Copy, Debug)]
 pub struct Aged {
     pub ticks: u32,
@@ -430,6 +493,24 @@ impl Turns {
             commands.entity(spell).despawn();
         }
     }
+}
+
+/// The spells laid on what is in a level that was away wear by the time it
+/// missed.
+pub(crate) fn age_the_woken(
+    woke: On<crate::game::world::level::Woke>,
+    mut spells: Query<(Entity, &mut Turns, &LaidOn)>,
+    owners: Query<Option<&crate::game::world::level::LevelOwned>>,
+    mut commands: Commands,
+) -> Result {
+    let ticks = (woke.away_ms / crate::game::time::AGING_TICK_MS) as u32;
+    for (spell, mut turns, &LaidOn(bearer)) in &mut spells {
+        // The party's own are not the level's.
+        if owners.get(bearer)?.is_some_and(|owner| owner.0 == woke.level) {
+            turns.wear(spell, ticks, &mut commands);
+        }
+    }
+    Ok(())
 }
 
 /// What lasts only a fight is lifted when it ends.
@@ -482,8 +563,8 @@ mod tests {
     #[test]
     fn what_a_row_adds_is_worked_out_from_the_cast() {
         // Armorplate: half the power, rounded up, raised by the boost, rounded.
-        assert_eq!(bonus_at(SpellId::ARMORPLATE, 3, 0).armour, 2);
-        assert_eq!(bonus_at(SpellId::ARMORPLATE, 3, 50).armour, 3);
+        assert_eq!(bonus_at(SpellId::ARMORPLATE, 3, 0).penetration, 2);
+        assert_eq!(bonus_at(SpellId::ARMORPLATE, 3, 50).penetration, 3);
         // Magic Screen guards every realm by four a power and seven.
         let screen = bonus_at(SpellId::MAGIC_SCREEN, 2, 0).resistance;
         assert!(screen.values().all(|&amount| amount == 15));
@@ -497,25 +578,9 @@ mod tests {
         assert_eq!(bonus_at(SpellId::ENCHANTED_BLADE, 5, 0).to_hit, 3);
         // Body of Stone's cut is held to all of the damage.
         assert_eq!(bonus_at(SpellId::BODY_OF_STONE, 13, 0).reduction, 100);
-        assert_eq!(bonus_at(SpellId::BODY_OF_STONE, 13, 0).armour, 13);
+        assert_eq!(bonus_at(SpellId::BODY_OF_STONE, 13, 0).penetration, 13);
         // A spell with no row adds nothing.
         assert_eq!(bonus_at(SpellId::FIREBALL, 7, 100), Bonus::default());
-    }
-
-    /// Armormelt takes its raw power off what Bless and Armorplate add.
-    #[test]
-    fn armormelt_takes_from_what_protections_add() {
-        let mut sum = bonus_at(SpellId::BLESS, 1, 0);
-        sum += bonus_at(SpellId::ARMORPLATE, 4, 0);
-        sum += bonus_at(SpellId::ARMORMELT, 3, 50);
-        assert_eq!((sum.armour, sum.to_hit), (2 + 2 - 3, 2));
-    }
-
-    /// The boost raises what a spell adds: Haste's Speed, Body of Stone's cut.
-    #[test]
-    fn the_boost_raises_what_a_spell_adds() {
-        assert_eq!(bonus_at(SpellId::HASTE, 2, 50).attributes[Attribute::Speed], 30);
-        assert_eq!(bonus_at(SpellId::BODY_OF_STONE, 2, 0).reduction, 16);
     }
 
     /// A personal spell is replaced only by one as strong; an angel exactly

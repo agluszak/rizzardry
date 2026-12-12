@@ -1,37 +1,26 @@
 //! Speech pacing lives on the session's line entity, independently of its UI.
 use crate::game::npcs::conversation::{ConversationSpeech, Spoken};
+use bevy::audio::{AudioSink, AudioSinkPlayback};
 use bevy::prelude::*;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(play_line).add_systems(Update, (watch_playback, advance_lines).chain());
+    app.add_observer(play_line).add_systems(Update, advance_lines);
 }
 
-/// How long a said line shows before the conversation is advanced past
-/// it: the text's own time, or its speech while it plays and a short hold
-/// after. Only presentation paces lines; the script waits for the advance.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-enum LinePace {
-    Text { remaining: f32 },
-    Speech,
-    Hold { remaining: f32 },
-    Said,
-}
-
-/// The time a line shows without its speech: 2 seconds and 0.06 a
-/// character.
-fn text_seconds(text: &str) -> f32 {
-    text.encode_utf16().count() as f32 * 0.06 + 2.0
-}
+/// A text-only line uses its reading time. While audio plays this holds
+/// the post-audio pause instead.
+#[derive(Component)]
+struct LinePace(f32);
 
 fn play_line(
     event: On<Add<ConversationSpeech>>,
     mut commands: Commands,
     lines: Query<&ConversationSpeech>,
     assets: Res<AssetServer>,
-) {
+) -> Result {
     let e = event.entity;
-    let Ok(line) = lines.get(e) else { return };
-    commands.entity(e).insert(LinePace::Text { remaining: text_seconds(&line.text) });
+    let line = lines.get(e)?;
+    commands.entity(e).insert(LinePace(line.text.encode_utf16().count() as f32 * 0.06 + 2.0));
     if let Some(voice) = &line.voice {
         commands.entity(e).insert((
             bevy::audio::AudioPlayer::new(
@@ -50,34 +39,24 @@ fn play_line(
             bevy::audio::PlaybackSettings::DESPAWN,
         ));
     }
+    Ok(())
 }
-/// A line whose speech plays shows while it does, then holds briefly; one
-/// whose speech never plays shows for its text's time.
-fn watch_playback(mut lines: Query<(&bevy::audio::AudioSink, &mut LinePace)>) {
-    use bevy::audio::AudioSinkPlayback;
-    for (sink, mut pace) in &mut lines {
-        if matches!(*pace, LinePace::Text { .. }) {
-            *pace = LinePace::Speech;
-        }
-        if *pace == LinePace::Speech && sink.empty() {
-            *pace = LinePace::Hold { remaining: 0.7 };
-        }
-    }
-}
-/// Advance the conversation past each line once it has shown, by the same
-/// request any caller makes.
 fn advance_lines(
     time: Res<Time<Real>>,
-    mut lines: Query<(Entity, &mut LinePace), With<ConversationSpeech>>,
+    mut lines: Query<(Entity, &mut LinePace, Option<Ref<AudioSink>>)>,
     mut commands: Commands,
 ) {
-    for (speech, mut pace) in &mut lines {
-        let (LinePace::Text { remaining } | LinePace::Hold { remaining }) = &mut *pace else {
+    for (speech, mut pace, sink) in &mut lines {
+        if sink.as_ref().is_some_and(|sink| !sink.empty()) {
+            pace.0 = 0.7;
             continue;
-        };
-        *remaining -= time.delta_secs();
-        if *remaining <= 0.0 {
-            *pace = LinePace::Said;
+        }
+        // A clip whose sink has just appeared can already be empty.
+        if sink.is_some_and(|sink| sink.is_added()) {
+            pace.0 = 0.7;
+        }
+        pace.0 -= time.delta_secs();
+        if pace.0 <= 0.0 {
             commands.trigger(Spoken { speech });
         }
     }

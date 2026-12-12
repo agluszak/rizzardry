@@ -15,14 +15,12 @@ pub mod links;
 
 use crate::game::world::level::LevelOwned;
 use avian3d::prelude::*;
-use bevy::asset::LoadState;
 use bevy::prelude::*;
 use bevy_landmass::prelude::*;
 use bevy_landmass::{NavMeshHandle, PointSampleDistance3d};
 use bevy_tnua::builtins::TnuaBuiltinWalk;
 use bevy_tnua::prelude::*;
 
-use super::level::Level;
 use crate::content::level::LevelDefinition;
 use crate::game::party::body::{FLOAT_HEIGHT, PartyBody};
 
@@ -66,6 +64,54 @@ pub enum WalkerMotion {}
 #[derive(Component, Debug, Default)]
 pub struct LevelNavigation {
     pub archipelagos: Vec<Entity>,
+}
+
+/// How far from a point its navmesh is looked for: actor origins float
+/// above the ground, so mostly beneath.
+fn sampling() -> PointSampleDistance3d {
+    PointSampleDistance3d {
+        horizontal_distance: 1.0,
+        distance_above: 0.5,
+        distance_below: FLOAT_HEIGHT + 2.0,
+        vertical_preference_ratio: 2.0,
+        animation_link_max_vertical_distance: 1.0,
+    }
+}
+
+/// Walk the navmesh's ordered segments without collecting another path.
+pub(super) fn walk_segments(
+    archipelago: &Archipelago3d,
+    from: Vec3,
+    to: Vec3,
+    mut segment: impl FnMut(Vec3, Vec3),
+) -> Option<f32> {
+    let sample = sampling();
+    let start = archipelago.sample_point(from, &sample).ok()?;
+    let end = archipelago.sample_point(to, &sample).ok()?;
+    let steps = archipelago
+        .find_path(&start, &end, &default(), bevy_landmass::PermittedAnimationLinks::All)
+        .ok()?;
+    let (mut last, mut distance) = (from, 0.0);
+    let mut visit = |point: Vec3| {
+        segment(last, point);
+        distance += last.distance(point);
+        last = point;
+    };
+    for step in steps {
+        match step {
+            bevy_landmass::PathStep::Waypoint(point) => visit(point),
+            bevy_landmass::PathStep::AnimationLink { start_point, end_point, .. } => {
+                visit(start_point);
+                visit(end_point);
+            }
+        }
+    }
+    visit(to);
+    Some(distance)
+}
+
+pub fn walking_distance(archipelago: &Archipelago3d, from: Vec3, to: Vec3) -> Option<f32> {
+    walk_segments(archipelago, from, to, |_, _| {})
 }
 
 impl LevelNavigation {
@@ -160,35 +206,20 @@ pub fn feet(origin: Vec3, walker: Option<&Walker>) -> Vec3 {
     origin - Vec3::Y * walker.map_or(0.0, |w| w.float_height)
 }
 
-/// Whether every mandatory navmesh has loaded successfully.
-pub fn navmeshes_ready(level: &Level, assets: &AssetServer) -> bool {
-    level
-        .navmeshes
-        .iter()
-        .all(|navmesh| matches!(assets.get_load_state(navmesh), Some(LoadState::Loaded)))
-}
-
 /// Install a level's navigation under its root, as part of its activation:
 /// one archipelago and island per size class, and the level's links.
 /// Activation has already checked every required navmesh.
 pub fn install(
     commands: &mut Commands,
     root: Entity,
-    level: &Level,
     geometry: &LevelDefinition,
 ) -> LevelNavigation {
     let mut archipelagos = Vec::new();
-    for (class, navmesh) in level.navmeshes.iter().enumerate() {
+    for (class, navmesh) in geometry.navmeshes.iter().enumerate() {
         let radius = bake::SIZE_CLASSES[class];
         let mut options = ArchipelagoOptions::from_agent_radius(radius);
         // Actor origins float above the ground; sample the navmesh beneath.
-        options.point_sample_distance = PointSampleDistance3d {
-            horizontal_distance: 1.0,
-            distance_above: 0.5,
-            distance_below: FLOAT_HEIGHT + 2.0,
-            vertical_preference_ratio: 2.0,
-            animation_link_max_vertical_distance: 1.0,
-        };
+        options.point_sample_distance = sampling();
         let archipelago = commands
             .spawn((
                 Name::new(format!("Archipelago for {radius} m walkers")),
@@ -209,7 +240,7 @@ pub fn install(
         archipelagos.push(archipelago);
     }
     links::spawn_level_links(commands, root, geometry, &archipelagos);
-    info!("navmeshes installed for {} size classes", level.navmeshes.len());
+    info!("navmeshes installed for {} size classes", archipelagos.len());
     LevelNavigation { archipelagos }
 }
 
@@ -265,11 +296,8 @@ fn sync_walker_velocity(mut walkers: Query<(&LinearVelocity, &mut Velocity3d), W
 /// the target, so a crossing it began keeps its progress but no longer moves
 /// the walker, and recovering from a condition does not resume it; only a
 /// new move does.
-pub(crate) fn walking(
-    target: &AgentTarget3d,
-    body: Option<&crate::game::characters::Vitals>,
-) -> bool {
-    !matches!(target, AgentTarget3d::None) && body.is_none_or(|b| b.can_fight())
+pub(crate) fn walking(target: &AgentTarget3d, (body, can_fight): (bool, bool)) -> bool {
+    !matches!(target, AgentTarget3d::None) && (!body || can_fight)
 }
 
 /// Feed Landmass's desired velocity to Tnua; while crossing a doorway link,
@@ -278,7 +306,7 @@ fn steer_walkers(
     mut walkers: Query<(
         &Walker,
         &AgentTarget3d,
-        Option<&crate::game::characters::Vitals>,
+        (Has<crate::game::characters::Vitals>, Has<crate::game::actors::CanFight>),
         Option<&AgentDesiredVelocity3d>,
         Option<&links::Crossing>,
         &Transform,

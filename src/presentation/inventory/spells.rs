@@ -78,24 +78,23 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) {
 
 pub(super) fn refresh(
     screen: Single<&InventoryScreen>,
-    characters: Query<crate::presentation::character_view::CharacterView>,
-    held: crate::game::items::Items,
+    characters: Query<&crate::game::actors::Resistances>,
     mut values: Query<(&Value, &mut BitmapText)>,
     mut segments: Query<(&Segment, &mut PictureCrop, &mut Picture)>,
 ) {
-    let view = characters.get(screen.member).unwrap();
-    let scores = view.resistances(&held);
+    let scores = characters.get(screen.member).unwrap();
     for (value, mut text) in &mut values {
-        let desired = scores[value.0].total.to_string();
+        let desired = scores.realms[value.0].to_string();
         if text.value != desired {
             text.value = desired;
         }
     }
     for (segment, mut crop, mut picture) in &mut segments {
-        let value = scores[segment.realm];
-        let filled = value.base.min(value.total).clamp(0, 125) as f32;
-        let extra = (value.total - value.base).max(0).min(125 - filled as i32) as f32;
-        let missing = (value.base - value.total).max(0).min(125 - filled as i32) as f32;
+        let base = scores.base[segment.realm];
+        let total = scores.realms[segment.realm];
+        let filled = base.min(total).clamp(0, 125) as f32;
+        let extra = (total - base).max(0).min(125 - filled as i32) as f32;
+        let missing = (base - total).max(0).min(125 - filled as i32) as f32;
         let start = if segment.bonus { filled } else { 0.0 };
         let width = if segment.bonus { extra.max(missing) } else { filled };
         crop.set_if_neq(PictureCrop::horizontal(start, start + width));

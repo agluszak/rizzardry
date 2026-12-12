@@ -45,8 +45,6 @@ impl Plugin for GamePlugin {
             .init_resource::<factions::Factions>()
             .init_resource::<difficulty::Difficulty>()
             .add_message::<factions::FactionNews>()
-            .add_systems(Startup, data::load_catalogs)
-            .add_systems(Update, data::publish_catalogs.run_if(resource_exists::<data::Loading>))
             .configure_sets(
                 Update,
                 (GameplaySet::LevelActivation, GameplaySet::Bodies, GameplaySet::Combat).chain(),
@@ -72,12 +70,6 @@ impl Plugin for GamePlugin {
                 magic::MagicPlugin,
                 inventory::plugin,
                 hits::HitsPlugin,
-            ))
-            // Navmeshes: retail serves a level's collision, navigation bakes
-            // it on request and caches the result.
-            .register_asset_loader(world::navigation::asset::NavmeshLoader {
-                cache: bevy::asset::io::file::FileAssetReader::get_base_path()
-                    .join(world::navigation::asset::CACHE),
-            });
+            ));
     }
 }

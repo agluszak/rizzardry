@@ -6,10 +6,6 @@ use crate::{
     bytes::{Bytes, i32_at, lenient_string, u16_at, u32_at, utf16_units},
     content::{factions::Faction, items::ItemId, npcs::*},
 };
-use bevy::{
-    asset::{AssetLoader, LoadContext, io::Reader},
-    reflect::TypePath,
-};
 
 fn invalid(text: &str) -> LoadError {
     LoadError::Invalid(format!("invalid NPC content: {text}"))
@@ -98,6 +94,7 @@ pub fn read_npcs(data: &[u8]) -> Result<NpcCatalog, LoadError> {
             charm_scale: r[0x5d] as i8,
             talk_scale: r[0x5e] as i8,
             faction: r[0x5f],
+            knows: u32_at(r, 0x60)?,
             trade_pool: u16_at(r, 2)?,
             kind: u32_at(r, 0x58)? as i32,
             buy_factor,
@@ -239,7 +236,7 @@ fn operation(
             }
         }
         4 => DialogueOp::Keywords(words()?),
-        5 => DialogueOp::Options(words()?),
+        5 => DialogueOp::Options(words()?.into()),
         6 if (1..=3).contains(&args[2]) => {
             DialogueOp::Reply { response: id(args[0])?, role: args[2], words: words()? }
         }
@@ -273,7 +270,7 @@ fn operation(
                 .ok_or_else(|| invalid("monster script label without a label"))?,
         )),
         14 => DialogueOp::CloseAndResume,
-        19 => DialogueOp::KeywordInput(words()?),
+        19 => DialogueOp::KeywordInput(words()?.into()),
         20 => DialogueOp::LeaveParty { npc: None },
         24 => match u16::try_from(args[0]) {
             Ok(event) => DialogueOp::PartyRemark(event),
@@ -287,6 +284,8 @@ fn operation(
         }
         18 | 30 if args[0] >= 0 => DialogueOp::Price { gold: args[0] as u32, always: kind == 30 },
         23 => DialogueOp::Decline(id(args[0])?),
+        // Retail has no case for kind 29 anywhere a quote's entries are run.
+        29 => DialogueOp::Inert,
         25..=28 | 31..=34 if subs.len() == 1 => DialogueOp::Mention {
             category: match kind {
                 25 | 31 => TopicCategory::Person,
@@ -372,43 +371,6 @@ pub fn read_dialogue(data: &[u8]) -> Result<DialogueScript, LoadError> {
     // so one unusable branch cannot prevent the entire level from loading.
     Ok(DialogueScript { quotes })
 }
-#[derive(Default, TypePath)]
-pub struct NpcCatalogLoader;
-#[derive(Default, TypePath)]
-pub struct DialogueLoader;
-impl AssetLoader for NpcCatalogLoader {
-    type Asset = NpcCatalog;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<NpcCatalog, LoadError> {
-        let mut b = Vec::new();
-        reader.read_to_end(&mut b).await?;
-        read_npcs(&b)
-    }
-}
-impl AssetLoader for DialogueLoader {
-    type Asset = DialogueScript;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<DialogueScript, LoadError> {
-        let mut b = Vec::new();
-        reader.read_to_end(&mut b).await?;
-        read_dialogue(&b)
-    }
-    fn extensions(&self) -> &[&str] {
-        &["nsf"]
-    }
-}
 pub fn read_facts(data: &[u8]) -> Result<FactCatalog, LoadError> {
     let mut b = Bytes::new(data);
     let n = b.u32()? as usize;
@@ -438,21 +400,4 @@ pub fn read_facts(data: &[u8]) -> Result<FactCatalog, LoadError> {
         return Err(invalid("trailing fact bytes"));
     }
     Ok(FactCatalog(facts))
-}
-#[derive(Default, TypePath)]
-pub struct FactCatalogLoader;
-impl AssetLoader for FactCatalogLoader {
-    type Asset = FactCatalog;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<FactCatalog, LoadError> {
-        let mut b = Vec::new();
-        reader.read_to_end(&mut b).await?;
-        read_facts(&b)
-    }
 }

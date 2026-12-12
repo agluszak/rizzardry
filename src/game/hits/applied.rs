@@ -20,36 +20,25 @@ pub enum Outcome {
     Missed,
 }
 
-/// The rows of a definition that apply, each with the weapon's chance and
-/// poison when it stands for a weapon effect: those for the party as a whole
-/// when `party`, else those for bodies; a row only for a monster's blows only
-/// from one, a weapon's row only if the blow's weapon has a chance for it.
-pub fn rows<'a>(
-    effects: &'a [EffectSpec],
-    blow: Option<Blow>,
-    party: bool,
-) -> impl Iterator<Item = EffectSpec> + 'a {
-    effects.iter().filter_map(move |spec| {
-        if (spec.on == Whom::Party) != party
-            || (spec.by_monsters && !blow.is_some_and(|b| b.by_monster))
-        {
-            return None;
-        }
-        let Some(effect) = spec.weapon else { return Some(spec.clone()) };
-        let weapon: AttackEffects = blow?.effects;
-        let chance = weapon.chances[effect];
-        let kind = match spec.kind {
-            EffectKind::Afflict { condition: Condition::Poisoned, indefinite, .. } => {
-                EffectKind::Afflict {
-                    condition: Condition::Poisoned,
-                    poison: weapon.strength,
-                    indefinite,
-                }
+/// Resolve weapon-specific rows once when a strike is made.
+pub(super) fn for_blow(spec: EffectSpec, blow: Option<Blow>) -> Option<EffectSpec> {
+    if spec.by_monsters && !blow.is_some_and(|b| b.by_monster) {
+        return None;
+    }
+    let Some(effect) = spec.weapon else { return Some(spec) };
+    let weapon: AttackEffects = blow?.effects;
+    let chance = weapon.chances[effect];
+    let kind = match spec.kind {
+        EffectKind::Afflict { condition: Condition::Poisoned, indefinite, .. } => {
+            EffectKind::Afflict {
+                condition: Condition::Poisoned,
+                poison: weapon.strength,
+                indefinite,
             }
-            ref kind => kind.clone(),
-        };
-        (chance > 0).then_some(EffectSpec { chance: Some(chance), kind, ..spec.clone() })
-    })
+        }
+        kind => kind,
+    };
+    (chance > 0).then_some(EffectSpec { chance: Some(chance), kind, ..spec })
 }
 
 /// Whether a row is for this victim: not a row for members on a monster, nor a

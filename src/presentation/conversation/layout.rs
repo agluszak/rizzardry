@@ -1,5 +1,6 @@
 //! Retained retail conversation layout and its input observers.
 use super::*;
+use crate::presentation::retail_controls::button_art;
 
 fn bitmap(world: &mut World, parent: Entity, value: String, width: f32) -> Entity {
     let font = world
@@ -39,28 +40,23 @@ fn panel(world: &mut World, parent: Entity, at: Vec2, size: Vec2, frame: usize) 
     picture(world, e, "npc_bottompanel", frame, Vec2::ZERO);
     e
 }
-fn button(world: &mut World, parent: Entity, text: &str) -> Entity {
+fn action(world: &mut World, parent: Entity, text: &str, at: Vec2, size: Vec2) -> Entity {
     let e = world
         .spawn((
             Button,
             FocusRing,
             TabIndex(0),
-            Node { min_height: px(12), flex_shrink: 0.0, ..default() },
+            Node {
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..absolute(at, size)
+            },
+            bevy::picking::hover::Hovered::default(),
             ChildOf(parent),
         ))
         .id();
-    bitmap(world, e, text.into(), 0.0);
-    e
-}
-fn action(world: &mut World, parent: Entity, text: &str, at: Vec2, size: Vec2) -> Entity {
-    let e = button(world, parent, text);
-    let mut node = absolute(at, size);
-    node.justify_content = JustifyContent::Center;
-    node.align_items = AlignItems::Center;
-    world.entity_mut(e).insert(node);
-    if let Some(label) = world.get::<Children>(e).and_then(|c| c.first().copied()) {
-        world.entity_mut(label).insert(ZIndex(1));
-    }
+    let label = bitmap(world, e, text.into(), 0.0);
+    world.entity_mut(label).insert(ZIndex(1));
     let frames = if size == Vec2::new(67., 16.) {
         Some((10, 12, 11))
     } else if size == Vec2::new(123., 16.) {
@@ -74,7 +70,6 @@ fn action(world: &mut World, parent: Entity, text: &str, at: Vec2, size: Vec2) -
     }
     // Normal button wells are already in the panel artwork; avoid scaling
     // a pressed-state sprite into an unrelated control's hit rectangle.
-    world.entity_mut(e).insert(bevy::picking::hover::Hovered::default());
     e
 }
 fn scroll_arrows(world: &mut World, parent: Entity, target: Entity, at: Vec2, gap: f32) {
@@ -83,17 +78,11 @@ fn scroll_arrows(world: &mut World, parent: Entity, target: Entity, at: Vec2, ga
     for (dy, step, first) in [(0., -1., 20), (gap, 1., 25)] {
         world
             .spawn((
-                Button,
-                FocusRing,
-                TabIndex(0),
-                Picture {
-                    sheet: sheet.clone(),
-                    frame: first,
-                    at: at + Vec2::Y * dy,
-                    bounds: Some(first),
-                },
-                ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
-                Pickable::default(),
+                button_art(
+                    sheet.clone(),
+                    at + Vec2::Y * dy,
+                    ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
+                ),
                 ChildOf(parent),
             ))
             .observe(move |_: On<Activate>, mut scrolls: Query<&mut ScrollPosition>| {
@@ -162,66 +151,34 @@ pub(super) fn paint_wells(
         }
     }
 }
-/// Every NPC takes items; only merchants buy and sell.
-fn open_trade(world: &mut World, button: Entity, root: Entity) {
-    world.entity_mut(button).observe(
-        move |_: On<Activate>,
-              mut states: Query<&mut DialogueState>,
-              roots: Query<&ConversationView>,
-              sessions: Query<&Conversation>,
-              npcs: Query<&crate::game::npcs::ActorId>,
-              catalogs: Res<Catalogs>| {
-            let c = sessions.get(roots.get(root).unwrap().0).unwrap();
-            let merchant = catalogs.npcs[npcs.get(c.actor).unwrap().npc()].owns_stock;
-            states.get_mut(root).unwrap().set_mode(if merchant { Mode::Buy } else { Mode::Give });
-        },
-    );
-}
-/// Activating `button` edits its view's dialogue state.
-fn edit_state(
+fn actions(
     world: &mut World,
-    button: Entity,
-    root: Entity,
-    edit: impl Fn(&mut DialogueState) + Send + Sync + 'static,
+    panel: Entity,
+    actions: impl IntoIterator<Item = (impl AsRef<str>, DialogueButton)>,
 ) {
-    world.entity_mut(button).observe(
-        move |_: On<Activate>, mut states: Query<&mut DialogueState>| {
-            if let Ok(mut state) = states.get_mut(root) {
-                edit(&mut state);
-            }
-        },
-    );
+    for (i, (text, control)) in actions.into_iter().enumerate() {
+        let entity = action(
+            world,
+            panel,
+            text.as_ref(),
+            Vec2::new(2. + 66. * (i % 2) as f32, 17. + 16. * (i / 2) as f32),
+            Vec2::new(67., 16.),
+        );
+        world.entity_mut(entity).insert(control);
+        if matches!(control, DialogueButton::Placeholder) {
+            world.entity_mut(entity).insert((InteractionDisabled, TabIndex(-1)));
+        }
+    }
 }
-/// Activating `button` does this in its view's conversation.
-fn act_on<E>(
-    world: &mut World,
-    button: Entity,
-    root: Entity,
-    act: impl Fn(Entity) -> E + Send + Sync + 'static,
-) where
-    E: Event,
-    for<'t> E::Trigger<'t>: Default,
-{
-    world.entity_mut(button).observe(
-        move |_: On<Activate>, roots: Query<&ConversationView>, mut commands: Commands| {
-            if let Ok(view) = roots.get(root) {
-                commands.trigger(act(view.0));
-            }
-        },
-    );
-}
-fn leave_on(world: &mut World, button: Entity, root: Entity) {
-    act_on(world, button, root, |conversation| Leave { conversation });
-}
+
 /// Retail `ShowNpcDialogueTopicMenu`: an NPC not yet friendly may be
 /// charmed, talked to or bribed before it talks of anything else.
-fn build_menu(world: &mut World, canvas: Entity, root: Entity) {
+fn build_menu(world: &mut World, canvas: Entity) {
     let group = world.spawn((Node::default(), MenuPanel, Pickable::IGNORE, ChildOf(canvas))).id();
     let left = panel(world, group, Vec2::new(23., 358.), Vec2::new(141., 92.), 0);
     name_caption(world, left);
-    let strings = world
-        .get_resource::<crate::presentation::screen_art::StringTable>()
-        .and_then(|t| world.resource::<Assets<crate::content::ui::TextTable>>().get(&t.0));
+    let strings =
+        world.get_resource::<crate::game::data::Catalogs>().map(|catalogs| &catalogs.strings);
     let labels = [
         (0x727, "Charm"),
         (0x728, "Small Talk"),
@@ -231,158 +188,82 @@ fn build_menu(world: &mut World, canvas: Entity, root: Entity) {
         (0x725, "Leave"),
     ]
     .map(|(id, fallback)| strings.and_then(|s| s.get(id)).unwrap_or(fallback).to_owned());
-    for (i, text) in labels.into_iter().enumerate() {
-        let e = action(
-            world,
-            left,
-            &text,
-            Vec2::new(2. + 66. * (i % 2) as f32, 17. + 16. * (i / 2) as f32),
-            Vec2::new(67., 16.),
-        );
-        match i {
-            0 | 1 => {
-                let approach = if i == 0 { Approach::Charm } else { Approach::SmallTalk };
-                world.entity_mut(e).insert(ApproachButton(approach));
-                act_on(world, e, root, move |conversation| Sway { conversation, approach });
-            }
-            // Retail's bribe opens the give layout.
-            2 => {
-                edit_state(world, e, root, move |state| {
-                    state.set_mode(Mode::Give);
-                });
-            }
-            4 => open_trade(world, e, root),
-            5 => leave_on(world, e, root),
-            _ => {
-                world.entity_mut(e).insert((InteractionDisabled, TabIndex(-1)));
-            }
-        }
-    }
+    use DialogueButton::*;
+    actions(
+        world,
+        left,
+        labels.into_iter().zip([
+            Approach(self::Approach::Charm),
+            Approach(self::Approach::SmallTalk),
+            Mode(self::Mode::Give),
+            Attack,
+            Trade,
+            Leave,
+        ]),
+    );
 }
 /// The left panel: the speaker's name and the mode's actions, and in trade
 /// the item filters and the way back.
-fn build_actions(world: &mut World, group: Entity, root: Entity, trade: bool) {
+fn build_actions(world: &mut World, group: Entity, trade: bool) {
     let left =
         panel(world, group, Vec2::new(23., 358.), Vec2::new(141., 92.), if trade { 17 } else { 0 });
     name_caption(world, left);
-    let labels = if trade {
-        ["Buy", "Sell", "Give", "Steal", "Party Items", "PC Items"]
+    use DialogueButton::*;
+    let controls = if trade {
+        [
+            ("Buy", Mode(self::Mode::Buy)),
+            ("Sell", Mode(self::Mode::Sell)),
+            ("Give", Mode(self::Mode::Give)),
+            ("Steal", Placeholder),
+            ("Party Items", Pool(true)),
+            ("PC Items", Pool(false)),
+        ]
     } else {
-        ["Trade", "Pickpocket", "Magic", "Recruit", "Attack", "Leave"]
+        [
+            ("Trade", Trade),
+            ("Pickpocket", Placeholder),
+            ("Magic", Magic),
+            ("Recruit", Invite),
+            ("Attack", Attack),
+            ("Leave", Leave),
+        ]
     };
-    for (i, text) in labels.into_iter().enumerate() {
-        let e = action(
-            world,
-            left,
-            text,
-            Vec2::new(2. + 66. * (i % 2) as f32, 17. + 16. * (i / 2) as f32),
-            Vec2::new(67., 16.),
-        );
-        match (trade, i) {
-            (false, 0) => open_trade(world, e, root),
-            (true, 0..=2) => {
-                let mode = [Mode::Buy, Mode::Sell, Mode::Give][i];
-                world.entity_mut(e).insert(ModeButton(mode));
-                if mode != Mode::Give {
-                    world.entity_mut(e).insert(TradeAvailable);
-                }
-                edit_state(world, e, root, move |state| {
-                    state.set_mode(mode);
-                });
-            }
-            (false, 2) => {
-                world.entity_mut(e).observe(move |_: On<Activate>, roots: Query<&ConversationView>, conversations: Query<crate::game::npcs::conversation::DialogueReadOnly>,
-                    selected: Res<crate::presentation::main_screen::SelectedMember>, roster: Single<&crate::game::party::roster::PartyRoster>,
-                    art: Res<crate::presentation::main_screen::magic_view::MagicViewArt>, mut commands: Commands| {
-                    if let Ok(view) = roots.get(root) && conversations.get(view.0).is_ok_and(|c| c.idle()) && let Some(caster) = selected.member(&roster) {
-                        crate::presentation::main_screen::magic_view::open(&mut commands, &art, caster, false, Some(crate::presentation::main_screen::magic_view::ViewTarget::Conversation(view.0)));
-                    }
-                });
-            }
-            (false, 3) => {
-                act_on(world, e, root, |conversation| Invite { conversation });
-            }
-            (false, 5) => leave_on(world, e, root),
-            (true, 4..=5) => {
-                let pool = i == 4;
-                world.entity_mut(e).insert(PoolButton(pool));
-                edit_state(world, e, root, move |state| {
-                    if state.pool != pool {
-                        state.pool = pool;
-                        state.selection = None;
-                    }
-                });
-            }
-            _ => {
-                world.entity_mut(e).insert((InteractionDisabled, TabIndex(-1)));
-            }
-        }
-    }
+    actions(world, left, controls);
     if trade {
         let sheet = world
             .resource::<AssetServer>()
             .load("retail://data/npc interaction/npc_itemfilters.sti");
         for (i, filter) in [
-            ItemFilter::Group(ItemGroup::Hand),
-            ItemFilter::Group(ItemGroup::Accessory),
-            ItemFilter::Usable(false),
-            ItemFilter::Group(ItemGroup::Body),
-            ItemFilter::Group(ItemGroup::Other),
-            ItemFilter::Usable(true),
+            DialogueButton::Group(ItemGroup::Hand),
+            DialogueButton::Group(ItemGroup::Accessory),
+            DialogueButton::Usable(false),
+            DialogueButton::Group(ItemGroup::Body),
+            DialogueButton::Group(ItemGroup::Other),
+            DialogueButton::Usable(true),
         ]
         .into_iter()
         .enumerate()
         {
             let first = i * 5;
             let x = [7., 25., 43., 62., 80., 98.][i];
-            world
-                .spawn((
-                    Button,
-                    FocusRing,
-                    TabIndex(0),
-                    filter,
-                    Pickable::default(),
-                    Picture {
-                        sheet: sheet.clone(),
-                        frame: first,
-                        at: Vec2::new(x, 70.),
-                        bounds: Some(first),
-                    },
+            world.spawn((
+                filter,
+                button_art(
+                    sheet.clone(),
+                    Vec2::new(x, 70.),
                     ControlSkin::new(first, first + 2, first + 1, first + 4, first + 3),
-                    ChildOf(left),
-                ))
-                .observe(move |_: On<Activate>, mut states: Query<&mut DialogueState>| {
-                    if let Ok(mut state) = states.get_mut(root) {
-                        match filter {
-                            ItemFilter::Group(group) => {
-                                state.item_group =
-                                    if state.item_group == Some(group) { None } else { Some(group) }
-                            }
-                            ItemFilter::Usable(party) => {
-                                state.usability =
-                                    if state.usability == Some(party) { None } else { Some(party) }
-                            }
-                        }
-                        state.selection = None;
-                    }
-                });
-        }
-        let back = action(world, left, "Back", Vec2::new(114., 71.), Vec2::new(23., 16.));
-        let children: Vec<_> = world.get::<Children>(back).into_iter().flatten().copied().collect();
-        for child in children {
-            world.despawn(child);
+                ),
+                ChildOf(left),
+            ));
         }
         let sheet =
             world.resource::<AssetServer>().load("retail://data/npc interaction/npc_buttons.sti");
-        world.entity_mut(back).insert((
-            Picture { sheet, frame: 0, at: Vec2::new(114., 71.), bounds: Some(0) },
-            ControlSkin::new(0, 1, 4, 2, 3),
-            Pickable::default(),
+        world.spawn((
+            button_art(sheet, Vec2::new(114., 71.), ControlSkin::new(0, 1, 4, 2, 3)),
+            ModeFocus(true),
+            Mode(self::Mode::Talk),
+            ChildOf(left),
         ));
-        world.entity_mut(back).insert(ModeFocus(true));
-        edit_state(world, back, root, move |state| {
-            state.set_mode(Mode::Talk);
-        });
     }
 }
 /// The trade layout's right panel: the offer, its price and count, the gift
@@ -401,20 +282,14 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     world.get_mut::<BitmapText>(price).unwrap().justify = bevy::text::Justify::Right;
     world
         .spawn((
-            Button,
-            FocusRing,
-            TabIndex(0),
             QuantityControl,
-            Pickable::default(),
-            Picture {
-                sheet: world
+            button_art(
+                world
                     .resource::<AssetServer>()
                     .load("retail://data/npc interaction/npc_buttons.sti"),
-                frame: 30,
-                at: Vec2::new(53., 54.),
-                bounds: Some(30),
-            },
-            ControlSkin::new(30, 31, 34, 32, 33),
+                Vec2::new(53., 54.),
+                ControlSkin::new(30, 31, 34, 32, 33),
+            ),
             ChildOf(right),
         ))
         .observe(move |_: On<Activate>, mut commands: Commands| {
@@ -455,10 +330,10 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
               mut states: Query<&mut DialogueState>,
               roots: Query<&ConversationView>,
               gold: Query<&EditableText, With<GiftGold>>,
-              mut commands: Commands| {
-            let (Ok(mut state), Ok(view)) = (states.get_mut(root), roots.get(root)) else {
-                return;
-            };
+              mut commands: Commands|
+              -> Result {
+            let mut state = states.get_mut(root)?;
+            let view = roots.get(root)?;
             let amount = gold.get(gift_gold).map_or(0, gift_amount);
             match state.selection {
                 Some(Selection::Priced(quote)) => {
@@ -480,6 +355,7 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
                 }
                 _ => {}
             }
+            Ok(())
         },
     );
     label(world, right, "Party gold:", Vec2::new(5., 77.), 76.);
@@ -488,15 +364,15 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     world.get_mut::<BitmapText>(gold).unwrap().justify = bevy::text::Justify::Right;
 }
 /// The talk layout's topics, their filters and the question input.
-fn build_topics(world: &mut World, group: Entity, root: Entity) {
+fn build_topics(world: &mut World, group: Entity) {
     let topics = world
         .spawn((
             absolute(Vec2::new(476., 283.), Vec2::new(141., 18.)),
             BackgroundColor(Color::BLACK),
+            TopicList,
             ChildOf(group),
         ))
         .id();
-    world.entity_mut(topics).insert(TopicList);
     let rows = world
         .spawn((
             ScrollArea,
@@ -510,19 +386,17 @@ fn build_topics(world: &mut World, group: Entity, root: Entity) {
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
+            TopicRows,
+            ZIndex(1),
             ChildOf(topics),
         ))
         .id();
-    world.entity_mut(rows).insert((TopicRows, ZIndex(1)));
     scroll_arrows(world, topics, rows, Vec2::new(126., 3.), 8.);
     let filters = panel(world, group, Vec2::new(476., 303.), Vec2::new(141., 55.), 5);
     let sort =
         action(world, filters, "Sort Alphabetically", Vec2::new(6., 2.), Vec2::new(130., 12.));
     add_radio(world, sort);
-    world.entity_mut(sort).insert(SortToggle);
-    edit_state(world, sort, root, move |state| {
-        state.alphabetical = !state.alphabetical;
-    });
+    world.entity_mut(sort).insert(DialogueButton::Sort);
     for (i, (text, category)) in [
         ("People", Some(TopicCategory::Person)),
         ("Places", Some(TopicCategory::Place)),
@@ -540,9 +414,8 @@ fn build_topics(world: &mut World, group: Entity, root: Entity) {
             Vec2::new(6. + 61. * (i % 2) as f32, 15. + 12. * (i / 2) as f32),
             Vec2::new(61., 12.),
         );
-        world.entity_mut(e).insert(CategoryButton(category));
+        world.entity_mut(e).insert(DialogueButton::Category(category));
         add_radio(world, e);
-        edit_state(world, e, root, move |state| state.category = category);
     }
     let input_panel = panel(world, group, Vec2::new(476., 358.), Vec2::new(141., 92.), 13);
     let input = world
@@ -584,24 +457,24 @@ fn build_topics(world: &mut World, group: Entity, root: Entity) {
             2 => Vec2::new(9., 51.),
             _ => Vec2::new(9., 67.),
         };
-        let e =
-            action(world, input_panel, text, at, Vec2::new(if i < 2 { 17. } else { 123. }, 16.));
-        if i < 2 {
-            let children: Vec<_> =
-                world.get::<Children>(e).into_iter().flatten().copied().collect();
-            for child in children {
-                world.despawn(child);
-            }
-            let first = if i == 0 { 5 } else { 10 };
+        let e = if i < 2 {
+            let frame = if i == 0 { 5 } else { 10 };
             let sheet = world
                 .resource::<AssetServer>()
                 .load("retail://data/npc interaction/npc_buttons.sti");
-            world.entity_mut(e).insert((
-                Picture { sheet, frame: first, at, bounds: Some(first) },
-                ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
-                Pickable::default(),
-            ));
-        }
+            world
+                .spawn((
+                    button_art(
+                        sheet,
+                        at,
+                        ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
+                    ),
+                    ChildOf(input_panel),
+                ))
+                .id()
+        } else {
+            action(world, input_panel, text, at, Vec2::new(123., 16.))
+        };
         match i {
             2 => {
                 world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
@@ -615,7 +488,9 @@ fn build_topics(world: &mut World, group: Entity, root: Entity) {
                 });
             }
             _ => {
-                world.entity_mut(e).insert((InteractionDisabled, TabIndex(-1)));
+                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
+                    commands.entity(input).insert(SubmitTopic::Where);
+                });
             }
         }
     }
@@ -652,16 +527,18 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
     world.entity_mut(root).observe(
         move |mut event: On<FocusedInput<KeyboardInput>>,
               mut states: Query<(&ConversationView, &mut DialogueState)>,
-              mut commands: Commands| {
+              mut commands: Commands|
+              -> Result {
             if event.input.state.is_pressed() && event.input.logical_key == Key::Escape {
                 event.propagate(false);
-                let Ok((view, mut state)) = states.get_mut(root) else { return };
+                let (view, mut state) = states.get_mut(root)?;
                 if state.mode != Mode::Talk {
                     state.set_mode(Mode::Talk);
                 } else {
                     commands.trigger(Leave { conversation: view.0 });
                 }
             }
+            Ok(())
         },
     );
     let canvas = world
@@ -677,7 +554,7 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
         let group = world
             .spawn((Node::default(), ModePanel(trade), Pickable::IGNORE, ChildOf(canvas)))
             .id();
-        build_actions(world, group, root, trade);
+        build_actions(world, group, trade);
         let centre = panel(world, group, Vec2::new(164., 358.), Vec2::new(312., 92.), 1);
         let list = world
             .spawn((
@@ -695,12 +572,11 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
                 ChildOf(centre),
             ))
             .id();
+        scroll_arrows(world, centre, list, Vec2::new(298., 4.), 71.);
         if trade {
             world.entity_mut(list).insert(TradeList);
-            scroll_arrows(world, centre, list, Vec2::new(298., 4.), 71.);
         } else {
             world.entity_mut(list).insert(Summary);
-            scroll_arrows(world, centre, list, Vec2::new(298., 4.), 71.);
             let overlay = world
                 .spawn((
                     ChoiceOverlay,
@@ -727,7 +603,6 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
                     ChildOf(overlay),
                 ))
                 .id();
-            let assets = world.resource::<AssetServer>().clone();
             crate::presentation::screen_art::spawn_dialog_frame(
                 &mut world.commands(),
                 &assets,
@@ -744,10 +619,10 @@ pub(super) fn build(world: &mut World, session: Entity) -> Entity {
         if trade {
             build_offer(world, group, root, canvas);
         } else {
-            build_topics(world, group, root);
+            build_topics(world, group);
         }
     }
-    build_menu(world, canvas, root);
+    build_menu(world, canvas);
     let bubble = world
         .spawn((
             QuoteBubble,

@@ -54,24 +54,22 @@ pub fn key_transform(key: &PathKey) -> Transform {
     }
 }
 
-/// Each detailed part's rest transform and its path poses.
-pub fn part_transforms(prop: &Prop) -> Vec<(Transform, Vec<Transform>)> {
-    prop.detailed_parts()
-        .iter()
-        .map(|part| match part.path.as_deref().or(prop.path.as_deref()) {
-            Some(path) if !path.is_empty() => {
-                let keys: Vec<Transform> = path.iter().map(key_transform).collect();
-                (keys[0], if keys.len() > 1 { keys } else { vec![] })
-            }
-            _ => (Transform::from_translation(retail_position(prop.location)), vec![]),
-        })
-        .collect()
+/// Each part's first mesh and effective path, without filling a second list.
+pub fn parts(prop: &Prop) -> impl Iterator<Item = (&MeshRecord, &[PathKey], Transform)> {
+    prop.parts.iter().map(|part| {
+        let path = part.path.as_deref().or(prop.path.as_deref()).unwrap_or_default();
+        let rest = path.first().map_or_else(
+            || Transform::from_translation(retail_position(prop.location)),
+            key_transform,
+        );
+        (&part.mesh.frames[part.mesh.first_frame], path, rest)
+    })
 }
 
 /// One mesh per material, in part-local space. Dynamic lights are never baked.
 pub fn record_meshes(
     record: &MeshRecord,
-    lighting: &PropLighting,
+    lighting: Option<&PropLighting>,
     emission: impl Fn(usize) -> f32,
 ) -> Vec<(usize, Mesh, VertexLighting)> {
     let positions: Vec<Vec3> =
@@ -101,8 +99,10 @@ pub fn record_meshes(
                 p.push(positions[v].to_array());
                 n.push(normals[v].to_array());
                 uv.push(face_uvs[corner]);
-                vertex_lighting.fixed.push(lighting.offset + glow);
-                vertex_lighting.sun.push(1.0);
+                if let Some(lighting) = lighting {
+                    vertex_lighting.fixed.push(lighting.offset + glow);
+                    vertex_lighting.sun.push(1.0);
+                }
             }
         };
         for face in record.faces.iter().filter(|f| f.material as usize == material) {
@@ -118,7 +118,9 @@ pub fn record_meshes(
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, p);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, n);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vertex_lighting.colours(lighting.ambient));
+        if let Some(lighting) = lighting {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vertex_lighting.colours(lighting.ambient));
+        }
         mesh.insert_indices(Indices::U32((0..count).collect()));
         meshes.push((material, mesh, vertex_lighting));
     }
@@ -156,7 +158,7 @@ mod tests {
             materials: vec![],
         };
         let lighting = PropLighting { ambient: Vec3::splat(0.1), offset: Vec3::splat(0.2) };
-        let meshes = record_meshes(&record, &lighting, |_| 0.3);
+        let meshes = record_meshes(&record, Some(&lighting), |_| 0.3);
         assert_eq!(meshes[0].2.fixed, vec![Vec3::splat(0.5); 3]);
         // There is no rest-pose point-light term to survive translation,
         // rotation, a billboard update or switching the original lamp off.

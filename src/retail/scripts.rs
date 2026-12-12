@@ -1,38 +1,8 @@
 //! Monster scripts: the text files under `data/monsters/scripts`.
 
-use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext};
-use bevy::prelude::*;
-
-use super::LoadError;
-use crate::content::scripts::MonsterScript;
-
-#[derive(Default, TypePath)]
-pub struct MonsterScriptLoader;
-
-impl AssetLoader for MonsterScriptLoader {
-    type Asset = MonsterScript;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<MonsterScript, LoadError> {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await?;
-        Ok(MonsterScript::parse(&String::from_utf8_lossy(&bytes)))
-    }
-    fn extensions(&self) -> &[&str] {
-        &["msf"]
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::content::scripts::ScriptStep;
+    use crate::content::scripts::{MonsterScript, ScriptStep};
 
     /// Every shipped script reads, and every jump in it lands inside it or
     /// at its end.

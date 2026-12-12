@@ -17,25 +17,17 @@ pub(super) fn sync_transcript(
     mut commands: Commands,
     assets: Res<AssetServer>,
     strings: crate::presentation::screen_art::GameStrings,
-    sessions: Query<(Ref<Conversation>, Has<Speaking>, Option<Ref<Blocked>>)>,
-    mut ended: RemovedComponents<Speaking>,
+    sessions: Query<Ref<Conversation>>,
     lists: Query<(Entity, Ref<Summary>, Option<&Children>)>,
     mut rows: Query<&mut BitmapText, With<TranscriptRow>>,
 ) {
     for (list, summary, children) in &lists {
-        let (_, session) = (views.root(), views.session());
-        let (c, speaking, blocked) = sessions.get(session).unwrap();
-        // A line that has been heard out joins the transcript.
-        let heard = ended.read().count() > 0;
-        let blocked_now = blocked.as_ref().is_some_and(|blocked| blocked.is_added());
-        if !summary.is_added() && !c.is_changed() && !strings.is_changed() && !heard && !blocked_now
-        {
+        let c = sessions.get(views.session()).unwrap();
+        if !summary.is_added() && !c.is_changed() && !strings.is_changed() {
             continue;
         }
-        // The current line is still in its speech bubble. Do not print it a
-        // second time in the transcript before playback has finished.
-        let count = c.transcript.len() - usize::from(!c.transcript.is_empty() && speaking);
-        let lines: Vec<_> = c.transcript[..count]
+        let lines = c
+            .transcript
             .iter()
             .map(|line| match line {
                 TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_str()), None),
@@ -90,41 +82,22 @@ pub(super) fn sync_transcript(
                 ),
             })
             // A recording without a line ("SOUND") shows nothing.
-            .filter(|(text, _)| !text.is_empty())
-            .collect();
-        let mut trailing = Vec::new();
-        if let Some(Blocked { quote, entry, reason }) = blocked.as_deref() {
-            trailing.push((
-                format!("Content gap at quote {quote}, entry {entry:?}: {reason}"),
-                Some("retail://data/fonts/palettered.sti"),
-            ));
-        }
+            .filter(|(text, _)| !text.is_empty());
         let old = children.map_or(&[][..], |children| &children[..]);
-        let length = lines.len() + trailing.len();
-        let mut changed = old.len() != length;
-        for &entity in old.iter().skip(length) {
-            commands.entity(entity).despawn();
-        }
-        for (index, (value, palette)) in lines
-            .iter()
-            .map(|(text, palette)| (text.as_ref(), *palette))
-            .chain(trailing.iter().map(|(text, palette)| (text.as_str(), *palette)))
-            .enumerate()
-        {
+        let mut length = 0;
+        let mut changed = false;
+        let font = assets.load("retail://data/fonts/wiz_text_font.sti");
+        for (index, (value, palette)) in lines.enumerate() {
+            length = index + 1;
+            let palette = palette.map(|path| assets.load(path));
             if let Some(entity) = old.get(index) {
                 if let Ok(mut current) = rows.get_mut(*entity) {
-                    let palette_changed = current
-                        .palette
-                        .as_ref()
-                        .and_then(|h| h.path())
-                        .and_then(|p| p.path().to_str())
-                        != palette.map(|path| path.strip_prefix("retail://").unwrap());
                     if current.value != value {
-                        current.value = value.to_owned();
+                        current.value = value.into_owned();
                         changed = true;
                     }
-                    if palette_changed {
-                        current.palette = palette.map(|path| assets.load(path));
+                    if current.palette != palette {
+                        current.palette = palette;
                         changed = true;
                     }
                 }
@@ -132,9 +105,9 @@ pub(super) fn sync_transcript(
                 commands.spawn((
                     TranscriptRow,
                     BitmapText {
-                        font: assets.load("retail://data/fonts/wiz_text_font.sti"),
-                        palette: palette.map(|path| assets.load(path)),
-                        value: value.to_owned(),
+                        font: font.clone(),
+                        palette,
+                        value: value.into_owned(),
                         width: 284.,
                         ..default()
                     },
@@ -144,7 +117,10 @@ pub(super) fn sync_transcript(
                 ));
             }
         }
-        if changed {
+        for &entity in old.iter().skip(length) {
+            commands.entity(entity).despawn();
+        }
+        if changed || old.len() != length {
             commands.entity(list).insert(ScrollToNewest);
         }
     }

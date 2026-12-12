@@ -1,8 +1,16 @@
-//! Actor-bound advancement editor over the existing character review.
+//! The level-up screen over the character review. What the member is to
+//! become is a draft entity ([`crate::game::characters::draft`]); the screen
+//! shows its components and figures and asks for changes by events.
 use super::{InventoryArt, InventoryScreen};
 use crate::content::characters::{Attribute, Profession, Skill};
 use crate::content::spells::SpellId;
-use crate::game::characters::progression::{Advancement, Progression};
+use crate::game::actors::{Abilities, UsableSkills};
+use crate::game::characters::draft::{
+    Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Forced, Learning,
+    Pick, Picked, Points, Study, attributes_left, may_follow, may_raise_attribute, may_raise_skill,
+    skills_left, unfinished,
+};
+use crate::game::characters::{Birth, Calling, Identity, Training};
 use crate::game::data::Catalogs;
 use crate::presentation::retail_controls::{ControlSkin, FocusRing, set_enabled};
 use crate::presentation::screen_art::{BitmapText, Picture, absolute};
@@ -17,15 +25,22 @@ use bevy_enhanced_input::prelude::*;
 use enumset::EnumSet;
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_input_context::<Editor>().add_systems(Update, (offer, refresh, scroll_to_focus));
+    app.add_input_context::<Editor>()
+        .add_systems(Update, (offer, refresh, scroll_to_focus))
+        // After the draft's own upkeep, which lets a stale draft go.
+        .add_systems(PostUpdate, follow_draft);
 }
 #[derive(Component)]
 struct Open;
+/// The screen, over the member gaining a level.
 #[derive(Component)]
 struct Editor {
-    draft: Advancement,
+    member: Entity,
     message: String,
     page: Page,
+    /// A level was accepted: the next, if the member is ready for it, opens
+    /// once the accepted draft is gone.
+    again: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -40,8 +55,7 @@ struct Cancel;
 enum Action {
     Profession,
     Page(Page),
-    Attribute(Attribute, bool),
-    Skill(Skill, bool),
+    Allocate(Allotment, bool),
     Spell(SpellId),
     Accept,
     Cancel,
@@ -51,8 +65,7 @@ enum Caption {
     Header,
     Remaining,
     Message,
-    Attribute(Attribute),
-    Skill(Skill),
+    Allocation(Allotment),
     Spell(SpellId),
 }
 #[derive(Component)]
@@ -127,16 +140,16 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) {
         ))
         .observe(open);
 }
+#[allow(clippy::type_complexity)]
 fn offer(
     mut commands: Commands,
-    screens: Query<&InventoryScreen>,
+    screen: Option<Single<&InventoryScreen>>,
     mut buttons: Query<(Entity, Has<InteractionDisabled>, &mut Node), With<Open>>,
-    progression: Progression,
+    advancement: Advancement,
     editors: Query<(), With<Editor>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    let enabled = editors.is_empty()
-        && screens.single().is_ok_and(|s| progression.eligibility(s.member).is_ok());
+    let enabled = editors.is_empty() && screen.is_some_and(|s| advancement.ready(s.member));
     for (id, disabled, mut node) in &mut buttons {
         set_enabled(&mut commands, id, enabled, disabled);
         // Retail hides the offer altogether when advancement is unavailable.
@@ -149,9 +162,8 @@ fn offer(
 fn open(
     _: On<Activate>,
     mut commands: Commands,
-    screens: Query<(Entity, &InventoryScreen)>,
+    screen: Single<(Entity, &InventoryScreen)>,
     editors: Query<(), With<Editor>>,
-    progression: Progression,
     content: If<Res<Catalogs>>,
     art: Res<InventoryArt>,
     mut focus: ResMut<InputFocus>,
@@ -159,8 +171,9 @@ fn open(
     if !editors.is_empty() {
         return;
     }
-    let Ok((parent, screen)) = screens.single() else { return };
-    let Ok(draft) = progression.begin(screen.member) else { return };
+    let (parent, screen) = *screen;
+    let member = screen.member;
+    commands.trigger(Advance { member });
     let spells = &content.spells;
     let root = commands.spawn_scene(bsn! {
         Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), justify_content: JustifyContent::Center, align_items: AlignItems::Center }
@@ -173,7 +186,10 @@ fn open(
             Bindings [ Binding(KeyCode::Escape) -- Binding(KeyCode::KeyI) ]
         ]
         on(cancel)
-    }).insert((Editor { draft, message: String::new(), page: Page::Attributes }, ChildOf(parent))).id();
+    }).insert((
+        Editor { member, message: String::new(), page: Page::Attributes, again: false },
+        ChildOf(parent),
+    )).id();
     let panel = commands
         .spawn((
             Node {
@@ -222,8 +238,13 @@ fn open(
             ))
             .id();
         match page {
-            Page::Attributes => {
-                for a in EnumSet::<Attribute>::all() {
+            Page::Attributes | Page::Skills => {
+                let attributes = EnumSet::<Attribute>::all().into_iter().map(Allotment::Attribute);
+                let skills = EnumSet::<Skill>::all().into_iter().map(Allotment::Skill);
+                let entries = attributes
+                    .filter(|_| page == Page::Attributes)
+                    .chain(skills.filter(|_| page == Page::Skills));
+                for what in entries {
                     let row = commands
                         .spawn((
                             Node {
@@ -238,30 +259,10 @@ fn open(
                     let cell =
                         commands.spawn((Node { width: px(330), ..default() }, ChildOf(row))).id();
                     let text = label(&mut commands, cell, &art.font, "");
-                    commands.entity(text).insert(Caption::Attribute(a));
-                    button(&mut commands, row, &art, "-", Action::Attribute(a, false));
-                    button(&mut commands, row, &art, "+", Action::Attribute(a, true));
-                }
-            }
-            Page::Skills => {
-                for s in EnumSet::<Skill>::all() {
-                    let row = commands
-                        .spawn((
-                            Node {
-                                align_items: AlignItems::Center,
-                                column_gap: px(8),
-                                min_height: px(27),
-                                ..default()
-                            },
-                            ChildOf(list),
-                        ))
-                        .id();
-                    let cell =
-                        commands.spawn((Node { width: px(330), ..default() }, ChildOf(row))).id();
-                    let text = label(&mut commands, cell, &art.font, "");
-                    commands.entity(text).insert(Caption::Skill(s));
-                    button(&mut commands, row, &art, "-", Action::Skill(s, false));
-                    button(&mut commands, row, &art, "+", Action::Skill(s, true));
+                    commands.entity(text).insert(Caption::Allocation(what));
+                    for (up, sign) in [(false, "-"), (true, "+")] {
+                        button(&mut commands, row, &art, sign, Action::Allocate(what, up));
+                    }
                 }
             }
             Page::Spells => {
@@ -289,69 +290,103 @@ fn open(
 fn cancel(
     event: On<Start<Cancel>>,
     mut commands: Commands,
+    editors: Query<&Editor>,
+    drafts: Query<&Becoming>,
     mut focus: ResMut<InputFocus>,
-    offers: Query<Entity, With<Open>>,
+    offer: Option<Single<Entity, With<Open>>>,
 ) {
-    if let Ok(button) = offers.single() {
+    if let Some(button) = offer.map(Single::into_inner) {
         focus.set(button, bevy::input_focus::FocusCause::Navigated);
+    }
+    if let Ok(editor) = editors.get(event.context)
+        && let Ok(draft) = drafts.get(editor.member).map(Becoming::draft)
+    {
+        commands.entity(draft).despawn();
     }
     commands.entity(event.context).despawn();
 }
+#[allow(clippy::type_complexity)]
 fn press(
     event: On<Activate>,
     mut commands: Commands,
     actions: Query<&Action>,
-    mut editors: Query<(Entity, &mut Editor)>,
-    content: If<Res<Catalogs>>,
-    mut progression: Progression,
+    editor: Single<(Entity, &mut Editor)>,
+    drafts: Query<&Becoming>,
+    sheets: Query<(
+        (&Points, &Forced, &Allotted),
+        (&Abilities, &Training, &UsableSkills),
+        &Calling,
+    )>,
+    members: Query<(&Birth, &Abilities, &Calling)>,
     mut focus: ResMut<InputFocus>,
-    offers: Query<Entity, With<Open>>,
-) {
-    let Ok(action) = actions.get(event.entity) else { return };
-    let Ok((id, mut editor)) = editors.single_mut() else { return };
-    let spells = &content.spells;
+    offer: Option<Single<Entity, With<Open>>>,
+) -> Result {
+    let action = actions.get(event.entity)?;
+    let (id, mut editor) = editor.into_inner();
     editor.message.clear();
+    let Ok(draft) = drafts.get(editor.member).map(Becoming::draft) else { return Ok(()) };
     match *action {
-        Action::Cancel | Action::Accept => {
-            if matches!(action, Action::Accept)
-                && let Err(error) = progression.accept(&editor.draft)
-            {
-                editor.message = error.into();
-                return;
-            }
-            // Experience enough for another level opens its review straight away.
-            if matches!(action, Action::Accept)
-                && let Ok(next) = progression.begin(editor.draft.member())
-            {
-                editor.draft = next;
-                editor.page = Page::Attributes;
-                return;
-            }
-            if let Ok(button) = offers.single() {
+        Action::Cancel => {
+            if let Some(button) = offer.map(Single::into_inner) {
                 focus.set(button, bevy::input_focus::FocusCause::Navigated);
             }
+            commands.entity(draft).despawn();
             commands.entity(id).despawn();
+        }
+        Action::Accept => {
+            let (spent, sheet, _) = sheets.get(draft)?;
+            if let Some(error) = unfinished(spent, sheet) {
+                editor.message = error.into();
+                return Ok(());
+            }
+            editor.again = true;
+            editor.page = Page::Attributes;
+            commands.trigger(Accept { draft });
         }
         Action::Page(page) => editor.page = page,
         Action::Profession => {
-            let current = editor.draft.profession() as usize;
+            let (_, _, following) = sheets.get(draft)?;
+            let member = members.get(editor.member)?;
+            let current = following.profession as usize;
             let all: Vec<_> = EnumSet::<Profession>::all().iter().collect();
-            if let Some(next) = (1..=all.len())
+            if let Some(profession) = (1..=all.len())
                 .map(|i| all[(current + i) % all.len()])
-                .find(|&p| editor.draft.eligible_profession(p))
+                .find(|&p| may_follow(p, member))
             {
-                editor.draft.choose_profession(next);
+                commands.trigger(Follow { draft, profession });
             }
         }
-        Action::Attribute(a, up) => {
-            editor.draft.adjust_attribute(a, up);
+        Action::Allocate(what, up) => commands.trigger(Allot { draft, what, up }),
+        Action::Spell(spell) => commands.trigger(Pick { draft, spell }),
+    }
+    Ok(())
+}
+/// The screen follows its draft: once the draft is gone (accepted, or let
+/// go because the member changed meanwhile), the member's next level opens
+/// if one was accepted and they are ready for another; otherwise the screen
+/// closes.
+#[allow(clippy::type_complexity)]
+fn follow_draft(
+    mut commands: Commands,
+    mut editors: Query<(Entity, &mut Editor)>,
+    drafts: Query<&Becoming>,
+    advancement: Advancement,
+    mut focus: ResMut<InputFocus>,
+    offer: Option<Single<Entity, With<Open>>>,
+) {
+    for (id, mut editor) in &mut editors {
+        if drafts.contains(editor.member) {
+            continue;
         }
-        Action::Skill(s, up) => {
-            editor.draft.adjust_skill(s, up, spells);
+        let member = editor.member;
+        if std::mem::take(&mut editor.again) && advancement.ready(member) {
+            commands.trigger(Advance { member });
+            continue;
         }
-        Action::Spell(s) => {
-            editor.draft.toggle_spell(s, spells);
+        if let Some(button) = offer.as_deref() {
+            focus.set(*button, bevy::input_focus::FocusCause::Navigated);
         }
+        commands.entity(id).despawn();
     }
 }
 /// Keep the focused control in view.
@@ -368,12 +403,24 @@ fn scroll_to_focus(
     }
 }
 
-/// Show the draft. It is redrawn only when the editor, the content or the
-/// strings change or its controls are new, and the draft is worked out once
-/// for all of its rows.
+/// Show the draft, read off its components and figures. It is redrawn only
+/// when the screen, the draft, the content or the strings change or its
+/// controls are new.
+#[allow(clippy::type_complexity)]
 fn refresh(
     mut commands: Commands,
     editor: Single<Ref<Editor>>,
+    planning: Query<&Becoming>,
+    drafts: Query<(
+        Learning,
+        Ref<Points>,
+        Ref<Forced>,
+        Ref<Picked>,
+        Ref<Abilities>,
+        Ref<UsableSkills>,
+        Ref<Identity>,
+    )>,
+    study: Study,
     content: If<Res<Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
     mut captions: Query<(&Caption, &mut BitmapText)>,
@@ -381,16 +428,28 @@ fn refresh(
     mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
 ) {
-    let changed =
-        editor.is_changed() || content.is_changed() || strings.is_changed() || !added.is_empty();
+    let Ok((plan, points, forced, picked, abilities, usable, identity)) =
+        planning.get(editor.member).and_then(|draft| drafts.get(draft.draft()))
+    else {
+        return;
+    };
+    let changed = plan.changed()
+        || points.is_changed()
+        || forced.is_changed()
+        || picked.is_changed()
+        || abilities.is_changed()
+        || usable.is_changed()
+        || identity.is_changed()
+        || editor.is_changed()
+        || content.is_changed()
+        || strings.is_changed()
+        || !added.is_empty();
     if !changed {
         return;
     }
-    let spells = &content.spells;
-    let draft = &editor.draft;
-    let evaluated = draft.evaluate();
-    let c = &evaluated.preview;
-    let spell_picks = draft.spell_remaining(spells);
+    let (calling, training, allotted) = (&plan.calling, &plan.training, &plan.allotted);
+    let budget = study.budget(&plan, &picked);
+    let picks = budget.as_ref().map_or(0, |budget| budget.available(calling));
     let name = |index, fallback: String| {
         strings.table().and_then(|t| t.get(index)).map_or(fallback, str::to_owned)
     };
@@ -398,34 +457,32 @@ fn refresh(
         let value = match *caption {
             Caption::Header => format!(
                 "{} - level {} {} (profession level {})",
-                c.name,
-                c.level(),
+                identity.name,
+                calling.level(),
                 name(
-                    crate::content::ui::PROFESSION_NAMES + c.profession as usize,
-                    format!("{:?}", c.profession)
+                    crate::content::ui::PROFESSION_NAMES + calling.profession as usize,
+                    format!("{:?}", calling.profession)
                 ),
-                c.profession_levels[c.profession]
+                calling.levels[calling.profession]
             ),
             Caption::Remaining => format!(
                 "Remaining: {} attributes, {} skills, {} spell picks",
-                draft.attribute_remaining(),
-                draft.skill_remaining(),
-                spell_picks
+                attributes_left(&points, &forced, allotted),
+                skills_left(&points, allotted),
+                picks
             ),
             Caption::Message => editor.message.clone(),
-            Caption::Attribute(a) => {
-                format!("{a:?}: {} (+{})", c.attributes[a], draft.allocated_attribute(a))
+            Caption::Allocation(Allotment::Attribute(a)) => {
+                format!("{a:?}: {} (+{})", abilities.0[a], forced.0[a] + allotted.attributes[a])
             }
-            Caption::Skill(s) => {
-                format!(
-                    "{}: {} (+{})",
-                    name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
-                    c.skill_points[s],
-                    draft.allocated_skill(s)
-                )
-            }
+            Caption::Allocation(Allotment::Skill(s)) => format!(
+                "{}: {} (+{})",
+                name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
+                training.0[s],
+                allotted.skills[s]
+            ),
             Caption::Spell(s) => {
-                if draft.selected_spell(s) {
+                if picked.contains(s) {
                     "  Selected".into()
                 } else {
                     String::new()
@@ -443,11 +500,17 @@ fn refresh(
     }
     for (id, action, disabled, mut color) in &mut actions {
         let enabled = match *action {
-            Action::Attribute(a, up) => draft.attribute_adjustable(&evaluated, a, up),
-            Action::Skill(s, up) => draft.skill_adjustable(&evaluated, s, up, spells),
+            Action::Allocate(Allotment::Attribute(a), true) => {
+                may_raise_attribute((&points, &forced, allotted), &abilities, a)
+            }
+            Action::Allocate(Allotment::Attribute(a), false) => allotted.attributes[a] > 0,
+            Action::Allocate(Allotment::Skill(s), true) => {
+                may_raise_skill((&points, allotted), (training, &usable), s)
+            }
+            Action::Allocate(Allotment::Skill(s), false) => allotted.skills[s] > 0,
             Action::Spell(s) => {
-                draft.selected_spell(s)
-                    || (spell_picks > 0 && draft.learnable(&evaluated, s, spells))
+                picked.contains(s)
+                    || budget.as_ref().is_some_and(|budget| study.may_pick(&plan, budget, s))
             }
             _ => true,
         };

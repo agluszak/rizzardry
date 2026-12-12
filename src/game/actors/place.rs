@@ -10,9 +10,7 @@ use avian3d::prelude::Position;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::{Attacks, Attributes, Level};
-use crate::content::characters::Attribute;
-use crate::game::characters::{Condition, Vitals};
+use super::Level;
 use crate::game::combat::monster::noticing::{Noticing, notices};
 use crate::game::party::body::{self as party_body, PartyBody};
 use crate::game::party::formation::{self, Row};
@@ -55,6 +53,30 @@ impl Place {
     /// whichever way that one faces (retail `party_threat.los_flags`).
     pub fn in_view(&self, other: &Place, far: f32, obstacles: &WorldObstacles) -> bool {
         self.gap(other) <= far && obstacles.clear(self.eye, other.eye)
+    }
+
+    /// Whether a watcher at this place can see the target.
+    pub fn sees(
+        &self,
+        (senses, bonus, open): (i32, u32, bool),
+        (to, hidden): (&Place, Hidden),
+        far: f32,
+        obstacles: &WorldObstacles,
+    ) -> bool {
+        let gap = self.gap(to);
+        let forward = self.forward().with_y(0.0);
+        notices(&Noticing {
+            open,
+            line: open && gap <= far && obstacles.clear(self.eye, to.eye),
+            senses,
+            bonus,
+            angle: forward.angle_between((to.eye - self.eye).with_y(0.0)),
+            gap,
+            hider_level: hidden.level,
+            concealment: hidden.concealment,
+            far,
+            searching: false,
+        })
     }
 
     /// The party's, its eye at `position` facing `yaw`.
@@ -111,52 +133,6 @@ impl Places<'_, '_> {
     }
 }
 
-/// What an actor's eyes are worth (retail `CanMonsterSeeMonster`,
-/// `UpdateMonsterSight`): its Senses and what its kind adds to them; shut
-/// when it cannot fight, or is blind and does not fight blind.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Eyes {
-    senses: i32,
-    bonus: u32,
-    open: bool,
-}
-
-impl Eyes {
-    pub fn of(vitals: &Vitals, attributes: &Attributes, attacks: &Attacks) -> Self {
-        let blinded = vitals.conditions.has(Condition::Blind) && attacks.blind_fighting.is_none();
-        Eyes {
-            senses: attributes[Attribute::Senses] as i32,
-            bonus: attacks.keen_sight,
-            open: vitals.can_fight() && !blinded,
-        }
-    }
-
-    /// Whether these eyes, at `from`, make out someone at `to`
-    /// ([`notices`]).
-    pub fn see(
-        &self,
-        from: &Place,
-        (to, hidden): (&Place, Hidden),
-        far: f32,
-        obstacles: &WorldObstacles,
-    ) -> bool {
-        let gap = from.gap(to);
-        let forward = from.forward().with_y(0.0);
-        notices(&Noticing {
-            open: self.open,
-            line: self.open && gap <= far && obstacles.clear(from.eye, to.eye),
-            senses: self.senses,
-            bonus: self.bonus,
-            angle: forward.angle_between((to.eye - from.eye).with_y(0.0)),
-            gap,
-            hider_level: hidden.level,
-            concealment: hidden.concealment,
-            far,
-            searching: false,
-        })
-    }
-}
-
 /// How hard someone is to make out from behind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hidden {
@@ -170,14 +146,10 @@ impl Hidden {
         Hidden { level: level.0 as i32, concealment: 0 }
     }
 
-    /// The party hides by the lowest level among its `members` who can
+    /// The party hides by the lowest level among its members who can
     /// fight, and by what Chameleon adds.
-    pub fn party<'a>(
-        members: impl IntoIterator<Item = (&'a Level, &'a Vitals)>,
-        concealment: u32,
-    ) -> Self {
-        let able = members.into_iter().filter(|(_, vitals)| vitals.can_fight());
-        let level = able.map(|(level, _)| level.0 as i32).min().unwrap_or(0);
+    pub fn party<'a>(able: impl IntoIterator<Item = &'a Level>, concealment: u32) -> Self {
+        let level = able.into_iter().map(|level| level.0 as i32).min().unwrap_or(0);
         Hidden { level, concealment }
     }
 }

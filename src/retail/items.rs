@@ -5,8 +5,6 @@
 use super::LoadError;
 use super::record::{dice, reach, use_type as use_type_of};
 use crate::bytes::{Bytes, DecodeError, lenient_string, utf16_string};
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
 use enumset::EnumSet;
 
 use crate::content::characters::Skill;
@@ -472,6 +470,8 @@ fn read_item(index: usize, record: &[u8], strings: &[String]) -> Result<ItemDefi
     let weight = bytes.u16()?;
     let cursed = bytes.u8()? != 0;
     let extra_swings = i32::from_le_bytes(record[0xad..0xb1].try_into().unwrap());
+    let material = i32::from_le_bytes(record[0xc1..0xc5].try_into().unwrap());
+    let sound_class = i32::from_le_bytes(record[0xc5..0xc9].try_into().unwrap());
     let own_image = lenient_string(&record[0xcd..0xcd + 0x18]);
     let string = |index: usize| strings.get(index).map_or("", |s| s.as_str());
     let kind_name = KIND_NAMES.get(usize::from(kind)).map_or("", |&k| string(k));
@@ -501,6 +501,8 @@ fn read_item(index: usize, record: &[u8], strings: &[String]) -> Result<ItemDefi
         effects,
         slays,
         extra_swings,
+        material: u8::try_from(material).ok().filter(|&m| m < 12).unwrap_or(0),
+        sound_class: u8::try_from(sound_class).ok().filter(|&class| class < 38),
         never_depletes: has(flag::NEVER_DEPLETES),
         damage_bonus,
         hit_bonus,
@@ -590,58 +592,6 @@ pub fn read_loot_tables(data: &[u8]) -> Result<LootTables, DecodeError> {
         })
         .collect::<Result<_, DecodeError>>()?;
     Ok(LootTables(tables))
-}
-
-#[derive(Default, TypePath)]
-pub struct ItemCatalogLoader;
-
-impl AssetLoader for ItemCatalogLoader {
-    type Asset = ItemCatalog;
-    type Settings = ();
-    type Error = LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        context: &mut LoadContext<'_>,
-    ) -> Result<ItemCatalog, LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        let strings = context
-            .read_asset_bytes("retail://data/strings/stringdata.dat")
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        read_item_catalog(&data, &super::strings::read_string_table(&strings)?)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
-    }
-}
-
-#[derive(Default, TypePath)]
-pub struct LootTablesLoader;
-
-impl AssetLoader for LootTablesLoader {
-    type Asset = LootTables;
-    type Settings = ();
-    type Error = LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<LootTables, LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        Ok(read_loot_tables(&data)?)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
-    }
 }
 
 /// The retail item catalog, for tests.

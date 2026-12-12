@@ -8,7 +8,7 @@ use bevy_landmass::prelude::*;
 
 use super::LevelNavigation;
 use super::bake::SIZE_CLASSES;
-use crate::content::level::{LevelDefinition, LevelLink, LinkKind, PropModel};
+use crate::content::level::{LevelDefinition, LevelLink, LinkKind};
 
 use crate::game::world::props::{Prop, PropMotion};
 
@@ -87,17 +87,24 @@ impl DoorLink {
 pub fn sync_door_links(
     mut commands: Commands,
     doors: Query<
-        (Entity, &Prop, &LevelOwned, &PropMotion, &DoorLink, Option<&Children>),
+        (
+            Entity,
+            &Prop,
+            &crate::game::world::level::LevelOwned,
+            &PropMotion,
+            &DoorLink,
+            Option<&Children>,
+        ),
         Or<(Changed<PropMotion>, Added<DoorLink>)>,
     >,
-    definitions: crate::game::world::level::OwnedDefinitions,
     links: Query<(), With<AnimationLink3d>>,
-    navigation: Query<&LevelNavigation>,
+    definitions: crate::game::world::level::PlayedLevel,
+    navigation: Single<&LevelNavigation>,
 ) {
-    let Ok(navigation) = navigation.single() else { return };
     for (entity, prop, owner, motion, door, children) in &doors {
-        let last = prop.model(owner, &definitions).map_or(0, PropModel::last_frame);
-        let open = last > 0 && motion.frame >= last as f32 * 0.5;
+        let Some(model) = prop.model(owner, &definitions) else { continue };
+        let last = model.last_frame() as f32;
+        let open = last > 0.0 && motion.frame >= last * 0.5;
         let existing =
             children.into_iter().flatten().copied().filter(|&child| links.contains(child));
         if open && existing.clone().next().is_none() {
@@ -155,7 +162,7 @@ pub fn use_reached_links(
             &ReachedAnimationLink3d,
             &super::Walker,
             &bevy_landmass::prelude::AgentTarget3d,
-            Option<&crate::game::characters::Vitals>,
+            (Has<crate::game::characters::Vitals>, Has<crate::game::actors::CanFight>),
         ),
         (Without<UsingAnimationLink>, Without<Crossing>),
     >,

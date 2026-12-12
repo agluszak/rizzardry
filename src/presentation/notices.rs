@@ -146,7 +146,7 @@ impl TextLog {
     fn push(&mut self, channel: usize, text: &str, font: Option<&SpriteSheet>) {
         info!("notice: {text}");
         let wrapped = match font {
-            Some(font) => wrap(text, WRAP_WIDTH, |t| font.text_width(t)),
+            Some(font) => wrap(font, text, WRAP_WIDTH),
             None => vec![text.to_owned()],
         };
         for line in wrapped {
@@ -169,22 +169,8 @@ impl TextLog {
 
 /// Break a message into lines no wider than `width`, at spaces, keeping at
 /// least one word on each line (retail `ShowNotice`).
-pub(super) fn wrap(text: &str, width: u32, measure: impl Fn(&str) -> u32) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
-            let candidate =
-                if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if measure(&candidate) >= width && !line.is_empty() {
-                lines.push(std::mem::replace(&mut line, word.to_owned()));
-            } else {
-                line = candidate;
-            }
-        }
-        lines.push(line);
-    }
-    lines
+pub(super) fn wrap(font: &SpriteSheet, text: &str, width: u32) -> Vec<String> {
+    crate::content::ui::wrapped_lines(&font.frames, text, width, false)
 }
 
 /// "Party takes %s", and the two halves of the gold notice.
@@ -204,6 +190,12 @@ const MERGE_UNIDENTIFIED: usize = 0x163;
 const OMNIGUN_TIERS: usize = 0x167;
 const GIFT_PRONOUNS: usize = 0x2da;
 const POSSESSIVES: usize = 0x2d7;
+/// What a member wore and can no longer use comes off: for want of an
+/// attribute or skill, and otherwise.
+const UNUSABLE_LACKING: usize = 0x1ef;
+const UNUSABLE: usize = 0x1f0;
+/// The attributes' names (retail `g_character_description_first_ids`).
+const ATTRIBUTE_NAMES: usize = 0x274;
 const SEARCH_ON: usize = 0x78e;
 const SEARCH_OFF: usize = 0x78f;
 const SPOTS_HIDDEN: usize = 0x772;
@@ -371,6 +363,7 @@ fn magic_lines(
             vec![format!("{} {why}.", name(*caster))]
         }
         MagicNews::Landed { effects } => effects.iter().map(|&e| effect_line(e)).collect(),
+        MagicNews::Astray { caster } => vec![format!("{}'s spell goes astray!", name(*caster))],
         MagicNews::Done(report) => {
             let spell = &spells[report.spell].name;
             let mut lines = vec![match &report.item {
@@ -382,7 +375,7 @@ fn magic_lines(
                 Outcome::Backfired => lines.push("The spell backfires!".into()),
                 Outcome::Cast => {}
             }
-            lines.extend(report.effects.iter().map(|&e| effect_line(e)));
+            lines.extend(report.effect.map(effect_line));
             lines
         }
     }
@@ -411,16 +404,16 @@ fn faction_line(news: &FactionNews, string: &impl Fn(usize) -> String) -> String
 /// Where a notice goes: the text log's general channel, or its combat
 /// channel during a fight.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct Notices<'w, 's> {
+pub struct Notices<'w> {
     log: ResMut<'w, TextLog>,
     art: Res<'w, NoticeArt>,
     sheets: Res<'w, Assets<SpriteSheet>>,
-    battles: Query<'w, 's, (), With<crate::game::combat::Battle>>,
+    battle: Option<Res<'w, crate::game::combat::Battle>>,
 }
 
-impl Notices<'_, '_> {
+impl Notices<'_> {
     fn post(&mut self, text: &str) {
-        self.post_to(usize::from(!self.battles.is_empty()), text);
+        self.post_to(usize::from(self.battle.is_some()), text);
     }
 
     fn post_to(&mut self, channel: usize, text: &str) {
@@ -434,6 +427,7 @@ pub fn queue_notices() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system
         post_remarks,
         post_magic,
         post_speech,
+        post_story,
         post_factions,
         post_trigger_effects,
         post_identified,
@@ -488,6 +482,16 @@ fn post_speech(
     }
 }
 
+fn post_story(
+    mut told: MessageReader<crate::game::npcs::story::StoryTold>,
+    strings: GameStrings,
+    mut notices: Notices,
+) {
+    for line in told.read() {
+        notices.post(strings.get(line.string));
+    }
+}
+
 fn post_factions(
     mut factions: MessageReader<FactionNews>,
     strings: GameStrings,
@@ -524,7 +528,6 @@ fn post_trigger_effects(
             }
             TriggerEffect::Sound { .. }
             | TriggerEffect::FountainUsed { .. }
-            | TriggerEffect::BellRang(_)
             | TriggerEffect::Shake { .. } => None,
         };
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
@@ -585,6 +588,46 @@ fn post_items(mut items: MessageReader<ItemNews>, strings: GameStrings, mut noti
             ItemNews::Merged => continue,
             ItemNews::Unskilled { member } => string(UNSKILLED_MERGE).replace("%s", member),
             ItemNews::Unidentified => string(MERGE_UNIDENTIFIED),
+            // Retail `UnequipUnusableItems`: the member's possessive, the
+            // item, and for 0x1ef the possessive again and what they lack.
+            ItemNews::Unusable { member, gender, item, lacks } => {
+                use crate::game::items::Lack;
+                let their = string(POSSESSIVES + *gender as usize);
+                let text = match lacks {
+                    Some(lack) => {
+                        let lacking = string(match lack {
+                            Lack::Attribute(attribute) => ATTRIBUTE_NAMES + *attribute as usize,
+                            Lack::Skill(skill) => crate::content::ui::SKILL_NAMES + *skill as usize,
+                        });
+                        [&their, item, &their, &lacking]
+                            .iter()
+                            .fold(string(UNUSABLE_LACKING), |text, part| {
+                                text.replacen("%s", part, 1)
+                            })
+                    }
+                    None => [&their, item]
+                        .iter()
+                        .fold(string(UNUSABLE), |text, part| text.replacen("%s", part, 1)),
+                };
+                let separator = if text.starts_with(['\'', ':']) { "" } else { " " };
+                format!("{member}{separator}{text}")
+            }
+            ItemNews::SwapsBlocked => string(0x1f6),
+            ItemNews::AllSwapped => string(0x1ed),
+            ItemNews::SwapWhileAttacking { member } => string(0x1f7).replace("%s", member),
+            // Retail's notices of a swap, run on from the member's name.
+            ItemNews::WeaponSets { member, what } => {
+                use crate::game::inventory::weapon_sets::SwapNews;
+                let text = string(match what {
+                    SwapNews::NothingToSwap => 0x1eb,
+                    SwapNews::Swapped => 0x1ec,
+                    SwapNews::Held => 0x1ee,
+                    SwapNews::SwappedToStrike => 0x23d,
+                    SwapNews::SwappedToFind => 0x26d,
+                });
+                let separator = if text.starts_with(['\'', ':']) { "" } else { " " };
+                format!("{member}{separator}{text}")
+            }
             ItemNews::Omnigun { member, gender, tier } => {
                 let pronouns = if *tier == 0 { GIFT_PRONOUNS } else { POSSESSIVES };
                 let pronoun = string(pronouns + *gender as usize);
@@ -601,14 +644,16 @@ fn post_items(mut items: MessageReader<ItemNews>, strings: GameStrings, mut noti
 
 fn post_locks(
     mut locks: MessageReader<LockNews>,
-    members: Query<&crate::game::characters::Character>,
+    members: Query<&crate::game::characters::Identity>,
     strings: GameStrings,
     mut notices: Notices,
 ) {
     let string = |index| strings.get(index).to_owned();
     // Retail's lock and trap notices (`AttemptForce`, `ResolvePick`,
     // `CompleteTrapDisarm`, `ResolveSprungTrap`); the rest are voices.
-    let member = |entity: &Entity| members.get(*entity).map(|c| c.name.clone()).unwrap_or_default();
+    let member = |entity: &Entity| {
+        members.get(*entity).map(|identity| identity.name.clone()).unwrap_or_default()
+    };
     let trap = |trap: &u8| string(crate::content::ui::TRAP_NAMES + usize::from(*trap));
     for news in locks.read() {
         let text = match news {
@@ -659,98 +704,70 @@ fn post_combat(
     strings: GameStrings,
     mut notices: Notices,
 ) {
+    use CombatNews::*;
     let string = |index| strings.get(index).to_owned();
-    // Blow by blow goes to the log; the text box carries the fight's
-    // course (retail's own blow lines are not ported yet).
     for news in combat.read() {
-        let texts = match news {
-            CombatNews::Began { .. } => {
-                notices.log.selected = 1;
-                vec![string(COMBAT)]
+        let ended = matches!(news, Won { .. } | Lost | Over);
+        let channel = usize::from(!ended);
+        if matches!(news, Began { .. }) {
+            notices.log.selected = 1;
+        }
+        let mut post = |text: String| notices.post_to(channel, &text);
+        let text = match news {
+            Swung { .. } | Struck { .. } | Blocked { .. } | Feat { .. } => continue,
+            Began { .. } => Some(string(COMBAT)),
+            Effects(effects) => {
+                for &effect in effects {
+                    post(effect_line(&names, effect));
+                }
+                continue;
             }
-            CombatNews::Breathed { actor } => {
-                names.name(*actor).map(|name| vec![format!("{name} breathes!")]).unwrap_or_default()
+            Won { experience_each, .. } => {
+                post(string(WON));
+                Some(string(SURVIVORS_EARNED).replace("%d", &experience_each.to_string()))
             }
-            CombatNews::Surprised(cause) => vec![string(match cause {
+            Breathed { actor } => names.name(*actor).map(|name| format!("{name} breathes!")),
+            Surprised(cause) => Some(string(match cause {
                 crate::game::combat::SurpriseCause::Ambush => 0x240,
                 crate::game::combat::SurpriseCause::Running => 0x23e,
                 crate::game::combat::SurpriseCause::Searching => 0x23f,
-            })],
-            // Retail notices 0x21b and 0x21c: the party moves, and stops.
-            CombatNews::PartyMoves => vec![string(0x21b)],
-            CombatNews::PartyStops => vec![string(0x21c)],
-            // Retail strings 0x236 ("advances") and 0x237 ("charges").
-            CombatNews::Moves { monster, charge } => names
+            })),
+            PartyMoves => Some(string(0x21b)),
+            PartyStops => Some(string(0x21c)),
+            Moves { monster, charge } => names
                 .name(*monster)
-                .map(|name| vec![format!("{name} {}", string(if *charge { 0x237 } else { 0x236 }))])
-                .unwrap_or_default(),
-            // Retail `StartMonsterCombatAction`'s notices: 0x23b takes the
-            // monster's name and possessive, 0x23a its name.
-            CombatNews::Flees { monster } => names
+                .map(|name| format!("{name} {}", string(if *charge { 0x237 } else { 0x236 }))),
+            Flees { monster } => names.name(*monster).map(|name| {
+                let pronouns = usize::from(names.pronouns(*monster).unwrap_or(2));
+                let possessive = string(if pronouns < 3 { POSSESSIVES + pronouns } else { 0x2df });
+                string(0x23b).replacen("%s", &name, 1).replacen("%s", &possessive, 1)
+            }),
+            Special { monster, kind } => names
                 .name(*monster)
-                .map(|name| {
-                    let pronouns = usize::from(names.pronouns(*monster).unwrap_or(2));
-                    let possessive =
-                        string(if pronouns < 3 { POSSESSIVES + pronouns } else { 0x2df });
-                    vec![string(0x23b).replacen("%s", &name, 1).replacen("%s", &possessive, 1)]
-                })
-                .unwrap_or_default(),
-            // Retail `MonsterFleeAction`: the name and the attack's own
-            // (`g_monster_special_attack_name_ids`, known for kinds 1 to 11).
-            CombatNews::Special { monster, kind } => names
-                .name(*monster)
-                .map(|name| match kind.row() {
-                    row @ 1..=11 => vec![format!("{name} {}", string(1597 + usize::from(row)))],
-                    _ => vec![],
-                })
-                .unwrap_or_default(),
-            // Retail `g_condition_interrupt_notices` (0x3a0 on, twelve of
-            // them); fear's flight has none.
-            CombatNews::Interrupted { actor, interrupt } => names
+                .filter(|_| (1..=11).contains(&kind.row()))
+                .map(|name| format!("{name} {}", string(1597 + usize::from(kind.row())))),
+            Interrupted { actor, interrupt } => names
                 .name(*actor)
                 .filter(|_| interrupt.number() < 12)
-                .map(|name| {
-                    vec![format!("{name} {}", string(0x3a0 + usize::from(interrupt.number())))]
-                })
-                .unwrap_or_default(),
-            // Retail string 0x21a after the guard's name, naming its ward.
-            CombatNews::Intercepts { guard, ward } => {
-                match (names.name(*guard), names.name(*ward)) {
-                    (Some(guard), Some(ward)) => {
-                        vec![format!("{guard} {}", string(0x21a).replacen("%s", &ward, 1))]
-                    }
-                    _ => vec![],
-                }
+                .map(|name| format!("{name} {}", string(0x3a0 + usize::from(interrupt.number())))),
+            Intercepts { guard, ward } => names
+                .name(*guard)
+                .zip(names.name(*ward))
+                .map(|(guard, ward)| format!("{guard} {}", string(0x21a).replacen("%s", &ward, 1))),
+            Withdraws { monster } => {
+                names.name(*monster).map(|name| string(0x23a).replacen("%s", &name, 1))
             }
-            CombatNews::Withdraws { monster } => names
-                .name(*monster)
-                .map(|name| vec![string(0x23a).replacen("%s", &name, 1)])
-                .unwrap_or_default(),
-            CombatNews::SummonFails => vec![string(0x26a)],
-            CombatNews::Attack { attacker, target, how, swings, surprise } => {
-                match (names.name(*attacker), names.name(*target)) {
-                    (Some(attacker), Some(target)) => {
-                        vec![announce(&string, &attacker, &target, *how, (*swings, *surprise))]
-                    }
-                    _ => vec![],
-                }
-            }
-            // Retail `AnnounceAccidentalStrike`'s own words.
-            CombatNews::Fumble { attacker, victim } => {
-                match (names.name(*attacker), names.name(*victim)) {
-                    (Some(attacker), Some(victim)) => {
-                        vec![format!("{attacker} accidentally strikes {victim}")]
-                    }
-                    _ => vec![],
-                }
-            }
-            CombatNews::Effects(effects) => {
-                effects.iter().map(|&effect| effect_line(&names, effect)).collect()
-            }
-            // Retail's summary (`ReportCharacterAttackResult`).
-            CombatNews::Result { attacker, hits, damage, .. } => {
-                let Some(attacker) = names.name(*attacker) else { continue };
-                vec![match (hits, damage) {
+            SummonFails => Some(string(0x26a)),
+            Attack { attacker, target, how, swings, surprise } => names
+                .name(*attacker)
+                .zip(names.name(*target))
+                .map(|(a, t)| announce(&string, &a, &t, *how, (*swings, *surprise))),
+            Fumble { attacker, victim } => names
+                .name(*attacker)
+                .zip(names.name(*victim))
+                .map(|(a, v)| format!("{a} accidentally strikes {v}")),
+            Result { attacker, hits, damage, .. } => {
+                names.name(*attacker).map(|attacker| match (hits, damage) {
                     (0, _) => string(MISSED),
                     (_, 0) => string(NO_DAMAGE),
                     (1, damage) => {
@@ -764,25 +781,16 @@ fn post_combat(
                             1
                         )
                     ),
-                }]
+                })
             }
-            CombatNews::Killed { actor } => names
-                .name(*actor)
-                .map(|name| vec![format!("{name} {}", string(DIES))])
-                .unwrap_or_default(),
-            CombatNews::Won { experience_each, .. } => vec![
-                string(WON),
-                string(SURVIVORS_EARNED).replace("%d", &experience_each.to_string()),
-            ],
-            CombatNews::Lost => vec![string(LOST)],
-            CombatNews::Over => vec![string(NOTHING_TO_FIGHT)],
+            Killed { actor } => names.name(*actor).map(|name| format!("{name} {}", string(DIES))),
+            Lost => Some(string(LOST)),
+            Over => Some(string(NOTHING_TO_FIGHT)),
         };
-        let ended = matches!(news, CombatNews::Won { .. } | CombatNews::Lost | CombatNews::Over);
-        // Retail CheckCombatEnd explicitly sends outcomes to General before
-        // EndCombat selects it; only the preceding blows belong to Combat.
-        for text in texts {
-            notices.post_to(usize::from(!ended), &text);
+        if let Some(text) = text {
+            post(text);
         }
+        // The outcome goes to General and switches the box to that channel.
         if ended {
             notices.log.selected = 0;
         }

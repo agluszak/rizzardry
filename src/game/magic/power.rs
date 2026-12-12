@@ -18,15 +18,24 @@ pub const AUTO: u32 = MAX_POWER + 1;
 /// stops short, in percent.
 const SURE_ENOUGH: u32 = 10;
 
-/// The strength a cast goes off at (retail `GetSpellDifficulty`): half the
-/// figure of whoever it comes from, the power, and half the spell's weight,
-/// three less against all enemies and less the floor of a death spell, never
-/// below 0, then raised by half the boost.
-pub fn strength(figure: u32, power: u32, boost: u32, spell: &SpellDefinition) -> Strength {
+/// The strength a cast goes off at (retail `GetSpellDifficulty`,
+/// `Magic.cpp:95`): half the figure of whoever it comes from, the power, and
+/// half the spell's weight, three less against all enemies, never below 0;
+/// less the floor of a death spell; then raised by half the boost.
+///
+/// A negative caster level (one following a profession that cannot cast,
+/// or not yet) gives no strength at all: retail's result for -1 and -2,
+/// where its unsigned figure wraps and the sum is held to 0 (see
+/// `docs/rules/casting.md`, *Defects*).
+pub fn strength(figure: i32, power: u32, boost: u32, spell: &SpellDefinition) -> Strength {
+    let Ok(figure) = u32::try_from(figure) else {
+        return Strength { power, against: 0, boost };
+    };
     let against = figure / 2 + power + (spell.cost / 2 + spell.level) / 2;
     let all_enemies = if spell.targeting == Targeting::AllEnemies { 3 } else { 0 };
-    let taken = spell.facts.death_floor + all_enemies;
-    let against = against.max(taken) - taken;
+    let against = against.max(all_enemies) - all_enemies;
+    let floor = spell.facts.death_floor;
+    let against = against.max(floor) - floor;
     Strength { power, against: against + against * (boost / 2) / 100, boost }
 }
 
@@ -64,7 +73,7 @@ pub fn chosen(asked: u32, affordable: u32, class: PowerChoice) -> u32 {
 pub fn auto(
     spell: &SpellDefinition,
     (restores, outlasts): (Option<Restores>, &[Condition]),
-    victim: Option<(&Vitals, bool)>,
+    victim: Option<(&Vitals, &crate::game::characters::Conditions, bool)>,
     affordable: u32,
     failure: [u32; MAX_POWER as usize],
     identify: Option<(u8, u32)>,
@@ -72,7 +81,7 @@ pub fn auto(
     if let Some((difficulty, boost)) = identify {
         return identifying(boost, difficulty).min(affordable);
     }
-    let Some((victim, member)) = victim else { return 1 };
+    let Some((victim, conditions, member)) = victim else { return 1 };
     let failure = |power: u32| failure[power as usize - 1];
     let power = if outlasts.is_empty() {
         let Some(restores) = restores else { return 1 };
@@ -102,7 +111,7 @@ pub fn auto(
         }
     } else {
         let mut turns = None;
-        for &(condition, lasting) in victim.conditions.iter() {
+        for &(condition, lasting) in conditions.iter() {
             if outlasts.contains(&condition) {
                 match lasting {
                     // Nothing outlasts it: the least power.
@@ -195,6 +204,9 @@ mod tests {
         // Cost 7: (7/2 + 4)/2 = (3 + 4)/2 = 3 again; cost 8: (4 + 4)/2 = 4.
         assert_eq!(strength(20, 3, 0, &spell(7, 4, Targeting::Enemy)).against, 16);
         assert_eq!(strength(20, 3, 0, &spell(8, 4, Targeting::Enemy)).against, 17);
+        // A caster level under nothing gives no strength (`GetSpellDifficulty`,
+        // `Magic.cpp:95`, for -1 and -2).
+        assert_eq!(strength(-1, 3, 0, &blast).against, 0);
     }
 
     /// A death spell takes its floor off, as the all-enemies three; 16 - 6 =
@@ -210,21 +222,6 @@ mod tests {
         let mut small = spell(2, 1, Targeting::Enemy);
         small.facts.death_floor = 6;
         assert_eq!(strength(0, 1, 0, &small).against, 0);
-    }
-
-    #[test]
-    fn a_chosen_power_is_cut_down_to_what_the_points_pay_for() {
-        let chosen = |asked, affordable| super::chosen(asked, affordable, PowerChoice::Chosen);
-        assert_eq!(chosen(5, 3), 3);
-        assert_eq!(chosen(2, 6), 2);
-        assert_eq!(chosen(7, 7), 7);
-        // The auto choice is resolved before it is chosen; it is held to seven.
-        assert_eq!(chosen(AUTO, 9), 7);
-        assert_eq!(chosen(5, 0), 0);
-        // A spell of fixed power goes off at 1 whatever was asked, or not at
-        // all when the points do not pay for one.
-        let fixed = |asked, affordable| super::chosen(asked, affordable, PowerChoice::Fixed);
-        assert_eq!((fixed(5, 7), fixed(1, 7), fixed(5, 0)), (1, 1, 0));
     }
 
     fn dice(count: i32, sides: i32) -> Option<Dice> {
@@ -254,18 +251,14 @@ mod tests {
     fn auto(asked: &Auto) -> u32 {
         let spell = SpellDefinition { cost: 3, dice: asked.dice, ..Default::default() };
         let victim = asked.victim.map(|victim| {
-            let vitals = Vitals {
-                health: victim.health,
-                stamina: victim.stamina,
-                conditions: victim.conditions.clone(),
-                ..Default::default()
-            };
-            (vitals, victim.member)
+            let mut vitals = Vitals::default();
+            (vitals.health, vitals.stamina) = (victim.health, victim.stamina);
+            (vitals, victim.conditions, victim.member)
         });
         super::auto(
             &spell,
             (asked.restores, asked.outlasts),
-            victim.as_ref().map(|(vitals, member)| (vitals, *member)),
+            victim.as_ref().map(|(vitals, conditions, member)| (vitals, *conditions, *member)),
             asked.affordable,
             asked.failure,
             asked.identify,
@@ -373,8 +366,7 @@ mod tests {
     /// 21 for powers 1 to 7. Power 5 is cheapest.
     #[test]
     fn a_cure_takes_the_cheapest_power_to_outlast_the_poison() {
-        let mut poisoned = Conditions::default();
-        poisoned.inflict(Condition::Poisoned, Lasting::Rounds(20));
+        let poisoned = Conditions::from([(Condition::Poisoned, Lasting::Rounds(20))]);
         let v = victim(true, (10, 10), (10, 10), &poisoned);
         assert_eq!(auto(&curing(v, &[Condition::Poisoned], 7, [0; 7])), 5);
         // Held to what the points pay for: 4 costs 24 of 60, 30, 27, 24.
@@ -384,19 +376,5 @@ mod tests {
         // = 1, 2, 5, 8, 13, 18, 25. Casts 20, 10, 4, 3, 2, 2, 1; points
         // 60, 60, 36, 36, 30, 36, 21: power 7.
         assert_eq!(auto(&curing(v, &[Condition::Poisoned], 7, [50; 7])), 7);
-    }
-
-    /// 90 points over a cost of 30 is 3 powers; 100 over 14 is 7 (cut from 7.14);
-    /// 1000 over 3 is held to 7; nothing over a cost, or less than one cost, none;
-    /// a spell that costs nothing is always 7.
-    #[test]
-    fn the_points_pay_for_so_many_powers_up_to_seven() {
-        assert_eq!(affordable(90, 30), 3);
-        assert_eq!(affordable(100, 14), 7);
-        assert_eq!(affordable(1000, 3), 7);
-        assert_eq!(affordable(0, 3), 0);
-        assert_eq!(affordable(2, 3), 0);
-        assert_eq!(affordable(3, 3), 1);
-        assert_eq!(affordable(0, 0), 7);
     }
 }

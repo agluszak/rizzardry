@@ -1,32 +1,7 @@
 //! Import the original UTF-16 credits as display lines.
 use crate::content::ui::{CreditLine, Credits};
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
 
-#[derive(Default, TypePath)]
-pub struct CreditsLoader;
-
-impl AssetLoader for CreditsLoader {
-    type Asset = Credits;
-    type Settings = ();
-    type Error = super::LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<Credits, super::LoadError> {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await?;
-        decode(&bytes)
-    }
-    fn extensions(&self) -> &[&str] {
-        &["txt"]
-    }
-}
-
-fn decode(bytes: &[u8]) -> Result<Credits, super::LoadError> {
+pub(super) fn decode(bytes: &[u8]) -> Result<Credits, super::LoadError> {
     if !bytes.starts_with(&[0xff, 0xfe]) || !bytes.len().is_multiple_of(2) {
         return Err(super::LoadError::Invalid("credits require UTF-16LE with a BOM".into()));
     }

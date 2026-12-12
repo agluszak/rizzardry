@@ -5,13 +5,12 @@
 
 use bevy::prelude::Entity;
 
-use crate::content::characters::{Attribute, Realm};
-use crate::content::species::MonsterKind;
+use crate::content::characters::Realm;
 use crate::game::difficulty::Difficulty;
 use crate::game::hits::defences;
-use crate::game::hits::effects::BodyReadOnlyItem;
 use crate::game::magic::{Outcome, Strength};
 use crate::game::rng::{GameRng, weighted};
+use crate::game::world::hostility::Stance;
 
 /// The most a lock or trap spell's level may be.
 const HIGHEST_LEVEL: u32 = 7;
@@ -53,8 +52,8 @@ pub struct Spoken {
 /// Charm or Mindread cast at the one the party is talking with (retail
 /// `TargetResistsCondition`, `ApplyCharmEffect`). A fizzle shows nothing; a
 /// backfire is noticed with a chance of half their Senses and Intelligence.
-/// A cast that comes off is saved against in the Mental realm, by their
-/// level against its strength, scaled for difficulty by their side. A mind
+/// A cast that comes off is saved against with their Mental `resistance`, by
+/// their level against its strength, scaled for difficulty by their stance. A mind
 /// read saved against answers with one line, and otherwise with the next of
 /// their refusals, which stop at two. A charm not saved against wins them
 /// over by seven a power, raised by the boost and cut by their resistance,
@@ -64,23 +63,22 @@ pub fn speak(
     (mindread, outcome): (bool, Outcome),
     strength: Strength,
     difficulty: Difficulty,
-    their: &BodyReadOnlyItem,
+    (level, resistance): (u32, i32),
+    (senses, intelligence): (u32, u32),
+    stance: Stance,
     (charmed, refusals): (u32, u8),
 ) -> Spoken {
     let mut spoken = Spoken { reply: Reply::Unnoticed, resisted: false, refusals };
-    let (level, resistance) = (their.level.0, their.resistances.realms[Realm::Mental]);
     match outcome {
         Outcome::Fizzled => {}
         Outcome::Backfired => {
-            let wits =
-                their.attributes[Attribute::Senses] + their.attributes[Attribute::Intelligence];
-            if rng.below(100) < wits / 2 {
+            if rng.below(100) < (senses + intelligence) / 2 {
                 spoken.reply = Reply::Quote(QUOTE_NOTICED);
             }
         }
         Outcome::Cast => {
             let chance = defences::condition_chance(level, resistance, strength.against, 0);
-            let saved = defences::save_roll(rng, difficulty.scale(chance, their.stance()));
+            let saved = defences::save_roll(rng, difficulty.scale(chance, stance));
             if mindread {
                 spoken.reply = Reply::Quote(if saved {
                     QUOTE_SAVED
@@ -118,12 +116,16 @@ pub enum Response {
 
 /// How a monster a lure puts to the test answers it (retail
 /// `MonsterResistsSpellEffect`): an undead one always resists; the rest save
-/// in the Mental realm, their level against the lure's strength, unscaled by
-/// difficulty.
-pub fn lure_response(rng: &mut GameRng, monster: &BodyReadOnlyItem, against: u32) -> Response {
-    let resistance = monster.resistances.realms[Realm::Mental];
-    let chance = defences::condition_chance(monster.level.0, resistance, against, 0);
-    if monster.resistances.kind == Some(MonsterKind::Undead) || defences::save_roll(rng, chance) {
+/// with their Mental `resistance`, their level against the lure's strength,
+/// unscaled by difficulty.
+pub fn lure_response(
+    rng: &mut GameRng,
+    (level, resistance): (u32, i32),
+    undead: bool,
+    against: u32,
+) -> Response {
+    let chance = defences::condition_chance(level, resistance, against, 0);
+    if undead || defences::save_roll(rng, chance) {
         Response::Resisted
     } else {
         Response::Controlled
@@ -202,30 +204,20 @@ pub fn level(strength: Strength) -> u32 {
 /// Per mille that Knock Knock moves each tumbler it reaches, by level.
 const KNOCK_CHANCE: [u32; 8] = [0, 344, 459, 516, 550, 573, 589, 602];
 
-/// A tumbler Knock Knock reaches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reached {
-    /// Which of the lock's tumblers.
-    pub tumbler: usize,
-    /// It moves: it is held up by the spell, or dropped by a backfire.
-    pub moves: bool,
-}
-
 /// The tumblers of a lock of `tumblers` that Knock Knock at `level` reaches:
 /// `level + 1` of them chosen at random, each moving with a chance in per
 /// mille by level.
-pub fn knock(rng: &mut GameRng, tumblers: usize, level: u32) -> Vec<Reached> {
-    let mut order: Vec<usize> = (0..tumblers).collect();
-    for _ in 0..order.len() {
-        let a = rng.below(order.len() as u32) as usize;
-        let b = rng.below(order.len() as u32) as usize;
+pub fn knock(rng: &mut GameRng, tumblers: usize, level: u32) -> impl Iterator<Item = usize> + '_ {
+    let mut order: [usize; 8] = std::array::from_fn(|i| i);
+    for _ in 0..tumblers {
+        let a = rng.below(tumblers as u32) as usize;
+        let b = rng.below(tumblers as u32) as usize;
         order.swap(a, b);
     }
     order
         .into_iter()
-        .take(level as usize + 1)
-        .map(|tumbler| Reached { tumbler, moves: rng.below(1000) < KNOCK_CHANCE[level as usize] })
-        .collect()
+        .take(tumblers.min(level as usize + 1))
+        .filter(move |_| rng.below(1000) < KNOCK_CHANCE[level as usize])
 }
 
 /// Whether a spell at `level` disarms a trap of `difficulty`: a roll below 100
@@ -253,7 +245,7 @@ pub struct Sprung {
 pub fn spring(
     rng: &mut GameRng,
     (difficulty, grade): (u8, u32),
-    members: &[Entity],
+    mut victims: Vec<Entity>,
     selected: Option<Entity>,
 ) -> Sprung {
     let difficulty = u32::from(difficulty.clamp(1, 7));
@@ -264,7 +256,6 @@ pub fn spring(
     if extra > 3 {
         count += rng.below(extra - 3);
     }
-    let mut victims = members.to_vec();
     while victims.len() > count as usize {
         let index = rng.below(victims.len() as u32) as usize;
         if Some(victims[index]) != selected {

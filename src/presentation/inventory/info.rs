@@ -2,19 +2,15 @@
 use super::{InventoryArt, InventoryScreen, absolute};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::ui::SpriteSheet;
-use crate::game::characters::{Character, governing};
+use crate::game::characters::governing;
 use crate::game::party::roster::PartyRoster;
+use crate::presentation::screen_art::BitmapText;
 use crate::presentation::screen_art::spawn_picture as image;
-use crate::presentation::screen_art::{BitmapText, Picture};
-use bevy::input_focus::{
-    FocusCause, InputFocus,
-    tab_navigation::{TabGroup, TabIndex},
-};
+use bevy::input_focus::{FocusCause, InputFocus, tab_navigation::TabGroup};
 use bevy::picking::events::PointerClick;
-use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button, ModalDialog, SelectedTab, SliderValue};
+use bevy::ui_widgets::{Activate, ModalDialog, SelectedTab};
 use bevy_enhanced_input::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -31,13 +27,7 @@ pub(super) struct InfoTarget {
 }
 
 #[derive(Component, Clone, Default)]
-pub(super) struct InfoDialog {
-    line_height: f32,
-}
-#[derive(Component)]
-pub(super) struct Lines;
-#[derive(Component)]
-pub(super) struct InfoScroll;
+pub(super) struct InfoDialog;
 #[derive(Component)]
 pub(super) struct CloseButton;
 #[derive(InputAction)]
@@ -57,10 +47,12 @@ const DETAILS: [usize; 41] = [
 
 pub(super) fn open_info(
     click: On<PointerClick>,
-    spell_state: (Query<&crate::game::magic::LearnedSpells>, If<Res<crate::game::data::Catalogs>>),
     targets: Query<&InfoTarget>,
     screen: Single<&InventoryScreen>,
-    profiles: Query<&Character>,
+    profiles: Query<(
+        (&crate::game::characters::Calling, &crate::game::actors::UsableSkills),
+        &crate::game::actors::Skills,
+    )>,
     roster: Single<&PartyRoster>,
     existing: Query<(), With<InfoDialog>>,
     art: Res<InventoryArt>,
@@ -69,20 +61,15 @@ pub(super) fn open_info(
     mut commands: Commands,
     tabs: Option<Single<&SelectedTab, With<super::review::PageTabs>>>,
     mut focus: Option<ResMut<InputFocus>>,
-) {
+) -> Result {
     if click.button != PointerButton::Secondary || !existing.is_empty() {
-        return;
+        return Ok(());
     }
-    let (Ok(target), Ok(profile), Some(font), Some(strings)) = (
-        targets.get(click.entity),
-        profiles.get(screen.member),
-        sheets.get(&art.font),
-        strings.table(),
-    ) else {
-        return;
+    let target = targets.get(click.entity)?;
+    let ((calling, usable), skills) = profiles.get(screen.member)?;
+    let (Some(font), Some(strings)) = (sheets.get(&art.font), strings.table()) else {
+        return Ok(());
     };
-    let learned = spell_state.0.get(screen.member).unwrap();
-    let spell_catalog = &spell_state.1.spells;
     let string = |id| strings.get(id).unwrap_or("");
     let (title_id, detail_id) = match target.subject {
         Subject::Skill(skill) => {
@@ -95,9 +82,7 @@ pub(super) fn open_info(
     let prefix = format!("{}: ", string(0x155));
     let description = format!("{}{}", prefix, string(detail_id));
     for (i, line) in
-        crate::presentation::notices::wrap(&description, 265, |line| font.text_width(line))
-            .into_iter()
-            .enumerate()
+        crate::presentation::notices::wrap(font, &description, 265).into_iter().enumerate()
     {
         if i == 0 && line.starts_with(&prefix) {
             entries.push((prefix.clone(), Some(art.bronze.clone())));
@@ -109,9 +94,9 @@ pub(super) fn open_info(
     entries.push((String::new(), None));
     if let Subject::Skill(skill) = target.subject {
         let (first_attribute, second_attribute) = governing(skill);
-        let level = profile.skill(skill);
+        let level = skills[skill];
         let best = level > 0
-            && profiles.iter_many(roster.iter()).matched().all(|other| other.skill(skill) <= level);
+            && profiles.iter_many(roster.iter()).matched().all(|(_, other)| other[skill] <= level);
         entries.push((format!("{}: ", string(0x156)), Some(art.bronze.clone())));
         entries.push((string(0x274 + first_attribute as usize).to_owned(), None));
         if first_attribute != second_attribute {
@@ -119,19 +104,13 @@ pub(super) fn open_info(
         }
         for (show, id, palette) in [
             (best, 0x157, &art.yellow),
-            (
-                !crate::game::magic::skill_available(profile, learned, spell_catalog, skill),
-                0x158,
-                &art.gray,
-            ),
-            (profile.profession.row().bonus_skill == skill, 0x159, &art.blue),
+            (!usable.0.contains(skill), 0x158, &art.gray),
+            (calling.profession.row().bonus_skill == skill, 0x159, &art.blue),
         ] {
             if show {
                 entries.push((String::new(), None));
                 let value = string(id).replace("%d", "25").replace("%u", "25").replace("%%", "%");
-                for line in
-                    crate::presentation::notices::wrap(&value, 265, |line| font.text_width(line))
-                {
+                for line in crate::presentation::notices::wrap(font, &value, 265) {
                     entries.push((line, Some(palette.clone())));
                 }
             }
@@ -143,7 +122,7 @@ pub(super) fn open_info(
     let maximum = count - count.min((185.0 / line_height).floor() as usize);
     let restore = crate::presentation::retail_controls::RestoreFocus(tabs.and_then(|tabs| tabs.0));
     let root = commands.spawn_scene(bsn! {
-        InfoDialog { line_height: {line_height} }
+        InfoDialog
         ContextPriority::<InfoDialog>::new(2)
         Actions<InfoDialog> [
             Action::<Close>::new() ActionSettings { consume_input: true } Bindings [ Binding(KeyCode::Escape) ]
@@ -161,32 +140,6 @@ pub(super) fn open_info(
         Vec2::new(170.0, 122.0),
         274.0,
     );
-    let viewport = commands
-        .spawn((
-            Node {
-                overflow: Overflow::clip(),
-                ..absolute(Vec2::new(173.0, 143.0), Vec2::new(270.0, 185.0))
-            },
-            Pickable::IGNORE,
-            ChildOf(root),
-        ))
-        .id();
-    let lines = commands
-        .spawn((
-            Lines,
-            absolute(Vec2::ZERO, Vec2::new(270.0, count as f32 * line_height)),
-            Pickable::IGNORE,
-            ChildOf(viewport),
-        ))
-        .id();
-    for (i, (value, palette)) in entries.into_iter().enumerate() {
-        let (x, y) = if i == 1 {
-            (font.text_width(&prefix) as f32, 0.0)
-        } else {
-            (0.0, (i.max(1) - 1) as f32 * line_height)
-        };
-        text(&mut commands, lines, art.font.clone(), palette, value, Vec2::new(x, y), 0.0);
-    }
     image(&mut commands, root, art.info_dialog.clone(), 1, Vec2::new(455.0, 143.0));
     let track = crate::presentation::retail_controls::step_scrollbar(
         &mut commands,
@@ -196,19 +149,32 @@ pub(super) fn open_info(
         155.0,
         maximum as f32,
     );
-    commands.entity(track).insert(InfoScroll);
     commands.entity(root).insert(crate::presentation::retail_controls::ScrollWheel(track));
+    let lines = crate::presentation::retail_controls::text_viewport(
+        &mut commands,
+        root,
+        Vec2::new(173.0, 143.0),
+        Vec2::new(270.0, 185.0),
+        (count as f32 * line_height, line_height),
+        track,
+    );
+    for (i, (value, palette)) in entries.into_iter().enumerate() {
+        let (x, y) = if i == 1 {
+            (font.text_width(&prefix) as f32, 0.0)
+        } else {
+            (0.0, (i.max(1) - 1) as f32 * line_height)
+        };
+        text(&mut commands, lines, art.font.clone(), palette, value, Vec2::new(x, y), 0.0);
+    }
     let at = Vec2::new(438.0, 335.0);
     let close_button = commands
         .spawn((
-            Button,
-            TabIndex(0),
-            Hovered::default(),
             CloseButton,
-            crate::presentation::retail_controls::FocusRing,
-            crate::presentation::retail_controls::ControlSkin::new(0, 1, 4, 4, 0),
-            Pickable::default(),
-            Picture { sheet: art.info_buttons.clone(), frame: 0, at, bounds: Some(0) },
+            crate::presentation::retail_controls::button_art(
+                art.info_buttons.clone(),
+                at,
+                crate::presentation::retail_controls::ControlSkin::new(0, 1, 4, 4, 0),
+            ),
             absolute(at, Vec2::splat(30.0)),
             ChildOf(root),
         ))
@@ -219,6 +185,7 @@ pub(super) fn open_info(
     if let Some(focus) = focus.as_mut() {
         focus.set(close_button, FocusCause::Navigated);
     }
+    Ok(())
 }
 
 fn text(
@@ -247,20 +214,6 @@ fn text(
         },
     );
 }
-pub(super) fn update_scroll(
-    dialog: Option<Single<&InfoDialog>>,
-    slider: Option<Single<&SliderValue, With<InfoScroll>>>,
-    mut lines: Query<&mut Node, With<Lines>>,
-) {
-    let (Some(dialog), Some(value)) = (dialog, slider) else { return };
-    for mut node in &mut lines {
-        let top = px(-value.0 * dialog.line_height);
-        if node.top != top {
-            node.top = top;
-        }
-    }
-}
-
 fn close_keyboard(event: On<Start<Close>>, mut commands: Commands) {
     commands.entity(event.context).despawn();
 }
@@ -277,10 +230,10 @@ fn dismiss_right(
 /// Pointer-focus handling can clear the clicked non-focusable skill row;
 /// initialize after the popup and its controls have been spawned.
 pub(super) fn initialize_focus(
-    buttons: Query<Entity, Added<CloseButton>>,
+    button: Option<Single<Entity, Added<CloseButton>>>,
     mut focus: Option<ResMut<InputFocus>>,
 ) {
-    if let (Ok(button), Some(focus)) = (buttons.single(), focus.as_mut()) {
+    if let (Some(button), Some(focus)) = (button.map(Single::into_inner), focus.as_mut()) {
         focus.set(button, FocusCause::Navigated);
     }
 }

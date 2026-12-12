@@ -4,12 +4,13 @@ pub mod ambience;
 pub mod automap;
 pub mod billboards;
 pub mod camp;
-pub mod character_view;
+pub mod combat_sounds;
 pub mod controls;
 pub mod conversation;
 pub mod device_panel;
 pub mod dialog;
 pub mod effects;
+pub mod ending;
 pub mod environment;
 pub mod frontend;
 pub mod hover;
@@ -98,19 +99,19 @@ impl Plugin for PresentationPlugin {
         .add_observer(retail_controls::primary_buttons_only)
         .add_observer(retail_controls::give_focus_back)
         .add_observer(party_view::attach_camera)
-        .add_observer(monsters::remove_monster_visuals)
         .add_observer(world_items::hide_taken_items)
-        .add_observer(environment::request_level_visuals)
         .add_observer(sky::request_skies)
         .add_observer(dialog::open_travel_question)
         .add_observer(automap::close_ended_map)
         .add_observer(ambience::silence_set_aside)
         .add_systems(Startup, controls::spawn_exploration_controls)
         .add_systems(PreUpdate, controls::read_controls.after(EnhancedInputSystems::Apply))
-        .add_message::<voice::SpeechFinished>()
         .add_message::<party_voice::SpokenRemark>()
         .add_message::<automap::OpenAutomap>()
         .init_resource::<effects::CameraShake>()
+        .init_resource::<effects::ScreenDim>()
+        .init_resource::<party_voice::Fallen>()
+        .add_observer(party_voice::react_to_losses)
         .init_resource::<notices::TextLog>()
         .init_resource::<hover::Hover>()
         .init_resource::<selection::WorldSelection>()
@@ -132,6 +133,7 @@ impl Plugin for PresentationPlugin {
             PostUpdate,
             (
                 retail_controls::sync_scrollbars,
+                retail_controls::scroll_text,
                 retail_controls::paint_controls,
                 retail_controls::paint_focus,
                 screen_art::render_pictures,
@@ -150,6 +152,9 @@ impl Plugin for PresentationPlugin {
                 (selection::select_world_target, selection::activate_selection).chain(),
                 (
                     effects::play_trigger_effects,
+                    effects::fade_screen,
+                    combat_sounds::play_combat_sounds,
+                    ending::show_ending,
                     effects::play_lock_sounds,
                     notices::queue_notices(),
                 )
@@ -167,6 +172,9 @@ impl Plugin for PresentationPlugin {
             (
                 party_voice::queue_device_remarks.run_if(crate::game::world::level::level_active),
                 party_voice::queue_dialogue_remarks.run_if(crate::game::world::level::level_active),
+                party_voice::react_to_wounds.run_if(crate::game::world::level::level_active),
+                party_voice::react_to_feats.run_if(crate::game::world::level::level_active),
+                party_voice::react_to_conditions.run_if(crate::game::world::level::level_active),
                 party_voice::play_device_remarks,
             )
                 .chain()
@@ -179,9 +187,8 @@ impl Plugin for PresentationPlugin {
                 automap::spawn_map_key,
                 automap::load_automap_art,
                 notices::load_notice_art,
-                screen_art::load_string_table,
-                dialog::load_dialog_art,
                 camp::load_camp_art,
+                combat_sounds::load_combat_sounds,
             ),
         )
         .add_systems(
@@ -222,28 +229,25 @@ impl Plugin for PresentationPlugin {
                     .after(environment::attach_level_visuals)
                     .after(monsters::build_monster_instances)
                     .after(world_items::build_world_items),
-                surfaces::tint_surfaces
-                    .after(monsters::light_monsters)
-                    .after(world_items::light_world_items),
+                surfaces::tint_surfaces.after(environment::light_models),
                 environment::apply_environment,
                 sky::shade_clouds,
                 sky::build_sky,
-                environment::prepare_appearance.before(GameplaySet::LevelActivation),
+                environment::request_appearance.before(GameplaySet::LevelActivation),
                 environment::attach_level_visuals,
+                environment::light_models
+                    .after(monsters::animate_monsters)
+                    .after(world_items::turn_world_items),
                 billboards::face_camera.after(party_view::aim_camera),
                 music::play_music,
                 (ambience::place_ambient_sounds, ambience::play_ambient_sounds).chain(),
-                (dialog::show_travel_question, dialog::focus_ready_question)
-                    .chain()
-                    .after(GameplaySet::LevelActivation),
+                dialog::focus_ready_question.after(GameplaySet::LevelActivation),
                 effects::shake_camera.after(party_view::aim_camera),
                 sky::orbit_sun_and_moon,
-                voice::finish_speech,
                 (
                     monsters::request_monster_visuals,
                     monsters::build_monster_instances,
                     monsters::animate_monsters,
-                    monsters::light_monsters,
                 )
                     .chain()
                     // A monster killed this frame starts dying this frame.
@@ -252,7 +256,6 @@ impl Plugin for PresentationPlugin {
                     world_items::show_world_items,
                     world_items::build_world_items,
                     world_items::turn_world_items,
-                    world_items::light_world_items,
                 )
                     .chain(),
             ),

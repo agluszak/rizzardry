@@ -3,8 +3,6 @@
 //! game skips and a 0x1bf-byte runtime record (retail
 //! `InitializeSpellDatabase`, layout `gameplay_databases.h`).
 
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
 use enumset::EnumSet;
 
 use super::record::{dice_at, reach};
@@ -98,28 +96,12 @@ pub fn read_spell_catalog(data: &[u8]) -> Result<SpellCatalog, DecodeError> {
     ))
 }
 
-#[derive(Default, TypePath)]
-pub struct SpellCatalogLoader;
-
-impl AssetLoader for SpellCatalogLoader {
-    type Asset = SpellCatalog;
-    type Settings = ();
-    type Error = super::LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<SpellCatalog, Self::Error> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        Ok(read_spell_catalog(&data)?)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
-    }
+pub(super) fn spell_text(
+    bytes: &[u8],
+) -> Result<crate::content::spells::SpellText, super::LoadError> {
+    crate::retail::strings::read_messages(bytes)
+        .map(crate::content::spells::SpellText)
+        .ok_or_else(super::strings::malformed_messages)
 }
 
 #[cfg(test)]
@@ -155,44 +137,5 @@ mod tests {
             (Some(Realm::Air), Targeting::EnemyGroup, 1, 0)
         );
         assert!(sleep.books.contains(Spellbook::Wizardry));
-    }
-
-    #[test]
-    #[ignore = "requires a retail installation"]
-    fn retail_spells_the_effects_table_names_all_resolve() {
-        use crate::game::hits::definitions::SpellEffects;
-        let files = crate::retail::files::retail_files();
-        let data = files.read("data/databases/spelltables.dbs").unwrap().unwrap();
-        let catalog = read_spell_catalog(&data).unwrap();
-        let table = SpellEffects::default();
-        for spell in &catalog.0 {
-            let Some(rows) = table.get(spell.id) else { continue };
-            assert!(spell.realm.is_some(), "{} has no realm", spell.name);
-            assert!(!rows.effects.is_empty(), "{}", spell.name);
-        }
-        assert!(catalog.0.len() > 100);
-    }
-}
-
-#[derive(Default, TypePath)]
-pub struct SpellTextLoader;
-impl AssetLoader for SpellTextLoader {
-    type Asset = crate::content::spells::SpellText;
-    type Settings = ();
-    type Error = super::LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<crate::content::spells::SpellText, super::LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        crate::retail::strings::read_messages(&data)
-            .map(crate::content::spells::SpellText)
-            .ok_or_else(super::text_loader::malformed_messages)
-    }
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
     }
 }

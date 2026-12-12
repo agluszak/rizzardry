@@ -36,6 +36,10 @@ pub fn read_string_table(data: &[u8]) -> Result<Vec<String>, DecodeError> {
         .collect()
 }
 
+pub(super) fn malformed_messages() -> super::LoadError {
+    super::LoadError::Invalid("malformed message file".into())
+}
+
 /// A message file's messages, by id; `None` where an id has no message.
 /// The whole file is `None` when it is malformed.
 pub fn read_messages(data: &[u8]) -> Option<Vec<Option<String>>> {

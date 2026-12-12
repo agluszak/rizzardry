@@ -1,0 +1,190 @@
+//! A member's two weapon sets: the one in use, which attacks, and the one
+//! stored (`docs/rules/items.md`). Swapping them is one rule (retail
+//! `SwapWeaponSetSlots`, `PC Item.cpp:4101`), asked for by the player, by a
+//! Turncoat member who can strike nobody, and by the fight's own swap when
+//! a member finds nobody to strike.
+
+use bevy::prelude::*;
+
+use super::EquipSlot;
+use crate::game::characters::{Identity, Vitals};
+use crate::game::items::{Cursed, ItemNews, Items, Known, Place, Put, hold_together};
+use crate::game::party::roster::{Party, PartyRoster};
+
+/// A curse holds a weapon it has in use while its wearer lives.
+pub(crate) fn held(
+    items: &Items,
+    curses: &Query<&Cursed>,
+    member: Entity,
+    vitals: &Vitals,
+) -> bool {
+    !vitals.is_dead()
+        && [EquipSlot::Primary, EquipSlot::Secondary].into_iter().any(|slot| {
+            items
+                .worn(member, slot)
+                .is_some_and(|item| curses.get(item).is_ok_and(|curse| !curse.released))
+        })
+}
+
+/// What the player hears of a swap of weapon sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapNews {
+    /// Nothing in either set (retail string `0x1eb`).
+    NothingToSwap,
+    /// The sets swapped (`0x1ec`).
+    Swapped,
+    /// A curse holds a weapon in use (`0x1ee`).
+    Held,
+    /// A Turncoat member swapped to strike (`0x23d`).
+    SwappedToStrike,
+    /// The fight's own swap found someone to strike (`0x26d`).
+    SwappedToFind,
+}
+
+/// A member swaps the weapon set in use for the stored one; `told` when the
+/// player asked, who hears why it cannot be done.
+#[derive(EntityEvent, Clone, Copy, Debug)]
+pub struct SwapsWeaponSets {
+    #[event_target]
+    pub member: Entity,
+    pub told: bool,
+}
+
+/// Each hand swaps its weapon for the stored one. A member with nothing in
+/// either set has nothing to swap; a curse holding a weapon in use stops
+/// the whole swap, and the party learns of it. A weapon in use that pairs
+/// with the stored off hand while the stored main hand is empty stays (and
+/// likewise the off hand with the stored main hand), so the set in use
+/// still holds together.
+#[allow(clippy::type_complexity)]
+fn swap(
+    swaps: On<SwapsWeaponSets>,
+    members: Query<(&Identity, &Vitals)>,
+    curses: Query<&Cursed>,
+    items: Items,
+    mut commands: Commands,
+    mut news: MessageWriter<ItemNews>,
+) -> Result {
+    let SwapsWeaponSets { member, told } = *swaps;
+    let (identity, vitals) = members.get(member)?;
+    let tell = |what| ItemNews::WeaponSets { member: identity.name.clone(), what };
+    let worn = |slot| items.worn(member, slot);
+    let [primary, secondary, stored_primary, stored_secondary] = [
+        EquipSlot::Primary,
+        EquipSlot::Secondary,
+        EquipSlot::AlternatePrimary,
+        EquipSlot::AlternateSecondary,
+    ]
+    .map(worn);
+    if [primary, secondary, stored_primary, stored_secondary].iter().all(Option::is_none) {
+        if told {
+            news.write(tell(SwapNews::NothingToSwap));
+        }
+        return Ok(());
+    }
+    if held(&items, &curses, member, vitals) {
+        for item in [primary, secondary].into_iter().flatten() {
+            commands.entity(item).entry::<Known>().and_modify(|mut known| known.curse = true);
+        }
+        if told {
+            news.write(tell(SwapNews::Held));
+        }
+        return Ok(());
+    }
+    let pairs = |a: Option<Entity>, b: Option<Entity>| {
+        a.and_then(|a| items.definition(a))
+            .zip(b.and_then(|b| items.definition(b)))
+            .is_some_and(|(a, b)| hold_together(a, b))
+    };
+    let keeps_primary = stored_primary.is_none() && pairs(primary, stored_secondary);
+    let keeps_secondary = stored_secondary.is_none() && pairs(secondary, stored_primary);
+    for (kept, moves) in [
+        (
+            keeps_primary,
+            [(primary, EquipSlot::AlternatePrimary), (stored_primary, EquipSlot::Primary)],
+        ),
+        (
+            keeps_secondary,
+            [(secondary, EquipSlot::AlternateSecondary), (stored_secondary, EquipSlot::Secondary)],
+        ),
+    ] {
+        if !kept {
+            for (item, slot) in moves {
+                if let Some(item) = item {
+                    commands.trigger(Put { item, at: Place::worn(member, slot) });
+                }
+            }
+        }
+    }
+    if told {
+        news.write(tell(SwapNews::Swapped));
+    }
+    Ok(())
+}
+
+/// The player asks a member to swap weapon sets.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct SwapWeapons(pub Entity);
+
+/// The player asks every member to swap weapon sets.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct SwapAllWeapons;
+
+/// The player's swap (retail `BindCharacterItems`, `BindEveryPartyItem`,
+/// `PC Item.cpp:4175`, `:2578`): in a fight only while a round is played or
+/// the party moves, else refused (string `0x1f6`); and not by a member in
+/// the middle of an attack (`0x1f7`). A member's swap says how it went;
+/// everyone's swaps each quietly and says it once (`0x1ed`). What the
+/// fight's own swap left in use is the player's choice from then on.
+#[allow(clippy::too_many_arguments)]
+fn swap_as_asked(
+    mut one: MessageReader<SwapWeapons>,
+    mut all: MessageReader<SwapAllWeapons>,
+    fight: Option<Single<(&crate::game::combat::Round, &crate::game::combat::PartyMove)>>,
+    roster: Single<&PartyRoster, With<Party>>,
+    members: Query<(&Identity, Has<crate::game::combat::swings::Attacking>)>,
+    mut news: MessageWriter<ItemNews>,
+    mut commands: Commands,
+) -> Result {
+    let mut asked = one.read().map(|&SwapWeapons(member)| member).peekable();
+    let everyone = all.read().count() > 0;
+    if asked.peek().is_none() && !everyone {
+        return Ok(());
+    }
+    let between_rounds = fight.is_some_and(|fight| {
+        let (round, party_move) = *fight;
+        !round.executing() && !matches!(party_move, crate::game::combat::PartyMove::Moving { .. })
+    });
+    if between_rounds {
+        asked.for_each(drop);
+        news.write(ItemNews::SwapsBlocked);
+        return Ok(());
+    }
+    let mut swap = |member: Entity, told: bool| -> Result {
+        let (identity, attacking) = members.get(member)?;
+        if attacking {
+            news.write(ItemNews::SwapWhileAttacking { member: identity.name.clone() });
+            return Ok(());
+        }
+        commands.entity(member).remove::<crate::game::combat::other_set::SwappedForFight>();
+        commands.trigger(SwapsWeaponSets { member, told });
+        Ok(())
+    };
+    for member in asked.filter(|member| roster.contains(member)) {
+        swap(member, true)?;
+    }
+    if everyone {
+        for member in roster.iter() {
+            swap(member, false)?;
+        }
+        news.write(ItemNews::AllSwapped);
+    }
+    Ok(())
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_message::<SwapWeapons>()
+        .add_message::<SwapAllWeapons>()
+        .add_observer(swap)
+        .add_systems(Update, swap_as_asked);
+}

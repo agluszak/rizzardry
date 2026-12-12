@@ -12,17 +12,16 @@ use bevy::reflect::TypePath;
 use super::LoadError;
 use super::links::{level_entrances, level_links, teleport_arrival};
 use super::oct::read_collision;
-use super::population::{
-    LockKind, LockRecord, Placement, WorldItemRecord, read_locks, read_placements, read_world_items,
-};
+use super::population::{LockKind, LockRecord, Population, read_state};
 use super::prop::{PROP_COLLIDABLE, Prop};
 use super::prop_loader::{
-    PropLighting, key_transform, level_lighting, part_transforms, record_collision, record_meshes,
+    PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
+    record_meshes,
 };
 use super::pvl::{CompiledMesh, MaterialRecord, compiled_level_end, read_compiled_level};
 use super::sections::LevelSections;
 use super::sections::{Environment, read_sections};
-use super::space::{retail_direction, retail_position, retail_yaw};
+use super::space::{retail_direction, retail_position};
 use super::texture_loader::file_has_alpha;
 use super::trigger::{AmbientSound, ItemTrigger, StateMode, TriggerKind, action, flag};
 use crate::bytes::Bytes;
@@ -30,10 +29,10 @@ use crate::content::UNITS_PER_METRE;
 use crate::content::items::Dice;
 use crate::content::items::ItemId;
 use crate::content::level::{
-    AmbientSoundModel, Animation, CameraPathModel, DoorLock, Fountain, ItemPlacement,
-    LevelDefinition, LevelEnvironment, LevelGeometry, LevelPart, Lock, MonsterPlacement, PropModel,
-    PropModelPart, PropVisual, PropVisualPart, Restores, Spot, StateChange, TriggerAction,
-    TriggerDefinition, TriggerSound, TriggerUse, VertexLighting,
+    AmbientSoundModel, Animation, CameraPathModel, DoorLock, Fountain, LevelDefinition,
+    LevelEnvironment, LevelGeometry, LevelPart, Lock, PropModel, PropModelPart, PropVisual,
+    PropVisualPart, Restores, Spot, StateChange, TriggerAction, TriggerDefinition, TriggerSound,
+    TriggerUse, VertexLighting,
 };
 
 /// Time-of-day phase used for baked lighting until the game clock exists:
@@ -240,34 +239,6 @@ fn ambient_sound(name: &str, sound: &AmbientSound) -> AmbientSoundModel {
             seconds(or(sound.interval[0], 5000)),
             seconds(or(sound.interval[1], 20000)),
         ),
-    }
-}
-
-/// Placed monsters with their models, in Bevy space, the unborn among
-/// them.
-fn monster_placements(placements: &[Placement]) -> Vec<MonsterPlacement> {
-    placements
-        .iter()
-        .map(|placement| MonsterPlacement {
-            location: placement.location,
-            group: placement.group,
-            species: placement.species,
-            position: retail_position(placement.position),
-            yaw: retail_yaw(placement.yaw, [0.0, 1.0, 0.0]),
-            unborn: placement.unborn,
-            script: placement.script.clone(),
-        })
-        .collect()
-}
-
-fn item_placement(record: &WorldItemRecord) -> ItemPlacement {
-    ItemPlacement {
-        item: ItemId(record.item as u16),
-        stack: record.stack,
-        uses: record.uses,
-        identified: record.identified,
-        position: retail_position(record.position),
-        hidden: record.hidden,
     }
 }
 
@@ -557,41 +528,49 @@ fn build_part(
     Some((mesh, lighting))
 }
 
+/// A retail mesh record becomes one labeled mesh per used material.
+pub(super) async fn record_parts(
+    context: &mut LoadContext<'_>,
+    prefix: &str,
+    record: &super::mesh_record::MeshRecord,
+    textures: &mut LoadedTextures,
+    lighting: Option<&PropLighting>,
+    playback: Option<Playback>,
+) -> Vec<LevelPart> {
+    let mut surfaces = Vec::new();
+    for (index, material) in record.materials.iter().enumerate() {
+        let label = format!("{prefix}material/{index}");
+        let mut surface = load_material(context, label, "bitmaps", textures, index, material).await;
+        if let Some(playback) = playback {
+            surface.animation.playback = playback;
+        }
+        surfaces.push(surface);
+    }
+    record_meshes(record, lighting, |i| surfaces[i].emission)
+        .into_iter()
+        .map(|(material, mesh, lighting)| LevelPart {
+            mesh: context.add_labeled_asset(format!("{prefix}mesh/{material}"), mesh),
+            surface: surfaces[material].clone(),
+            lighting,
+        })
+        .collect()
+}
+
 /// Build placed props: their part meshes and materials, lit for their rest
 /// pose, with the identity of their own embedded trigger.
 pub(super) async fn build_props(
     context: &mut LoadContext<'_>,
     source: impl Iterator<Item = &Prop>,
-    directory: &str,
     textures: &mut LoadedTextures,
     lighting: &PropLighting,
 ) -> Vec<PropVisual> {
     let mut props = Vec::new();
     for (prop_index, prop) in source.enumerate() {
         let mut parts = Vec::new();
-        for (part_index, (part, (transform, _))) in
-            prop.detailed_parts().iter().zip(part_transforms(prop)).enumerate()
-        {
-            let record = &part.mesh.frames[part.mesh.first_frame];
-            let mut part_materials = Vec::with_capacity(record.materials.len());
-            for (index, material) in record.materials.iter().enumerate() {
-                let label = format!("prop/{prop_index}/{part_index}/material/{index}");
-                part_materials.push(
-                    load_material(context, label, directory, textures, index, material).await,
-                );
-            }
-            let mut meshes = Vec::new();
-            for (material, mesh, lighting) in
-                record_meshes(record, lighting, |m| part_materials[m].emission)
-            {
-                let label = format!("prop/{prop_index}/{part_index}/mesh/{material}");
-                let mesh = context.add_labeled_asset(label, mesh);
-                meshes.push(LevelPart {
-                    mesh,
-                    surface: part_materials[material].clone(),
-                    lighting,
-                });
-            }
+        for (part_index, (record, _, transform)) in prop_parts(prop).enumerate() {
+            let prefix = format!("prop/{prop_index}/{part_index}/");
+            let meshes =
+                record_parts(context, &prefix, record, textures, Some(lighting), None).await;
             parts.push(PropVisualPart { transform, meshes });
         }
         props.push(PropVisual { name: prop.name.clone(), face_camera: prop.face_camera, parts });
@@ -646,7 +625,7 @@ impl AssetLoader for PvlLoader {
         let level_lighting = level_lighting(&sections.lights, sections.environment_offset);
         let lighting = PropLighting { ambient, offset: level_lighting.offset };
         let props = sections.props.iter().chain(&sections.bitmaps);
-        let props = build_props(context, props, directory, &mut textures, &lighting).await;
+        let props = build_props(context, props, &mut textures, &lighting).await;
         let mut particles = Vec::with_capacity(sections.particles.len());
         for (index, particle) in sections.particles.iter().enumerate() {
             let surface = load_material(
@@ -681,40 +660,13 @@ impl AssetLoader for PvlLoader {
     }
 }
 
-/// A level's random encounters: its generators, with the tables they draw
-/// from and its row of `LEVELS.DBS`. A level with generators needs both
-/// databases.
-async fn level_encounters(
-    context: &mut LoadContext<'_>,
-    state: &[u8],
-    level: usize,
-) -> Result<crate::content::level::Encounters, LoadError> {
-    let tables = context
-        .read_asset_bytes(AssetPath::from(crate::content::paths::ENCOUNTER_TABLES))
-        .await
-        .map_err(LoadError::from)
-        .and_then(|bytes| Ok(super::encounters::read_tables(&bytes)?));
-    let generators = match &tables {
-        Ok(tables) => super::encounters::read_generators(state, tables)?,
-        // Without the tables, a level whose state has no generators needs
-        // none.
-        Err(_) => super::encounters::read_generators(state, &[])?,
-    };
-    let Some(mut encounters) = generators else { return Ok(default()) };
-    if encounters.generators.is_empty() {
-        return Ok(encounters);
-    }
-    tables?;
-    let levels =
-        context.read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS)).await?;
-    encounters.limits = super::encounters::read_limits(&levels, level)?
-        .ok_or_else(|| LoadError::Invalid(format!("LEVELS.DBS has no row for level {level}")))?;
-    Ok(encounters)
-}
-
 /// Gameplay loading is independent of textures, meshes, materials and skies.
-#[derive(Default, TypePath)]
-pub struct PvlDefinitionLoader;
+#[derive(TypePath)]
+pub struct PvlDefinitionLoader {
+    pub(crate) encounter_tables:
+        Result<std::sync::Arc<[crate::content::level::EncounterTable]>, String>,
+    pub(crate) navigation: Option<crate::game::world::navigation::asset::NavmeshCache>,
+}
 
 impl AssetLoader for PvlDefinitionLoader {
     type Asset = LevelDefinition;
@@ -767,21 +719,28 @@ impl AssetLoader for PvlDefinitionLoader {
             },
             None => None,
         };
-        let (monsters, items, locks) = match &state {
-            Some(state) => {
-                let items = read_world_items(state)?.iter().map(item_placement).collect();
-                (monster_placements(&read_placements(state)?), items, read_locks(state)?)
-            }
-            None => (vec![], vec![], vec![]),
-        };
-        let encounters = match (&state, level_index) {
-            (Some(state), Some(index)) => level_encounters(context, state, index).await?,
-            _ => default(),
-        };
+        let Population { monsters, items, locks, mut encounters } = state
+            .map(|state| read_state(&state, level_index.is_some()))
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(index) = level_index
+            && !encounters.generators.is_empty()
+        {
+            let tables =
+                self.encounter_tables.as_ref().map_err(|e| LoadError::Invalid(e.clone()))?;
+            super::encounters::assign_tables(&mut encounters, tables.clone());
+            let levels = context
+                .read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS))
+                .await?;
+            encounters.limits =
+                super::encounters::read_limits(&levels, index)?.ok_or_else(|| {
+                    LoadError::Invalid(format!("LEVELS.DBS has no row for level {index}"))
+                })?;
+        }
 
         let (mut triggers, prop_triggers) = level_triggers(&sections);
         apply_locks(&mut triggers, &locks);
-        let props = sections
+        let props: Vec<_> = sections
             .props
             .iter()
             .chain(&sections.bitmaps)
@@ -791,14 +750,15 @@ impl AssetLoader for PvlDefinitionLoader {
                 collidable: prop.flags & PROP_COLLIDABLE != 0,
                 face_camera: prop.face_camera,
                 frames_per_second: prop.frames_per_second,
-                parts: prop
-                    .detailed_parts()
-                    .iter()
-                    .zip(part_transforms(prop))
-                    .map(|(part, (transform, keys))| PropModelPart {
+                parts: prop_parts(prop)
+                    .map(|(record, path, transform)| PropModelPart {
                         transform,
-                        keys,
-                        collision: record_collision(&part.mesh.frames[part.mesh.first_frame]),
+                        keys: if path.len() > 1 {
+                            path.iter().map(key_transform).collect()
+                        } else {
+                            vec![]
+                        },
+                        collision: record_collision(record),
                     })
                     .collect(),
                 wraps: prop.wraps,
@@ -840,7 +800,14 @@ impl AssetLoader for PvlDefinitionLoader {
             }
             particles.push(config);
         }
+        let navmeshes = match &self.navigation {
+            Some(cache) => cache
+                .from_level(context, &collision, &props)
+                .map_err(|e| LoadError::Invalid(e.to_string()))?,
+            None => Vec::new(),
+        };
         Ok(LevelDefinition {
+            navmeshes,
             particles,
             camera_sway: sections.camera_sway,
             collision,
@@ -856,6 +823,15 @@ impl AssetLoader for PvlDefinitionLoader {
                 .map(|(name, at)| Spot {
                     name: name.clone(),
                     position: retail_position(at.position),
+                    // Retail turns its forward (+z) about the spot's axis
+                    // by its angle (`FireTrapLauncher`).
+                    aim: {
+                        let axis = Vec3::from(at.axis).try_normalize();
+                        let turn = axis
+                            .map_or(Quat::IDENTITY, |axis| Quat::from_axis_angle(axis, at.angle));
+                        let forward = (turn * Vec3::Z).to_array();
+                        Dir3::new(super::space::retail_direction(forward)).unwrap_or(Dir3::NEG_Z)
+                    },
                 })
                 .collect(),
             triggers,
@@ -939,7 +915,7 @@ mod tests {
             slots: vec![],
             location: [0.0; 3],
             frames_per_second: 10.0,
-            channels: Default::default(),
+            parts: Vec::new(),
             path: None,
             trigger: Some(trigger.clone()),
         };

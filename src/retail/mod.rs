@@ -8,6 +8,7 @@ mod bitmap_font;
 pub mod credits;
 pub mod encounters;
 pub mod files;
+pub mod hit_sounds;
 pub mod item_model_loader;
 pub mod items;
 pub mod keyframes;
@@ -39,7 +40,6 @@ pub mod spells;
 pub mod stci;
 pub mod sti_loader;
 pub mod strings;
-pub mod text_loader;
 pub mod texture_loader;
 pub mod trigger;
 
@@ -73,51 +73,103 @@ impl From<Truncated> for LoadError {
     }
 }
 
-/// Registers the `retail://` and `navmesh://` asset sources and retail
-/// format loaders.
+/// The installation-wide databases have one owner and are read once.
+pub(crate) fn catalogs(
+    files: &files::RetailFiles,
+) -> Result<crate::game::data::Catalogs, LoadError> {
+    use crate::content::paths;
+    let read = |asset: &'static str| {
+        let path = asset.trim_start_matches("retail://");
+        files.read(path).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path))?
+    };
+    let strings = strings::read_string_table(&read(paths::STRINGS)?)?;
+    Ok(crate::game::data::Catalogs {
+        items: items::read_item_catalog(&read(paths::ITEMS)?, &strings)?,
+        loot: items::read_loot_tables(&read(paths::LOOT_TABLES)?)?,
+        species: crate::content::species::MonsterCatalog(species::read_species(&read(
+            paths::SPECIES,
+        )?)?),
+        spells: spells::read_spell_catalog(&read(paths::SPELLS)?)?,
+        npcs: npcs::read_npcs(&read(paths::NPCS)?)?,
+        facts: npcs::read_facts(&read(paths::FACTS)?)?,
+        strings: crate::content::ui::TextTable(strings.into_iter().map(Some).collect()),
+    })
+}
+
+/// Decode a retail file without requesting any other assets.
+#[derive(TypePath)]
+pub(crate) struct Decode<A: Asset>(
+    pub &'static [&'static str],
+    pub fn(&[u8]) -> Result<A, LoadError>,
+);
+
+impl<A: Asset> bevy::asset::AssetLoader for Decode<A> {
+    type Asset = A;
+    type Settings = ();
+    type Error = LoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn bevy::asset::io::Reader,
+        _: &(),
+        _: &mut bevy::asset::LoadContext<'_>,
+    ) -> Result<A, LoadError> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        (self.1)(&bytes)
+    }
+
+    fn extensions(&self) -> &[&str] {
+        self.0
+    }
+}
+
+/// Registers the `retail://` asset source and retail format loaders.
 ///
 /// Must be added before `DefaultPlugins`: Bevy requires asset sources to be
 /// registered before `AssetPlugin` builds the server.
 pub struct RetailPlugin {
     pub files: Arc<files::RetailFiles>,
-    /// How many walker size classes get a navmesh.
-    pub navmesh_classes: usize,
 }
 
 impl Plugin for RetailPlugin {
     fn build(&self, app: &mut App) {
-        app.register_asset_source(source::RETAIL_SOURCE, source::retail_source(self.files.clone()))
-            .register_asset_source(
-                crate::content::navmesh::NAVMESH_SOURCE,
-                source::navmesh_source(self.files.clone(), self.navmesh_classes),
-            );
+        app.register_asset_source(source::RETAIL_SOURCE, source::retail_source(self.files.clone()));
     }
 
     fn finish(&self, app: &mut App) {
+        use crate::game::world::navigation::asset::{CACHE, NavmeshCache};
         app.init_asset::<LevelDefinition>()
-            .init_asset_loader::<level_loader::PvlDefinitionLoader>()
+            .register_asset_loader(level_loader::PvlDefinitionLoader {
+                encounter_tables: self
+                    .files
+                    .read(crate::content::paths::ENCOUNTER_TABLES.trim_start_matches("retail://"))
+                    .ok_or_else(|| "missing encountertables.dbs".to_owned())
+                    .and_then(|bytes| {
+                        encounters::read_tables(&bytes.map_err(|e| e.to_string())?)
+                            .map(Into::into)
+                            .map_err(|e| e.to_string())
+                    }),
+                navigation: Some(NavmeshCache {
+                    cache: bevy::asset::io::file::FileAssetReader::get_base_path().join(CACHE),
+                }),
+            })
             .init_asset::<crate::content::monster::MonsterBody>()
-            .init_asset_loader::<monster_loader::MlsBodyLoader>()
-            .init_asset::<crate::content::items::ItemCatalog>()
-            .init_asset_loader::<items::ItemCatalogLoader>()
-            .init_asset::<crate::content::items::LootTables>()
-            .init_asset_loader::<items::LootTablesLoader>()
-            .init_asset::<crate::content::npcs::FactCatalog>()
-            .init_asset_loader::<npcs::FactCatalogLoader>()
-            .init_asset::<crate::content::npcs::NpcCatalog>()
-            .init_asset_loader::<npcs::NpcCatalogLoader>()
+            .register_asset_loader(monster_loader::BODY_LOADER)
             .init_asset::<crate::content::npcs::DialogueScript>()
-            .init_asset_loader::<npcs::DialogueLoader>()
+            .register_asset_loader(Decode(&["nsf"], npcs::read_dialogue))
             .init_asset::<crate::content::scripts::MonsterScript>()
-            .init_asset_loader::<scripts::MonsterScriptLoader>()
-            .init_asset::<crate::content::spells::SpellCatalog>()
-            .init_asset_loader::<spells::SpellCatalogLoader>()
+            .register_asset_loader(Decode(&["msf"], |b| {
+                Ok(crate::content::scripts::MonsterScript::parse(&String::from_utf8_lossy(b)))
+            }))
             .init_asset::<crate::content::spells::SpellText>()
-            .init_asset_loader::<spells::SpellTextLoader>()
-            .init_asset::<crate::content::species::MonsterCatalog>()
-            .init_asset_loader::<species::MonsterCatalogLoader>()
+            .register_asset_loader(Decode(&["dbs"], spells::spell_text))
             .init_asset::<crate::content::ui::TextTable>()
-            .init_asset_loader::<text_loader::TextLoader>();
+            .register_asset_loader(Decode(&["msg"], |bytes| {
+                Ok(crate::content::ui::TextTable(
+                    strings::read_messages(bytes).ok_or_else(strings::malformed_messages)?,
+                ))
+            }));
     }
 }
 
@@ -132,15 +184,21 @@ impl Plugin for RetailPresentationPlugin {
             .init_asset::<crate::content::monster::MonsterModel>()
             .init_asset_loader::<monster_loader::MlsLoader>()
             .init_asset::<crate::content::ui::Credits>()
-            .init_asset_loader::<credits::CreditsLoader>()
+            .register_asset_loader(Decode(&["txt"], credits::decode))
             .init_asset::<bevy::text::Font>()
             .init_asset::<crate::content::ui::SpriteSheet>()
             .init_asset_loader::<sti_loader::StiLoader>()
-            .init_asset_loader::<pcx_loader::PcxLoader>()
+            .register_asset_loader(Decode(&["pcx"], |bytes| Ok(pcx_loader::decode(bytes)?)))
             .init_asset::<crate::content::items::ItemModel>()
             .init_asset_loader::<item_model_loader::ItmLoader>()
             .init_asset::<crate::content::music::Playlist>()
-            .init_asset_loader::<playlist::PlaylistLoader>()
+            .register_asset_loader(Decode(&["mpl"], |b| {
+                Ok(playlist::read_playlist(&String::from_utf8_lossy(b)))
+            }))
+            .init_asset::<crate::content::hit_sounds::HitSounds>()
+            .register_asset_loader(Decode(&["txt"], |b| {
+                Ok(hit_sounds::read_hit_sounds(&String::from_utf8_lossy(b)))
+            }))
             .init_asset::<texture_loader::RetailTexture>()
             .init_asset_loader::<texture_loader::RetailTextureLoader>();
     }

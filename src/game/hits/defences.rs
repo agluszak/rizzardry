@@ -77,47 +77,39 @@ pub fn cure_rounds(strength: Strength) -> u32 {
 }
 
 /// What a cure did to what ails a victim.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cured {
-    /// The conditions it lifted.
-    pub lifted: Vec<Condition>,
-    /// The timed conditions it shortened without lifting, and what they have left.
-    pub shortened: Vec<(Condition, u32)>,
-}
-
 /// Retail `TryCureConditionOnTargets`: for each condition the spell names that
 /// the victim bears, a timed one loses `power²` rounds (raised by the boost)
 /// and goes if that is all of them; one without end goes with chance
 /// `power·15`%. An outright cure lifts them all.
 pub fn cure(
     rng: &mut GameRng,
-    conditions: &Conditions,
+    conditions: &mut Conditions,
     cured: &[Condition],
     strength: Strength,
     outright: bool,
-) -> Cured {
+) -> Option<Condition> {
     let per = cure_rounds(strength);
-    let mut done = Cured::default();
+    let mut first = None;
     for &condition in cured {
         let Some(lasting) = conditions.lasting(condition) else { continue };
-        let gone = match lasting {
-            _ if outright => true,
-            Lasting::Rounds(left) if left <= per => true,
+        match lasting {
+            _ if outright => {}
+            Lasting::Rounds(left) if left <= per => {}
             Lasting::Rounds(left) => {
-                done.shortened.push((condition, left - per));
-                false
+                conditions.shorten(condition, left - per);
+                continue;
             }
-            Lasting::Indefinite => rng.below(100) < strength.power * 15,
-        };
-        if gone {
-            done.lifted.push(condition);
+            Lasting::Indefinite if rng.below(100) < strength.power * 15 => {}
+            Lasting::Indefinite => continue,
         }
+        conditions.lift(condition);
+        first.get_or_insert(condition);
     }
-    done
+    first
 }
 
 /// Whether an effect needs a living body to act on: harm, drain, afflict, slay,
-/// tire, heal, refresh and replenish do nothing to the dead.
+/// swallow, tire, heal, refresh and replenish do nothing to the dead.
 pub fn needs_the_living(kind: &EffectKind) -> bool {
     use EffectKind as K;
     matches!(
@@ -126,6 +118,7 @@ pub fn needs_the_living(kind: &EffectKind) -> bool {
             | K::Sap
             | K::Afflict { .. }
             | K::Slay
+            | K::Swallow
             | K::Tire
             | K::DrainPool
             | K::DrainBudget
@@ -159,6 +152,7 @@ pub fn defend(
     strength: Strength,
     difficulty: Difficulty,
     (dead, level, stance, resistances): (bool, u32, Stance, &Resistances),
+    (immune, death_immune): (&[Condition], bool),
 ) -> Defended {
     use EffectKind as K;
     let mut magnitude = if row.half { rolled / 2 } else { rolled };
@@ -174,8 +168,8 @@ pub fn defend(
         _ => None,
     };
     let mut resisted = match affliction {
-        Some(condition) => resistances.immune.contains(&condition),
-        None => matches!(row.kind, K::Slay) && resistances.death_immune,
+        Some(condition) => immune.contains(&condition),
+        None => matches!(row.kind, K::Slay) && death_immune,
     };
     let mut saved = false;
     if !resisted && let (Some(save), Some(realm)) = (row.save, realm) {
@@ -234,7 +228,7 @@ mod tests {
         row: &EffectSpec,
         rolled: u32,
         strength: Strength,
-        (dead, resistances): (bool, &Resistances),
+        (dead, resistances, immune): (bool, &Resistances, (&[Condition], bool)),
         seed: u64,
     ) -> Defended {
         let victim = (dead, 10, Stance::Hostile, resistances);
@@ -245,6 +239,7 @@ mod tests {
             strength,
             Difficulty::Normal,
             victim,
+            immune,
         )
     }
 
@@ -253,11 +248,18 @@ mod tests {
         let none = Resistances::default();
         for kind in [EffectKind::Harm, EffectKind::Heal, EffectKind::Slay, poison()] {
             let harm = row(kind.clone());
-            assert_eq!(defended(&harm, 5, WEAK, (true, &none), 0), Defended::Missed, "{kind:?}");
+            assert_eq!(
+                defended(&harm, 5, WEAK, (true, &none, (&[], false)), 0),
+                Defended::Missed,
+                "{kind:?}"
+            );
         }
         for kind in [EffectKind::Raise, EffectKind::Cure { conditions: vec![], outright: false }] {
             let raise = row(kind);
-            assert_eq!(defended(&raise, 5, WEAK, (true, &none), 0), Defended::Through(5));
+            assert_eq!(
+                defended(&raise, 5, WEAK, (true, &none, (&[], false)), 0),
+                Defended::Through(5)
+            );
         }
     }
 
@@ -265,22 +267,26 @@ mod tests {
     /// "saved"), and so is a death it cannot suffer.
     #[test]
     fn immunity_resists_before_any_save() {
-        let immune = Resistances { immune: &[Condition::Poisoned], ..Default::default() };
+        let none = Resistances::default();
+        let immune = [Condition::Poisoned];
         let saving = EffectSpec { save: Some(0), resist: Some(Realm::Water), ..row(poison()) };
         for seed in 0..50 {
             assert_eq!(
-                defended(&saving, 5, WEAK, (false, &immune), seed),
+                defended(&saving, 5, WEAK, (false, &none, (&immune, false)), seed),
                 Defended::Resisted { saved: false }
             );
         }
-        let deathless = Resistances { death_immune: true, ..Default::default() };
+        let deathless = Resistances::default();
         let slay = row(EffectKind::Slay);
         assert_eq!(
-            defended(&slay, 5, WEAK, (false, &deathless), 0),
+            defended(&slay, 5, WEAK, (false, &deathless, (&[], true)), 0),
             Defended::Resisted { saved: false }
         );
         let mortal = Resistances::default();
-        assert_eq!(defended(&slay, 5, WEAK, (false, &mortal), 0), Defended::Through(5));
+        assert_eq!(
+            defended(&slay, 5, WEAK, (false, &mortal, (&[], false)), 0),
+            Defended::Through(5)
+        );
     }
 
     /// A row with a roll in a realm, not saved against, has its magnitude cut by
@@ -296,7 +302,7 @@ mod tests {
         let harm = EffectSpec { resist: Some(Realm::Fire), ..row(EffectKind::Harm) };
         let strength = Strength { power: 3, against: 10, boost: 0 };
         let against = |harm: &EffectSpec, rolled, resistance: &Resistances, seed| {
-            defended(harm, rolled, strength, (false, resistance), seed)
+            defended(harm, rolled, strength, (false, resistance, (&[], false)), seed)
         };
         assert_eq!(against(&harm, 100, &at(1000), 0), Defended::Resisted { saved: false });
         assert_eq!(against(&harm, 100, &at(0), 0), Defended::Through(100));
@@ -318,36 +324,39 @@ mod tests {
         let warded = Resistances { wards: vec![Condition::Poisoned], ..Default::default() };
         let allows = EffectSpec { save: Some(6), ..row(poison()) };
         assert_eq!(
-            defended(&allows, 5, WEAK, (false, &warded), 0),
+            defended(&allows, 5, WEAK, (false, &warded, (&[], false)), 0),
             Defended::Resisted { saved: false }
         );
         let disallows = row(poison());
-        assert_eq!(defended(&disallows, 5, WEAK, (false, &warded), 0), Defended::Through(5));
+        assert_eq!(
+            defended(&disallows, 5, WEAK, (false, &warded, (&[], false)), 0),
+            Defended::Through(5)
+        );
         let unwarded = Resistances::default();
-        assert_eq!(defended(&allows, 5, WEAK, (false, &unwarded), 0), Defended::Through(5));
+        assert_eq!(
+            defended(&allows, 5, WEAK, (false, &unwarded, (&[], false)), 0),
+            Defended::Through(5)
+        );
     }
 
     fn rounds(left: u32) -> Conditions {
         Conditions::from([(Condition::Poisoned, Lasting::Rounds(left))])
     }
 
-    fn cured(conditions: &Conditions, power: u32, boost: u32, outright: bool) -> Cured {
-        let strength = Strength { power, against: 0, boost };
-        cure(&mut GameRng::seeded(1), conditions, &[Condition::Poisoned], strength, outright)
-    }
-
-    /// Power 2 takes 2 * 2 = 4 rounds off: 20 left 16; 4 or fewer is lifted. A
-    /// boost of 50 percent makes it 4 + 4 * 50 / 100 = 6.
+    /// Power 2 takes 4 rounds off; a 50 percent boost makes it 6.
     #[test]
     fn a_cure_takes_power_squared_rounds_boosted_off_a_timed_condition() {
-        assert_eq!(
-            cured(&rounds(20), 2, 0, false),
-            Cured { lifted: vec![], shortened: vec![(Condition::Poisoned, 16)] }
-        );
-        assert_eq!(cured(&rounds(4), 2, 0, false).lifted, [Condition::Poisoned]);
-        assert_eq!(cured(&rounds(5), 2, 0, false).shortened, [(Condition::Poisoned, 1)]);
-        assert_eq!(cure_rounds(Strength { power: 2, against: 0, boost: 50 }), 6);
-        assert_eq!(cured(&rounds(6), 2, 50, false).lifted, [Condition::Poisoned]);
-        assert_eq!(cured(&rounds(7), 2, 50, false).shortened, [(Condition::Poisoned, 1)]);
+        let poison = Condition::Poisoned;
+        for (left, boost, expected) in
+            [(20, 0, Some(16)), (4, 0, None), (5, 0, Some(1)), (6, 50, None), (7, 50, Some(1))]
+        {
+            let mut conditions = rounds(left);
+            let strength = Strength { power: 2, against: 0, boost };
+            assert_eq!(
+                cure(&mut GameRng::seeded(1), &mut conditions, &[poison], strength, false),
+                expected.is_none().then_some(poison)
+            );
+            assert_eq!(conditions.lasting(poison), expected.map(Lasting::Rounds));
+        }
     }
 }

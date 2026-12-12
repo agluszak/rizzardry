@@ -7,17 +7,17 @@ use avian3d::prelude::{Position, Rotation};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::say::{Continue, block, unsupported};
+use super::say::{Continue, fall_silent};
 use super::{
-    Approach, Asked, Blocked, Closing, Conversation, Dialogue, DialogueItem, DialogueReadOnly,
-    Outcome, TradeQuote, TranscriptLine,
+    Approach, Asked, Closing, Conversation, Dialogue, DialogueItem, DialogueReadOnly, Outcome,
+    Parting, TradeQuote, TranscriptLine,
 };
 use crate::content::characters::Skill;
 use crate::content::items::{AMMUNITION_BUNDLE, EquipClass, ItemId, QuantityKind};
 use crate::content::npcs::{DialogueOp, NpcDefinition, TopicCategory};
-use crate::game::characters::{Character, Practise, Vitals};
+use crate::game::characters::Practise;
 use crate::game::combat::Battle;
-use crate::game::factions::{Band, Factions};
+use crate::game::factions::Factions;
 use crate::game::freedom::Freedom;
 use crate::game::inventory::PartyInventory;
 use crate::game::items::{Items, Lose};
@@ -27,10 +27,10 @@ use crate::game::npcs::recruit::{JoinRefusal, Recruiter};
 use crate::game::npcs::story::StoryFacts;
 use crate::game::npcs::trade::{self, TradeError, TradeSource};
 use crate::game::party::body::PartyBody;
-use crate::game::party::roster::PartyRoster;
-use crate::game::rng::GameRng;
+use crate::game::party::roster::{Party, PartyRoster};
 use crate::game::time::GameClock;
 use crate::game::world::facing;
+use crate::game::world::hostility::Stance;
 
 /// The game time that must pass before someone can be charmed, or chatted
 /// with, again.
@@ -38,11 +38,14 @@ const APPROACH_AGAIN_MS: u64 = 43_200_000;
 
 /// The party walks up to someone and talks, or they to it. One who has
 /// only a voice, or is bound to a monster, begins with `quote` if given.
+/// `with_held`: what the party's hand holds is offered as the talk begins,
+/// in place of the greeting (retail `BeginNpcDialogue` with an item).
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Begin {
     #[event_target]
     pub actor: Entity,
     pub quote: Option<u16>,
+    pub with_held: bool,
 }
 
 /// Someone says one of their lines as they stand, heard and not answered.
@@ -53,12 +56,13 @@ pub struct Overheard {
     pub quote: u16,
 }
 
-/// The party asks about a topic.
+/// The party asks about a topic, or where something is.
 #[derive(EntityEvent, Clone, Debug)]
 pub struct Ask {
     #[event_target]
     pub conversation: Entity,
     pub text: String,
+    pub where_is: bool,
 }
 
 /// What the party answers a question with.
@@ -116,6 +120,13 @@ pub struct Leave {
     pub conversation: Entity,
 }
 
+/// The party means to turn on the person.
+#[derive(EntityEvent, Clone, Copy, Debug)]
+pub struct Attack {
+    #[event_target]
+    pub conversation: Entity,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotebookEdit {
     Remember,
@@ -133,40 +144,52 @@ pub struct EditNotebook {
 #[derive(SystemParam)]
 pub(super) struct Voices<'w, 's> {
     roster: Single<'w, 's, &'static PartyRoster>,
-    members: Query<'w, 's, (&'static Character, &'static Vitals)>,
+    members: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static crate::game::actors::Level,
+            &'static crate::game::actors::Skills,
+            Has<crate::game::actors::CanAct>,
+            Has<crate::game::actors::CanFight>,
+        ),
+    >,
 }
 
 impl Voices<'_, '_> {
-    /// The party's best Communication.
     pub fn skill(&self) -> u32 {
-        trade::communication(self.roster.iter().filter_map(|m| self.members.get(m).ok()))
+        self.best_speaker().map_or(0, |(_, skill)| skill)
     }
 
-    /// The best speaker able to act.
     fn best(&self) -> Option<Entity> {
-        self.roster
-            .iter()
-            .filter_map(|m| {
-                self.members
-                    .get(m)
-                    .ok()
-                    .filter(|(_, v)| v.can_act())
-                    .map(|(c, _)| (m, c.skill(Skill::Communication)))
+        self.best_speaker().map(|(speaker, _)| speaker)
+    }
+
+    fn best_speaker(&self) -> Option<(Entity, u32)> {
+        self.members
+            .iter_many(self.roster.iter())
+            .flatten()
+            .filter_map(|(member, _, skills, can_act, _)| {
+                can_act.then_some((member, skills[Skill::Communication]))
             })
-            .max_by_key(|(_, skill)| *skill)
-            .map(|(m, _)| m)
+            .max_by_key(|&(_, skill)| skill)
     }
 
     /// Those fit to fight.
-    fn fit(&self) -> impl Iterator<Item = (Entity, &Character)> {
+    fn fit(&self) -> impl Iterator<Item = (Entity, u8)> + '_ {
         self.roster.iter().filter_map(|m| {
-            self.members.get(m).ok().filter(|(_, v)| v.can_fight()).map(|(c, _)| (m, c))
+            self.members
+                .get(m)
+                .ok()
+                .filter(|(.., can_fight)| *can_fight)
+                .map(|(_, level, ..)| (m, level.0 as u8))
         })
     }
 
     /// Their average level.
     fn level(&self) -> u32 {
-        crate::game::party::average_level(self.fit().map(|(_, c)| c.level()))
+        crate::game::party::average_level(self.fit().map(|(_, level)| level))
     }
 }
 
@@ -185,19 +208,19 @@ pub(super) fn band(
     turned: bool,
     d: &NpcDefinition,
     factions: &Factions,
-) -> Band {
+) -> Stance {
     let score = if turned { 100 } else { (u32::from(own) + charm).min(100) as i32 };
     let score = if d.faction != 0
-        && (d.monster_bound || factions.band(i32::from(d.faction)) == Band::Hostile)
+        && (d.monster_bound || factions.band(i32::from(d.faction)) == Stance::Hostile)
     {
         factions.score(i32::from(d.faction)).map_or(score, i32::from)
     } else {
         score
     };
     match score {
-        ..=32 => Band::Hostile,
-        33..=65 => Band::Neutral,
-        _ => Band::Friendly,
+        ..=32 => Stance::Hostile,
+        33..=65 => Stance::Neutral,
+        _ => Stance::Friendly,
     }
 }
 
@@ -245,7 +268,7 @@ impl<'a> Regard<'a> {
         })
     }
 
-    pub(super) fn band(&self, npc: &Npc) -> Band {
+    pub(super) fn band(&self, npc: &Npc) -> Stance {
         band(npc.disposition, self.charm, self.turned, self.d, self.factions)
     }
 
@@ -253,7 +276,7 @@ impl<'a> Regard<'a> {
     /// is not a friend becomes one, and wants as much again.
     fn bribe(&self, npc: &mut Npc, worth: u32) {
         if debit(npc, worth, self.skill) {
-            if self.band(npc) != Band::Friendly {
+            if self.band(npc) != Stance::Friendly {
                 npc.disposition = 75;
             }
             npc.trade_pool = self.d.trade_pool;
@@ -269,19 +292,19 @@ impl<'a> Regard<'a> {
 pub(super) fn begin(
     begin: On<Begin>,
     freedom: Freedom,
-    (conversations, battles): (Query<(), With<Conversation>>, Query<(), With<Battle>>),
+    (conversations, battle): (Query<(), With<Conversation>>, Option<Res<Battle>>),
     (actors, scripts, voices): (NpcActors, Scripts, Voices),
     npcs: Query<&Npc>,
     factions: Res<Factions>,
-    party: Single<(Entity, &Position)>,
+    party: Single<(Entity, &Position), With<Party>>,
     held: Items,
     mut commands: Commands,
 ) {
     let actor = begin.actor;
     if !conversations.is_empty()
         || !freedom.free()
-        || !battles.is_empty()
-        || held.held(party.0).is_some()
+        || battle.is_some()
+        || (held.held(party.0).is_some() && !begin.with_held)
         || !actors.available(actor)
         || scripts.get(actor).is_none()
     {
@@ -302,18 +325,22 @@ pub(super) fn begin(
     let standing = if plain {
         band(npc.disposition, 0, actors.turned(actor), d, &factions)
     } else {
-        Band::Friendly
+        Stance::Friendly
     };
     let quote = match (standing, begin.quote) {
-        (Band::Hostile, _) => 0x18,
-        (Band::Neutral, _) => 2,
-        (Band::Friendly, Some(quote)) if d.voice_script || d.monster_bound => quote,
-        (Band::Friendly, _) => greeting(npc, d),
+        (Stance::Hostile, _) => 0x18,
+        (Stance::Neutral, _) => 2,
+        (Stance::Friendly, Some(quote)) if d.voice_script || d.monster_bound => quote,
+        (Stance::Friendly, _) => greeting(npc, d),
     };
+    let offering = begin.with_held.then(|| held.held(party.0)).flatten();
+    let offers = offering.filter(|_| standing != Stance::Hostile);
     let mut script = super::Script::default();
-    script.say(quote);
-    let mut talk = commands.spawn((Conversation::new(actor, standing == Band::Neutral), script));
-    if standing == Band::Hostile {
+    if offers.is_none() {
+        script.say(quote);
+    }
+    let mut talk = commands.spawn((Conversation::new(actor, standing == Stance::Neutral), script));
+    if standing == Stance::Hostile {
         talk.insert(Closing);
     }
     let conversation = talk.id();
@@ -322,10 +349,13 @@ pub(super) fn begin(
             commands.trigger(Practise { member, skill: Skill::Communication, usage: 15 });
         }
     }
-    if standing != Band::Hostile {
+    if standing != Stance::Hostile {
         commands.trigger(trade::Visit { merchant: actor });
     }
     commands.trigger(Continue { conversation });
+    if let Some(item) = offers {
+        commands.trigger(Offer { conversation, item });
+    }
 }
 
 /// A line said as someone stands (retail `SpeakNpcSubquote` outside a
@@ -334,11 +364,11 @@ pub(super) fn overhear(
     heard: On<Overheard>,
     conversations: Query<(), With<Conversation>>,
     (actors, scripts): (NpcActors, Scripts),
-    battles: Query<(), With<Battle>>,
+    battle: Option<Res<Battle>>,
     mut commands: Commands,
 ) {
     if !conversations.is_empty()
-        || !battles.is_empty()
+        || battle.is_some()
         || !actors.available(heard.actor)
         || scripts.get(heard.actor).is_none()
     {
@@ -349,58 +379,6 @@ pub(super) fn overhear(
     let conversation =
         commands.spawn((Conversation::new(heard.actor, false), script, Closing)).id();
     commands.trigger(Continue { conversation });
-}
-
-/// Ask about a topic (retail `HandleNpcDialogueInput`): the whole text, then
-/// each pair of adjacent words, then each word is matched against the
-/// person's topics. The first match is said; two different single words are
-/// both answered, with 0x21 between; more than two with 0x20; none with
-/// 0x23 or 0x24. Quote 0x59 is said alone.
-pub(super) fn ask(
-    ask: On<Ask>,
-    mut talks: Query<Dialogue>,
-    scripts: Scripts,
-    mut story: ResMut<StoryFacts>,
-    mut rng: ResMut<GameRng>,
-    mut commands: Commands,
-) {
-    let Ok(mut talk) = talks.get_mut(ask.conversation) else { return };
-    if !talk.idle() || talk.conversation.menu {
-        return;
-    }
-    let Some(script) = scripts.get(talk.conversation.actor) else { return };
-    let cleaned: String = ask
-        .text
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '\'')
-        .collect();
-    let words: Vec<_> = cleaned.split_whitespace().collect();
-    if words.is_empty() {
-        return;
-    }
-    let singles: Vec<u16> = words.iter().filter_map(|word| script.topic(word)).collect();
-    let (first, second) = match script
-        .topic(&cleaned)
-        .or_else(|| words.windows(2).find_map(|pair| script.topic(&pair.join(" "))))
-    {
-        Some(quote) => (Some(quote), None),
-        None if singles.len() > 2 => (Some(0x20), None),
-        None => (singles.first().copied(), singles.get(1).copied().filter(|q| *q != singles[0])),
-    };
-    talk.conversation.transcript.push(TranscriptLine::Question(ask.text.clone()));
-    match (first, second) {
-        (None, _) => talk.script.say(0x23 + rng.below(2) as u16),
-        (Some(0x59), _) | (_, Some(0x59)) => talk.script.say(0x59),
-        (Some(first), second) => {
-            story.remember_topic(TopicCategory::Misc, &cleaned);
-            talk.script.say(first);
-            if let Some(second) = second {
-                talk.script.say(0x21);
-                talk.script.say(second);
-            }
-        }
-    }
-    commands.trigger(Continue { conversation: ask.conversation });
 }
 
 /// Answer the question that stands (retail `HandleNpcDialogueReply`,
@@ -415,19 +393,20 @@ pub(super) fn answer(
     mut talks: Query<Dialogue>,
     (scripts, actors): (Scripts, NpcActors),
     mut npcs: Query<&mut Npc>,
+    factions: Res<Factions>,
     mut inventory: Single<&mut PartyInventory>,
     mut commands: Commands,
-) {
+) -> Result {
     let conversation = answer.conversation;
-    let Ok(mut talk) = talks.get_mut(conversation) else { return };
+    let mut talk = talks.get_mut(conversation)?;
     let actor = talk.conversation.actor;
     if talk.closing {
-        return;
+        return Ok(());
     }
     match (talk.asked.cloned(), &answer.reply) {
         (Some(Asked::Options { quote, words, .. }), Reply::Word(text)) => {
             let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(quote))) else {
-                return;
+                return Ok(());
             };
             let listed = words.iter().any(|word| word.eq_ignore_ascii_case(text));
             let replies = || {
@@ -441,13 +420,13 @@ pub(super) fn answer(
                     *role == 3 && listed && words.iter().any(|w| w.eq_ignore_ascii_case(text))
                 })
                 .or_else(|| replies().find(|(_, role, _)| *role == if listed { 1 } else { 2 }));
-            let Some((next, ..)) = own else { return };
+            let Some((next, ..)) = own else { return Ok(()) };
             talk.conversation.transcript.push(TranscriptLine::Reply(text.clone()));
             talk.script.say(next);
         }
         (Some(Asked::Price { quote, gold, always }), &Reply::Accept(accept)) => {
             let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(quote))) else {
-                return;
+                return Ok(());
             };
             if !accept {
                 for op in &q.operations {
@@ -455,8 +434,6 @@ pub(super) fn answer(
                         talk.script.say(*declined);
                     }
                 }
-            } else if let Some((entry, reason)) = unsupported(q, &actors.content) {
-                block(&mut talk, &mut commands, Blocked { quote, entry, reason });
             } else if inventory.gold < gold {
                 talk.script.say_free(0x14);
             } else if let Ok(mut npc) = npcs.get_mut(actor) {
@@ -467,17 +444,34 @@ pub(super) fn answer(
                 talk.script.say_free(quote);
             }
         }
+        // The person is cool toward the party at best, says so, and goes
+        // back to what they were doing against it (retail
+        // `OnNpcDispositionPromptClosed`).
+        (Some(Asked::Attack), &Reply::Accept(accept)) => {
+            if accept {
+                if let (Some(d), Ok(mut npc)) = (actors.definition(actor), npcs.get_mut(actor)) {
+                    let charm = talk.conversation.charm();
+                    let turned = actors.turned(actor);
+                    if band(npc.disposition, charm, turned, d, &factions) != Stance::Hostile {
+                        npc.disposition = 25;
+                    }
+                }
+                talk.script.say(0x18);
+                talk.script.resume();
+            }
+        }
         (Some(Asked::GiveAll { gold }), &Reply::Accept(accept)) => {
             if accept {
                 commands.entity(conversation).remove::<Asked>();
                 commands.trigger(OfferGold { conversation, amount: gold, sure: true });
-                return;
+                return Ok(());
             }
         }
-        _ => return,
+        _ => return Ok(()),
     }
     commands.entity(conversation).remove::<Asked>();
     commands.trigger(Continue { conversation });
+    Ok(())
 }
 
 /// Offer gold: all the party has asks for confirmation first. A friend
@@ -492,27 +486,27 @@ pub(super) fn offer_gold(
     factions: Res<Factions>,
     mut inventory: Single<&mut PartyInventory>,
     mut commands: Commands,
-) {
+) -> Result {
     let OfferGold { conversation, amount, sure } = *offer;
-    let Ok(mut talk) = talks.get_mut(conversation) else { return };
+    let mut talk = talks.get_mut(conversation)?;
     if !talk.idle() {
-        return;
+        return Ok(());
     }
     if amount == 0 || amount > inventory.gold {
         let why = if amount == 0 { TradeError::InvalidQuantity } else { TradeError::Funds };
         talk.conversation.transcript.push(TranscriptLine::Told(Outcome::GiftRefused(why)));
-        return;
+        return Ok(());
     }
     if amount == inventory.gold && !sure {
         commands.entity(conversation).insert(Asked::GiveAll { gold: amount });
-        return;
+        return Ok(());
     }
     let (Some(regard), Ok(mut npc)) =
         (Regard::of(&talk, &actors, &voices, &factions), npcs.get_mut(talk.conversation.actor))
     else {
-        return;
+        return Ok(());
     };
-    let cold = regard.band(&npc) != Band::Friendly;
+    let cold = regard.band(&npc) != Stance::Friendly;
     if cold && regard.d.trade_pool == 0 {
         talk.script.say_free(7);
     } else {
@@ -520,9 +514,10 @@ pub(super) fn offer_gold(
         if cold {
             regard.bribe(&mut npc, amount);
         }
-        talk.script.say_free(if regard.band(&npc) == Band::Friendly { 0x10 } else { 7 });
+        talk.script.say_free(if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 });
     }
     commands.trigger(Continue { conversation });
+    Ok(())
 }
 
 /// Offer an item (retail `HandleNpcDialogueItem`). A friend answers with
@@ -540,24 +535,27 @@ pub(super) fn offer(
     factions: Res<Factions>,
     held: Items,
     mut commands: Commands,
-) {
+) -> Result {
     let Offer { conversation, item: source } = *offer;
-    let Ok(mut talk) = talks.get_mut(conversation) else { return };
+    let mut talk = talks.get_mut(conversation)?;
     let actor = talk.conversation.actor;
     if !talk.idle() {
-        return;
+        return Ok(());
     }
-    let offered =
-        trade::for_sale(source, &voices.roster, &held).ok().and_then(|()| held.id(source));
+    // What may be given: what could be sold, or what the party's hand holds,
+    // which is how the original gives anything.
+    let in_hand = matches!(held.place(source), Some(crate::game::items::Place::Hand));
+    let offerable = in_hand || trade::for_sale(source, &voices.roster, &held).is_ok();
+    let offered = offerable.then(|| held.id(source)).flatten();
     let Some(id) = offered else {
         let stale = Outcome::GiftRefused(TradeError::StaleSelection);
         talk.conversation.transcript.push(TranscriptLine::Told(stale));
-        return;
+        return Ok(());
     };
     let (Some(regard), Some(script), Ok(mut npc)) =
         (Regard::of(&talk, &actors, &voices, &factions), scripts.get(actor), npcs.get_mut(actor))
     else {
-        return;
+        return Ok(());
     };
     let d = regard.d;
     let item = &actors.content.items[id];
@@ -567,7 +565,7 @@ pub(super) fn offer(
         (_, QuantityKind::Stack) => item.value * count.max(1),
         _ => item.value,
     };
-    let cold = !d.voice_script && regard.band(&npc) != Band::Friendly;
+    let cold = !d.voice_script && regard.band(&npc) != Stance::Friendly;
     let authored = script.item_quote(id);
     // What they answer with, whether they keep it, and whether it counts
     // against what they still want.
@@ -580,7 +578,7 @@ pub(super) fn offer(
     } else if cold {
         (None, true, true)
     } else if d.voice_script {
-        return;
+        return Ok(());
     } else if item.crucial {
         (Some(0x11), false, false)
     } else {
@@ -588,14 +586,9 @@ pub(super) fn offer(
     };
     // Nothing is taken for an answer that cannot be given.
     for quote in quote.map_or(vec![0x10, 7], |quote| vec![quote]) {
-        let Some(q) = script.quotes.get(usize::from(quote)) else {
-            let blocked = Blocked { quote, entry: 0, reason: "missing gift response".into() };
-            block(&mut talk, &mut commands, blocked);
-            return;
-        };
-        if let Some((entry, reason)) = unsupported(q, &actors.content) {
-            block(&mut talk, &mut commands, Blocked { quote, entry, reason });
-            return;
+        if script.quotes.get(usize::from(quote)).is_none() {
+            fall_silent(&mut talk, &mut commands, &format!("no answer {quote} to a gift"));
+            return Ok(());
         }
     }
     if keeps {
@@ -604,9 +597,10 @@ pub(super) fn offer(
     if bribe {
         regard.bribe(&mut npc, worth);
     }
-    let thanks = if regard.band(&npc) == Band::Friendly { 0x10 } else { 7 };
+    let thanks = if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 };
     talk.script.say(quote.unwrap_or(thanks));
     commands.trigger(Continue { conversation });
+    Ok(())
 }
 
 /// Charm or small talk (retail `ApplyNpcInteraction`), each once in twelve
@@ -623,17 +617,17 @@ pub(super) fn sway(
     factions: Res<Factions>,
     clock: Res<GameClock>,
     mut commands: Commands,
-) {
+) -> Result {
     let Sway { conversation, approach } = *sway;
-    let Ok(mut talk) = talks.get_mut(conversation) else { return };
+    let mut talk = talks.get_mut(conversation)?;
     let actor = talk.conversation.actor;
     if !talk.idle() || !talk.conversation.menu {
-        return;
+        return Ok(());
     }
     let (Some(regard), Ok(mut npc)) =
         (Regard::of(&talk, &actors, &voices, &factions), npcs.get_mut(actor))
     else {
-        return;
+        return Ok(());
     };
     let d = regard.d;
     let (last, scale, usage) = match approach {
@@ -641,9 +635,9 @@ pub(super) fn sway(
         Approach::SmallTalk => (npc.small_talk_at, d.talk_scale, 8),
     };
     if !approach_ready(last, clock.ms) {
-        return;
+        return Ok(());
     }
-    let Some(member) = voices.best() else { return };
+    let Some(member) = voices.best() else { return Ok(()) };
     let scale = i32::from(scale);
     let mut delta = scale + voices.skill() as i32 * (scale.abs() / 5) / 100;
     if approach == Approach::Charm && delta > 0 {
@@ -655,19 +649,20 @@ pub(super) fn sway(
         Approach::SmallTalk => npc.small_talk_at = Some(clock.ms),
     }
     let standing = regard.band(&npc);
-    talk.conversation.menu = standing != Band::Friendly;
+    talk.conversation.menu = standing != Stance::Friendly;
     talk.script.say(match (standing, approach) {
-        (Band::Hostile, _) => 0x18,
-        (Band::Neutral, Approach::Charm) => 6,
-        (Band::Neutral, Approach::SmallTalk) => 3,
-        (Band::Friendly, Approach::Charm) => 4,
-        (Band::Friendly, Approach::SmallTalk) => greeting(&npc, d),
+        (Stance::Hostile, _) => 0x18,
+        (Stance::Neutral, Approach::Charm) => 6,
+        (Stance::Neutral, Approach::SmallTalk) => 3,
+        (Stance::Friendly, Approach::Charm) => 4,
+        (Stance::Friendly, Approach::SmallTalk) => greeting(&npc, d),
     });
-    if standing == Band::Hostile {
+    if standing == Stance::Hostile {
         talk.script.end();
     }
     commands.trigger(Practise { member, skill: Skill::Communication, usage });
     commands.trigger(Continue { conversation });
+    Ok(())
 }
 
 /// Ask the person to join (retail `RequestNpcJoinParty`): no room, 0xc;
@@ -677,10 +672,10 @@ pub(super) fn invite(
     mut talks: Query<Dialogue>,
     mut recruiter: Recruiter,
     mut commands: Commands,
-) {
-    let Ok(mut talk) = talks.get_mut(invite.conversation) else { return };
+) -> Result {
+    let mut talk = talks.get_mut(invite.conversation)?;
     if !talk.idle() {
-        return;
+        return Ok(());
     }
     match recruiter.admit(talk.conversation.actor) {
         Ok(()) => {
@@ -691,6 +686,7 @@ pub(super) fn invite(
         Err(JoinRefusal::Declines) => talk.script.say(0xb),
     }
     commands.trigger(Continue { conversation: invite.conversation });
+    Ok(())
 }
 
 /// Buy or sell at a quoted price: the merchant's rules settle it, and the
@@ -698,34 +694,66 @@ pub(super) fn invite(
 pub(super) fn trade(
     trade: On<TradeQuote>,
     mut talks: Query<Dialogue>,
-    mut market: ParamSet<(trade::Pricing, trade::Settlement)>,
-) {
-    let Ok(mut talk) = talks.get_mut(trade.conversation) else { return };
+    market: trade::Pricing,
+    mut purse: Single<(Entity, &mut PartyInventory)>,
+    mut commands: Commands,
+) -> Result {
+    let mut talk = talks.get_mut(trade.conversation)?;
     if !talk.idle() {
-        return;
+        return Ok(());
     }
     let outcome = if trade.offer.merchant != talk.conversation.actor {
         Outcome::TradeRefused(TradeError::StaleSelection)
     } else {
-        match trade::settle(&mut market, trade.offer) {
+        let (party, ref mut inventory) = *purse;
+        match market.settle(party, inventory, trade.offer, &mut commands) {
             Ok(()) => Outcome::Traded,
             Err(error) => Outcome::TradeRefused(error),
         }
     };
     talk.conversation.transcript.push(TranscriptLine::Told(outcome));
+    Ok(())
 }
 
-/// Leave: what is being said is finished and nothing more is begun; a
-/// question left standing is not answered. The charm on the person ends.
-pub(super) fn leave(leave: On<Leave>, mut talks: Query<Dialogue>, mut commands: Commands) {
+/// The quote a friend says as the party takes its leave.
+const FAREWELL: u16 = 0x5c;
+
+/// Leave (retail `LeaveNpcDialogueLayout`): a friend with nothing asked of
+/// the party says farewell and then it is over; with anyone else what is
+/// being said is finished and nothing more is begun, a question left
+/// standing unanswered. The charm on the person ends.
+pub(super) fn leave(
+    leave: On<Leave>,
+    mut talks: Query<Dialogue>,
+    scripts: Scripts,
+    mut commands: Commands,
+) -> Result {
     let conversation = leave.conversation;
-    let Ok(mut talk) = talks.get_mut(conversation) else { return };
-    if talk.closing {
-        return;
+    let mut talk = talks.get_mut(conversation)?;
+    if talk.closing || talk.parting {
+        return Ok(());
     }
     talk.conversation.charms.clear();
-    commands.entity(conversation).insert(Closing);
+    let says_farewell = scripts
+        .get(talk.conversation.actor)
+        .is_some_and(|script| script.quotes.len() > usize::from(FAREWELL));
+    let friend = !talk.conversation.menu && talk.asked.is_none();
+    if friend && says_farewell {
+        talk.script.say_free(FAREWELL);
+        talk.script.end();
+        commands.entity(conversation).insert(Parting);
+    } else {
+        commands.entity(conversation).insert(Closing);
+    }
     commands.trigger(Continue { conversation });
+    Ok(())
+}
+
+/// Turn on the person: the party is asked whether it means it.
+pub(super) fn attack(attack: On<Attack>, talks: Query<DialogueReadOnly>, mut commands: Commands) {
+    if talks.get(attack.conversation).is_ok_and(|talk| talk.idle()) {
+        commands.entity(attack.conversation).insert(Asked::Attack);
+    }
 }
 
 /// The player notes a topic down, or strikes it out.
@@ -739,7 +767,7 @@ pub(super) fn edit_notebook(edit: On<EditNotebook>, mut story: ResMut<StoryFacts
 /// The price of something at the merchant the party is talking with, if the
 /// conversation is idle.
 pub fn quote_trade(
-    In((conversation, source, quantity)): In<(Entity, TradeSource, u32)>,
+    In((conversation, source)): In<(Entity, TradeSource)>,
     talks: Query<DialogueReadOnly>,
     market: trade::Pricing,
 ) -> Result<TradeQuote, TradeError> {
@@ -747,6 +775,6 @@ pub fn quote_trade(
     if !talk.idle() {
         return Err(TradeError::Busy);
     }
-    let offer = market.quote(talk.conversation.actor, source, quantity)?;
+    let offer = market.select(talk.conversation.actor, source)?;
     Ok(TradeQuote { conversation, offer })
 }
