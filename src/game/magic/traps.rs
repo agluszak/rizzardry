@@ -5,7 +5,6 @@ use super::power;
 use super::workings;
 use crate::content::spells::SpellId;
 use crate::game::data::Catalogs;
-use crate::game::hits::Deed;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::rng::GameRng;
@@ -35,11 +34,11 @@ pub(crate) fn discharge(
     (members, selected): (Vec<Entity>, Option<Entity>),
     content: &Catalogs,
     rng: &mut GameRng,
-) -> (bool, Deed) {
+) -> (bool, Strike, Vec<Entity>) {
     let id = trap_spell(trap, content).expect("a validated trap");
     let spell = &content.spells[id];
     let grade = trap_kind(trap).grade;
     let sprung = workings::spring(rng, (difficulty, grade), members, selected);
     let strike = Strike::new(Rows::Spell(id), power::strength(0, sprung.power, 0, spell), None);
-    (sprung.destroyed, Deed::at(strike, sprung.victims))
+    (sprung.destroyed, strike, sprung.victims)
 }

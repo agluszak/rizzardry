@@ -18,7 +18,7 @@ use crate::game::actors::{Attributes, Laid, Nature, Places, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::definitions::Rows;
-use crate::game::hits::{Deed, Landed, effects};
+use crate::game::hits::effects;
 use crate::game::inventory::WeaponSlot;
 use crate::game::magic::Strength;
 use crate::game::magic::casting::{Cast, MagicChoice, Refused, reaches as spell_reaches};
@@ -411,16 +411,14 @@ fn breathe(
         }
     }
     let strike = effects::Strike::new(rows, breathes.strength, Some(actor));
-    // Watched before it lands, which it does as it is made.
-    commands.spawn_empty().observe(tell_breath).insert(Deed::at(strike, victims));
+    commands.queue(move |world: &mut World| -> Result {
+        let effects = crate::game::hits::resolve(world, strike, victims)?;
+        if !effects.is_empty() {
+            world.write_message(CombatNews::Effects(effects));
+        }
+        Ok(())
+    });
     Ok(())
-}
-
-/// What a breath did is told as the fight's news: its deed's own observer.
-fn tell_breath(landed: On<Landed>, mut news: MessageWriter<CombatNews>) {
-    if !landed.effects.is_empty() {
-        news.write(CombatNews::Effects(landed.effects.clone()));
-    }
 }
 
 /// A member whose cast was refused, whoever refused it, defends instead

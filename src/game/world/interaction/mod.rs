@@ -623,9 +623,9 @@ fn sprung(
     let Some((trap, grade)) = guards.get(device.0)?.trap() else { return Ok(()) };
     let living =
         roster.iter().filter(|&member| vitals.get(member).is_ok_and(|v| !v.is_dead())).collect();
-    let (destroyed, discharge) =
+    let (destroyed, strike, victims) =
         crate::game::magic::traps::discharge((trap, grade), (living, by), &content, &mut rng);
-    commands.spawn((discharge, crate::game::magic::landed::Magical));
+    crate::game::magic::landed::instant(&mut commands, strike, victims);
     news.write(LockNews::Sprung { trap, destroyed });
     if destroyed {
         commands.run_system_cached_with(overcome, attempt);

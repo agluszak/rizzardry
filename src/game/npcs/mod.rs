@@ -9,7 +9,7 @@ pub mod story;
 pub mod trade;
 use crate::content::npcs::{DialogueScript, NpcDefinition, NpcId};
 use bevy::prelude::*;
-pub use population::NpcPopulation;
+pub use population::{LevelSpeakers, NpcPopulation};
 use std::collections::HashMap;
 
 /// A person: one of the game's people, for the whole game. Never an actor:

@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use bevy::ecs::system::SystemParam;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn initialize(
     content: If<Res<Catalogs>>,
@@ -72,6 +72,59 @@ pub(super) fn spawn_record(
     }
     person
 }
+/// The speakers authored into a destination, resolved once while it loads.
+#[derive(Debug)]
+pub struct LevelSpeakers {
+    pub devices: HashMap<usize, Vec<NpcId>>,
+    scripts: Vec<Handle<DialogueScript>>,
+}
+
+impl LevelSpeakers {
+    fn load(
+        content: &Catalogs,
+        geometry: &crate::content::level::LevelDefinition,
+        server: &AssetServer,
+        assets: &mut NpcAssets,
+    ) -> Self {
+        let mut names = HashMap::<_, Vec<_>>::new();
+        for (index, npc) in content.npcs.0.iter().enumerate() {
+            if npc.voice_script || npc.merchant {
+                names
+                    .entry(npc.source_name.to_ascii_lowercase())
+                    .or_default()
+                    .push(NpcId(index as u16));
+            }
+        }
+        let devices: HashMap<_, _> = geometry
+            .triggers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, trigger)| {
+                let name = trigger.name.strip_prefix('_')?.to_ascii_lowercase();
+                Some((index, names.get(&name)?.clone()))
+            })
+            .collect();
+
+        let ids: BTreeSet<_> = geometry
+            .monsters
+            .iter()
+            .filter_map(|p| content.species[p.species].npc)
+            .chain(devices.values().flatten().copied())
+            .collect();
+        let mut scripts = Vec::new();
+        for id in ids {
+            let definition = &content.npcs[id];
+            let load =
+                |name| server.load(crate::content::paths::retail(&definition.script_path(name)));
+            scripts.push(assets.scripts.entry(id).or_insert_with(|| load(None)).clone());
+            if let Some(name) = story::alias_of(definition.kind) {
+                scripts.push(assets.renamed.entry(id).or_insert_with(|| load(Some(name))).clone());
+            }
+        }
+        Self { devices, scripts }
+    }
+}
+
 #[derive(SystemParam)]
 pub struct NpcPopulation<'w, 's> {
     peopled: Option<Res<'w, Peopled>>,
@@ -98,46 +151,23 @@ impl NpcPopulation<'_, '_> {
         content: &Catalogs,
         geometry: &crate::content::level::LevelDefinition,
         server: &AssetServer,
+        prepared: &mut Option<LevelSpeakers>,
     ) -> bool {
         if self.peopled.is_none() {
             return false;
         }
-        let mut ready = true;
-        let ids = geometry.monsters.iter().filter_map(|p| content.species[p.species].npc).chain(
-            content
-                .npcs
-                .0
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| {
-                    (d.voice_script || d.merchant)
-                        && geometry
-                            .triggers
-                            .iter()
-                            .any(|t| t.name.eq_ignore_ascii_case(&format!("_{}", d.source_name)))
-                })
-                .map(|(i, _)| NpcId(i as u16)),
-        );
-        for id in ids {
-            let definition = &content.npcs[id];
-            let handle = self.assets.scripts.entry(id).or_insert_with(|| {
-                server.load(crate::content::paths::retail(&definition.script_path(None)))
-            });
+        let prepared = prepared.get_or_insert_with(|| {
+            LevelSpeakers::load(content, geometry, server, &mut self.assets)
+        });
+        prepared.scripts.iter().all(|handle| {
             assert!(
-                !matches!(server.get_load_state(&*handle), Some(bevy::asset::LoadState::Failed(_))),
+                !matches!(server.get_load_state(handle), Some(bevy::asset::LoadState::Failed(_))),
                 "NPC script failed to load"
             );
-            ready &= self.scripts.contains(&*handle);
-            // The lines of one the story may rename are ready with their
-            // own.
-            if let Some(name) = story::alias_of(definition.kind) {
-                let path = crate::content::paths::retail(&definition.script_path(Some(name)));
-                let handle = self.assets.renamed.entry(id).or_insert_with(|| server.load(path));
-                ready &= self.scripts.contains(&*handle);
-            }
-        }
-        ready
+            self.scripts.contains(handle)
+        })
     }
+
     pub fn place(
         &mut self,
         commands: &mut Commands,

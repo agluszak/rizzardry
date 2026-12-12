@@ -9,7 +9,7 @@ use crate::{
         characters::Calling,
         data::Catalogs,
         inventory::PartyInventory,
-        items::{Charges, Give, Items, Known, Lose, Place, Put, make, split},
+        items::{self, Items, Lose, Place, Put, make},
         party::roster::{Party, PartyRoster},
         rng::GameRng,
         time::{DAY_MS, GameClock},
@@ -317,71 +317,58 @@ impl Pricing<'_, '_> {
         };
         Ok(Terms { merchant: d, item, units, identified, skill })
     }
-
-    pub fn settle(
-        &self,
-        party: Entity,
-        inventory: &mut PartyInventory,
-        q: Quote,
-        commands: &mut Commands,
-    ) -> Result<(), TradeError> {
-        let terms = self.terms(q.merchant, q.source)?;
-        let current = terms.quote(q.merchant, q.source, q.quantity)?;
-        if current.gold != q.gold {
-            return Err(TradeError::PriceChanged);
-        }
-        match q.source {
-            // What is bought is the merchant's own items, handed over: whole
-            // ones first, then part of a stack.
-            TradeSource::Stock(first) => {
-                let item = terms.item;
-                if inventory.gold < q.gold {
-                    return Err(TradeError::Funds);
-                }
-                let per_row = if item.quantity == QuantityKind::Stack {
-                    u32::from(item.stack_limit).max(1)
-                } else {
-                    1
-                };
-                if self.held.pool_room(party, item.id, true, per_row) < q.quantity {
-                    return Err(TradeError::Capacity);
-                }
-                let mut remaining = q.quantity;
-                for on_shelf in stock_for(&self.held, q.merchant, first, item) {
-                    if remaining == 0 {
-                        break;
-                    }
-                    let units = self.held.units(on_shelf);
-                    commands.trigger(Give {
-                        item: on_shelf,
-                        limit: Some(remaining.min(units) as u16),
-                        to: None,
-                        pool_first: true,
-                        told: false,
-                    });
-                    remaining -= units.min(remaining);
-                }
-                inventory.gold -= q.gold;
-            }
-            // What is sold goes onto the merchant's shelves as the thing it
-            // is, known for what it is and with its charges made up.
-            TradeSource::Party(source) => {
-                let sold = if q.quantity < terms.units {
-                    split(commands, source, q.quantity as u16)
-                } else {
-                    source
-                };
-                let mut item = commands.entity(sold);
-                item.entry::<Known>().and_modify(|mut known| known.identified = true);
-                let capacity = terms.item.initial_quantity.maximum() as u16;
-                item.entry::<Charges>().and_modify(move |mut charges| charges.left = capacity);
-                commands.trigger(Put { item: sold, at: Place::Container(q.merchant) });
-                inventory.gold += q.gold;
-            }
-        }
-        Ok(())
-    }
 }
+
+pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(), TradeError> {
+    let (id, capacity, sources) =
+        world.run_system_cached_with(purchase, quote).map_err(|_| TradeError::Unavailable)??;
+    match quote.source {
+        TradeSource::Stock(_) => {
+            if world.get::<PartyInventory>(party).expect("the party").gold < quote.gold {
+                return Err(TradeError::Funds);
+            }
+            if !items::buy(world, party, &sources, id, capacity) {
+                return Err(TradeError::Capacity);
+            }
+            world.get_mut::<PartyInventory>(party).expect("the party").gold -= quote.gold;
+        }
+        TradeSource::Party(source) => {
+            items::sell(world, source, quote.quantity as u16, quote.merchant, capacity);
+            world.get_mut::<PartyInventory>(party).expect("the party").gold += quote.gold;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::type_complexity)]
+fn purchase(
+    In(q): In<Quote>,
+    pricing: Pricing,
+) -> Result<(ItemId, u16, Vec<(Entity, u16)>), TradeError> {
+    let terms = pricing.terms(q.merchant, q.source)?;
+    if terms.quote(q.merchant, q.source, q.quantity)?.gold != q.gold {
+        return Err(TradeError::PriceChanged);
+    }
+    let item = terms.item;
+    let (capacity, sources) = match q.source {
+        TradeSource::Stock(first) => {
+            let mut left = q.quantity;
+            let sources = stock_for(&pricing.held, q.merchant, first, item)
+                .map_while(|source| {
+                    let amount = left.min(pricing.held.units(source));
+                    left -= amount;
+                    (amount > 0).then_some((source, amount as u16))
+                })
+                .collect();
+            let limit =
+                if item.quantity == QuantityKind::Stack { item.stack_limit.into() } else { 0 };
+            (limit, sources)
+        }
+        TradeSource::Party(_) => (item.initial_quantity.maximum() as u16, Vec::new()),
+    };
+    Ok((item.id, capacity, sources))
+}
+
 struct Terms<'a> {
     merchant: &'a NpcDefinition,
     item: &'a ItemDefinition,

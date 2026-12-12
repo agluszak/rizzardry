@@ -176,6 +176,21 @@ pub(super) fn tell(
     }
 }
 
+/// Magic with no flight or caster follow-up reports its effects directly.
+pub(crate) fn instant(commands: &mut Commands, strike: Strike, victims: Vec<Entity>) {
+    commands.queue(move |world: &mut World| -> Result {
+        let effects = crate::game::hits::resolve(world, strike, victims)?;
+        report(world, effects);
+        Ok(())
+    });
+}
+
+pub(crate) fn report(world: &mut World, effects: Vec<Effect>) {
+    if !effects.is_empty() {
+        world.write_message(MagicNews::Landed { effects });
+    }
+}
+
 /// A cast's caster practises once its deed has landed, if it affected
 /// anyone (retail `SpellAffectedTarget`) or a missile was on its way: set on
 /// the deed beside its [`Practice`].
@@ -245,7 +260,7 @@ pub(super) fn follow_spell(
             let at = reaching.place(victim).feet;
             let area = Area::Blast { spot: at, origin: at, radius: bursts.radius };
             let taken = reaching.takes(area, None, bursts.against);
-            commands.spawn((Deed::at(bursts.strike, taken), Magical));
+            instant(&mut commands, bursts.strike, taken);
         }
     }
     let (Some(turns), Some(spell)) =

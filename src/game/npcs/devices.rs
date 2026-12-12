@@ -23,11 +23,9 @@ use crate::game::combat::attack::{lands_at, mode_penetration};
 use crate::game::data::Catalogs;
 use crate::game::factions::Factions;
 use crate::game::hits::Damaged;
-use crate::game::hits::Deed;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::items::{Items, Lose, Place, Put, make, roll_amount};
-use crate::game::magic::landed::Magical;
 use crate::game::magic::power;
 use crate::game::party::damage_member;
 use crate::game::party::roster::PartyMember;
@@ -100,16 +98,19 @@ pub(super) fn enter(
 #[derive(Component, Debug)]
 pub struct Gate(&'static [Case]);
 
+/// Authored speaker candidates, consumed when the device is built and its people exist.
+#[derive(Component)]
+pub(crate) struct PendingSpeaker(pub Vec<crate::content::npcs::NpcId>);
+
 /// Bind a device once, as its authored record becomes available.
 pub(super) fn bind_devices(
-    devices: Query<(Entity, &Device, &LevelOwned), Added<Device>>,
+    devices: Query<(Entity, &Device, &LevelOwned, Option<&PendingSpeaker>), Added<Device>>,
     levels: Query<(&Level, &DeviceNames)>,
     definitions: crate::game::world::level::PlayedLevel,
-    content: If<Res<Catalogs>>,
     people: Query<(Entity, &super::ActorId)>,
     mut commands: Commands,
 ) {
-    for (device, made, owner) in &devices {
+    for (device, made, owner, speaker) in &devices {
         let Ok(authored) = made.authored(owner, &definitions) else { continue };
         let name = &authored.name;
         if let Ok((level, names)) = levels.get(owner.0)
@@ -121,13 +122,12 @@ pub(super) fn bind_devices(
         {
             commands.entity(device).insert(Gate(cases));
         }
-        if let Some(name) = name.strip_prefix('_')
-            && let Some((speaker, _)) = people.iter().find(|(_, id)| {
-                let d = &content.npcs[id.0];
-                (d.merchant || d.voice_script) && d.source_name.eq_ignore_ascii_case(name)
-            })
-        {
-            commands.entity(device).insert(NpcSpeaker(speaker));
+        if let Some(PendingSpeaker(ids)) = speaker {
+            let mut device = commands.entity(device);
+            if let Some((speaker, _)) = people.iter().find(|(_, id)| ids.contains(&id.0)) {
+                device.insert(NpcSpeaker(speaker));
+            }
+            device.remove::<PendingSpeaker>();
         }
     }
 }
@@ -275,7 +275,7 @@ pub(super) fn befalls_at_a_device(
             }
             let strength = power::strength(0, *power, 0, spell);
             let strike = Strike::new(Rows::Spell(id), strength, None);
-            commands.spawn((Deed::at(strike, living), Magical));
+            crate::game::magic::landed::instant(&mut commands, strike, living);
         }
         DeviceAct::LoseHeld => {
             if let Some(item) = held.held(party) {

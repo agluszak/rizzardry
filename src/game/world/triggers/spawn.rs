@@ -1,6 +1,8 @@
 //! A level's devices, made as it is: what each is and does, read from the
 //! level's definition once.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 
 use super::walk::WalkVolume;
@@ -22,6 +24,7 @@ pub fn spawn_devices(
     geometry: &LevelDefinition,
     props: &[Entity],
     tables: &LootTables,
+    mut speakers: HashMap<usize, Vec<crate::content::npcs::NpcId>>,
 ) {
     super::super::particles::spawn_emitters(commands, level, geometry);
     let mut attached = vec![None; geometry.triggers.len()];
@@ -41,6 +44,9 @@ pub fn spawn_devices(
     for (index, definition) in geometry.triggers.iter().enumerate() {
         let mut device = commands.entity(devices[index]);
         device.insert(Device(index));
+        if let Some(ids) = speakers.remove(&index) {
+            device.insert(crate::game::npcs::devices::PendingSpeaker(ids));
+        }
         if !definition.recipients.is_empty() {
             device.insert(Recipients(definition.recipients.iter().map(|&i| devices[i]).collect()));
         }
