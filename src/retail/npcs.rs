@@ -6,10 +6,6 @@ use crate::{
     bytes::{Bytes, i32_at, lenient_string, u16_at, u32_at, utf16_units},
     content::{factions::Faction, items::ItemId, npcs::*},
 };
-use bevy::{
-    asset::{AssetLoader, LoadContext, io::Reader},
-    reflect::TypePath,
-};
 
 fn invalid(text: &str) -> LoadError {
     LoadError::Invalid(format!("invalid NPC content: {text}"))
@@ -375,43 +371,6 @@ pub fn read_dialogue(data: &[u8]) -> Result<DialogueScript, LoadError> {
     // so one unusable branch cannot prevent the entire level from loading.
     Ok(DialogueScript { quotes })
 }
-#[derive(Default, TypePath)]
-pub struct NpcCatalogLoader;
-#[derive(Default, TypePath)]
-pub struct DialogueLoader;
-impl AssetLoader for NpcCatalogLoader {
-    type Asset = NpcCatalog;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<NpcCatalog, LoadError> {
-        let mut b = Vec::new();
-        reader.read_to_end(&mut b).await?;
-        read_npcs(&b)
-    }
-}
-impl AssetLoader for DialogueLoader {
-    type Asset = DialogueScript;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<DialogueScript, LoadError> {
-        let mut b = Vec::new();
-        reader.read_to_end(&mut b).await?;
-        read_dialogue(&b)
-    }
-    fn extensions(&self) -> &[&str] {
-        &["nsf"]
-    }
-}
 pub fn read_facts(data: &[u8]) -> Result<FactCatalog, LoadError> {
     let mut b = Bytes::new(data);
     let n = b.u32()? as usize;
@@ -441,21 +400,4 @@ pub fn read_facts(data: &[u8]) -> Result<FactCatalog, LoadError> {
         return Err(invalid("trailing fact bytes"));
     }
     Ok(FactCatalog(facts))
-}
-#[derive(Default, TypePath)]
-pub struct FactCatalogLoader;
-impl AssetLoader for FactCatalogLoader {
-    type Asset = FactCatalog;
-    type Settings = ();
-    type Error = LoadError;
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<FactCatalog, LoadError> {
-        let mut b = Vec::new();
-        reader.read_to_end(&mut b).await?;
-        read_facts(&b)
-    }
 }

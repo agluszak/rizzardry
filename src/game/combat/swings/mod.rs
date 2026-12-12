@@ -13,15 +13,17 @@ use super::turn::{
     Waited,
 };
 use super::{Announcement, Battle, CombatNews, Combatants, Round};
-use crate::content::characters::{Attribute, Skill};
+use crate::content::characters::{Attribute, Skill, Trait};
 use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arms, Grip};
 use crate::game::actors::{
-    Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, Backstab, BlindFighting,
-    CanFight, CanGuard, HitPlaces, KnockOut, Laying, Level, Modifiers, Places, Reduction, Skills,
-    Unseated, VulnerableFromBehind, fatigue, reaches,
+    Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, CanGuard, HitPlaces,
+    Laying, Level, Mastery, Modifiers, Places, Reduction, Skills, Traits, Unseated,
+    VulnerableFromBehind, fatigue, reaches,
 };
-use crate::game::characters::{Calling, Condition, Conditions, Practise, Vitals, skill_available};
+use crate::game::characters::{
+    Calling, Condition, Conditions, Practise, Vitals, scale_by_level, skill_available,
+};
 use crate::game::difficulty::Difficulty;
 use crate::game::hits::definitions::{Blow, Rows};
 use crate::game::hits::effects;
@@ -513,7 +515,7 @@ fn fate(
         &Vitals,
         &Attributes,
         Allegiances,
-        Option<&BlindFighting>,
+        (&Traits, Option<&Calling>, &Mastery),
         &Conditions,
     )>,
     targets: Query<(
@@ -535,7 +537,8 @@ fn fate(
 ) -> Result<(i32, Fate)> {
     let Attack { actor, target, .. } = with;
     let arm = arms.get(with.actor)?.get(with.arm)?;
-    let (modifiers, caster_vitals, agility, standing, own, conditions) = attackers.get(actor)?;
+    let (modifiers, caster_vitals, agility, standing, (traits, calling, mastery), conditions) =
+        attackers.get(actor)?;
     let blind = conditions.has(Condition::Blind);
     let (armour, unaware, unseated, their_agility, member, walking) = targets.get(target)?;
     let tired = fatigue(caster_vitals.stamina.spent_percent()) / if arm.modern { 2 } else { 1 };
@@ -548,8 +551,11 @@ fn fate(
         + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
     let agility = attack::agility_difference(agility.agility(), their_agility.agility());
     let aim = base - 5 * (armour.total - past) + agility;
+    // A monster Monk ignores blindness for decisions, but its blind aim is still capped.
+    let blind_mastery =
+        (calling.is_some() && traits.has(Trait::EffectiveWhileBlind)).then_some(mastery.0);
     let capped = |figure| {
-        let blinded = attack::blind_cap(figure, blind, own.map(|fights| fights.0));
+        let blinded = attack::blind_cap(figure, blind, blind_mastery);
         difficulty.scale(blinded, standing.stance())
     };
     let aim = capped(aim);
@@ -772,7 +778,7 @@ fn blow(
     In((with, victim, fate, place, surprise)): In<(Attack, Entity, Fate, usize, Surprise)>,
     mut commands: Commands,
     arms: Query<&Arms>,
-    attackers: Query<(&Backstab, Option<&KnockOut>, &Level)>,
+    attackers: Query<(&Mastery, &Traits, &Level)>,
     victims: Query<(&Reduction, &Vitals, Option<&Ordered>, Has<PartyMember>, Has<CombatMove>)>,
     kinds: Query<&crate::game::actors::Kind>,
     round: Single<&Round, With<Battle>>,
@@ -786,14 +792,15 @@ fn blow(
     let arm = arms.get(with.actor)?.get(with.arm)?;
     news.write(CombatNews::Struck { victim, place, sound_class: arm.sound });
     practise(victim, Skill::IronSkin, &trained, &mut commands);
-    let (backstab, knock_out, level) = attackers.get(actor)?;
+    let (mastery, traits, level) = attackers.get(actor)?;
     let (reduction, vitals, orders, member, walking) = victims.get(victim)?;
 
     let close = !attack::keeps_distance(with.mode);
     let on_the_move = moving(member, walking, &round);
     let mut count = if (surprise.unaware || on_the_move) && close { 2 } else { 1 };
     if surprise.natural && close {
-        count += attack::backstab_extra(rng.below(100) as i32, backstab.0);
+        count +=
+            attack::backstab_extra(rng.below(100) as i32, scale_by_level(mastery.0, 100.0) as i32);
     }
     if with.mode == AttackMode::Berserk {
         count += 1;
@@ -816,10 +823,9 @@ fn blow(
             let kill = &mut carried.chances[AttackEffect::Kill];
             *kill = (*kill + skill / 25 + u32::from(rng.below(25) < skill % 25)).min(100);
         }
-        if let Some(&KnockOut(level)) = knock_out {
+        if traits.has(Trait::Knockout) {
             let knock_out = &mut carried.chances[AttackEffect::KnockOut];
-            *knock_out =
-                (*knock_out + crate::game::characters::scale_by_level(level, 5.0) as u32).min(100);
+            *knock_out = (*knock_out + scale_by_level(mastery.0, 5.0) as u32).min(100);
         }
     }
     if damage == 0 {

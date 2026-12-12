@@ -77,18 +77,16 @@ pub(crate) fn open(
             outcomes.write(TriggerEffect::Gold(gold));
         }
     }
-    match (first, several) {
-        (None, _) => commands.run_system_cached_with(acts::animate, (entity, doing, animation)),
-        (Some(item), false) => {
-            commands.trigger(Put { item, at: Place::Hand });
-            commands.run_system_cached_with(acts::animate, (entity, doing, animation));
-        }
-        _ => {
-            commands.spawn((DeviceInteraction { work: Work::Looting }, AttemptOn(entity)));
-            if motion.target <= 0.0 {
-                commands.run_system_cached_with(acts::animate, (entity, doing, animation));
-            }
-        }
+    if several {
+        commands.spawn((DeviceInteraction { work: Work::Looting }, AttemptOn(entity)));
+    } else if let Some(item) = first {
+        commands.trigger(Put { item, at: Place::Hand });
+    }
+    if !several || motion.target <= 0.0 {
+        commands.run_system_cached_with(
+            acts::move_prop,
+            (entity, doing, acts::Motion::Animate(animation)),
+        );
     }
     Ok(())
 }

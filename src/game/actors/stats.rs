@@ -10,7 +10,6 @@ use super::sources::{Abilities, Traits};
 use super::spells::Bonus;
 use crate::content::characters::{Attribute, Realm, Skill};
 use crate::content::species::Reach;
-use crate::content::spells::Spellbook;
 use crate::game::characters::{Calling, Condition, Conditions, Training, scale_by_level};
 use crate::game::party::formation::Formation;
 
@@ -156,76 +155,10 @@ pub struct Reduction(pub i32);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UsableSkills(pub enumset::EnumSet<Skill>);
 
-/// How strongly an actor casts, which the strength of a spell from it grows
-/// from: the caster level of the profession it follows now (a monster's own
-/// level), and that of each other profession it has held, with the books it
-/// shares.
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-pub struct CasterLevels {
-    pub followed: i32,
-    pub held: Vec<(enumset::EnumSet<Spellbook>, i32)>,
-}
-
-impl CasterLevels {
-    /// One who trained: the caster level of the profession followed now
-    /// (retail `GetProfessionCasterLevel`; -1 if it cannot cast), and that
-    /// of each other profession held, with its books, only what is above
-    /// nothing counting (retail `GetTotalCasterLevel`).
-    pub fn of(calling: &Calling) -> Self {
-        use crate::game::magic::caster_level;
-        let held = calling
-            .levels
-            .iter()
-            .filter(|&(profession, &levels)| levels != 0 && profession != calling.profession)
-            .map(|(profession, _)| {
-                (profession.row().books, caster_level(calling, profession).max(0))
-            })
-            .collect();
-        CasterLevels { followed: caster_level(calling, calling.profession), held }
-    }
-
-    /// A spell's caster level (retail `GetTotalCasterLevel` with
-    /// `include_all`, `Magic.cpp:963`, as every rule asks it: the failure
-    /// chance, `Magic.cpp:1542`, `:1580`, and the strength, `:2854`): the
-    /// level of the profession followed now, even under 1, and that of every
-    /// other held profession sharing one of its books whose level is above
-    /// nothing. Not clamped: one following a profession that cannot cast
-    /// counts its -1.
-    pub fn caster_level(&self, spell: &crate::content::spells::SpellDefinition) -> i32 {
-        let shared = self.held.iter().filter(|(books, _)| !(*books & spell.books).is_empty());
-        self.followed + shared.map(|(_, level)| level).sum::<i32>()
-    }
-}
-
 /// When an actor acts in a round, before its weapon's own initiative: its
 /// nature's, and what its training adds.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Initiative(pub i32);
-
-/// It fights blind, a member with the trait: its aim past 10 scales by this
-/// level, their level in the profession, instead of being held to 10 (retail
-/// `Combat Attack.cpp:2442`). A monster's blind aim is always held to 10
-/// (`Combat Attack.cpp:2747`).
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BlindFighting(pub u8);
-
-/// Blindness does not hinder it: it does not lose its action to it, sees
-/// where it would strike and guards as if it saw. A member who fights blind
-/// (`Combat.cpp:3004`), and a monster Monk, whose action and choices
-/// ignore its blindness (`Combat.cpp:3008`, `Combat.cpp:2486`,
-/// `MonsterAI.cpp:857`, `MonsterAI.cpp:918`).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ActsThoughBlind;
-
-/// Its blows knock out more often, by this level: a member with the trait's,
-/// in their profession.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KnockOut(pub u8);
-
-/// The percent chance its natural strikes roll extra dice (retail
-/// `RollBackstabExtraDice`), by its mastery.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Backstab(pub i32);
 
 /// Whether an actor reaches another with `reach` (retail `CloseFormationGap`,
 /// `FrontRankScreens`): a member and someone outside the party by the

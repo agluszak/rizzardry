@@ -1,34 +1,7 @@
 //! Music playlists (`data/music/<name>.mpl`, Whizzardry
 //! `MusicPlaylist::Parse`): songs with weights, then pause settings.
 
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
-
 pub use crate::content::music::Playlist;
-
-#[derive(Default, TypePath)]
-pub struct PlaylistLoader;
-
-impl AssetLoader for PlaylistLoader {
-    type Asset = Playlist;
-    type Settings = ();
-    type Error = std::io::Error;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<Playlist, std::io::Error> {
-        let mut text = Vec::new();
-        reader.read_to_end(&mut text).await?;
-        Ok(read_playlist(&String::from_utf8_lossy(&text)))
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["mpl"]
-    }
-}
 
 pub fn read_playlist(text: &str) -> Playlist {
     let mut playlist = Playlist::default();

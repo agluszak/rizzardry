@@ -716,8 +716,6 @@ impl Pool {
     crate::game::actors::Initiative,
     crate::game::actors::Frame,
     crate::game::actors::UsableSkills,
-    crate::game::actors::CasterLevels,
-    crate::game::actors::Backstab,
     crate::game::actors::Mending
 )]
 pub struct Vitals {

@@ -10,11 +10,10 @@ use bevy_landmass::prelude::{AgentState, AgentTarget3d};
 use super::facing;
 use super::hostility::Stand;
 use super::identify::GroupMember;
-use super::level::{Level, LevelOwned};
+use super::level::LevelOwned;
 use super::obstacles::WorldObstacles;
 use super::population::Monster;
 use super::triggers::Bid;
-use crate::content::level::LevelDefinition;
 use crate::content::scripts::{
     Duty, MonsterScript, ScriptCondition, ScriptPlace, ScriptStep, StandingOrders,
 };
@@ -40,7 +39,7 @@ pub struct Home(pub Vec3);
 
 /// How a monster keeps itself once its script has run to its orders.
 #[derive(Component, Clone, Debug, PartialEq)]
-pub struct Orders(pub StandingOrders);
+pub struct Orders(pub std::sync::Arc<StandingOrders>);
 
 /// A body plays an animation once, by its name among the body's cycles.
 /// The screen plays it and says when it is over ([`Played`]).
@@ -138,6 +137,20 @@ pub(super) fn begin(
     Ok(())
 }
 
+fn script_spot(
+    place: &ScriptPlace,
+    home: Option<&Home>,
+    party: Vec3,
+    owner: &LevelOwned,
+    levels: &super::level::PlayedLevel,
+) -> Option<Vec3> {
+    match place {
+        ScriptPlace::Party => Some(party),
+        ScriptPlace::Home => home.map(|home| home.0),
+        ScriptPlace::Spot(name) => levels.of(owner.0)?.spot(name),
+    }
+}
+
 /// Carry each script on (retail `ProcessScript`), for monsters not in a
 /// fight and while the party is not talking: up to fifty commands a step,
 /// until one waits or jumps. A script that runs out leaves its orders.
@@ -150,8 +163,8 @@ pub(super) fn run(
         ),
         (With<Monster>, Without<Combatant>),
     >,
-    (scripts, definitions): (Res<Assets<MonsterScript>>, Res<Assets<LevelDefinition>>),
-    levels: Query<&Level>,
+    scripts: Res<Assets<MonsterScript>>,
+    levels: super::level::PlayedLevel,
     (places, obstacles): (Places, WorldObstacles),
     party: Single<Entity, With<PartyBody>>,
     conversations: Query<(), With<Conversation>>,
@@ -185,15 +198,7 @@ pub(super) fn run(
             Some(Wait::Talk) | None => {}
         }
         running.wait = None;
-        let spot = |place: &ScriptPlace| match place {
-            ScriptPlace::Party => Some(party_at.feet),
-            ScriptPlace::Home => home.map(|home| home.0),
-            ScriptPlace::Spot(name) => levels
-                .get(owner.0)
-                .ok()
-                .and_then(|level| definitions.get(&level.definition))
-                .and_then(|definition| definition.spot(name)),
-        };
+        let spot = |place: &ScriptPlace| script_spot(place, home, party_at.feet, owner, &levels);
         for _ in 0..COMMANDS_A_STEP {
             let Some(step) = script.steps.get(running.at) else {
                 let mut entity = commands.entity(body);
@@ -371,7 +376,7 @@ pub(super) fn keep_orders(
     >,
     bodies: Query<(Has<crate::game::actors::CanFight>, Option<&GroupMember>), With<Monster>>,
     encounters: Query<(), With<super::encounters::Encounter>>,
-    (levels, definitions): (Query<&Level>, Res<Assets<LevelDefinition>>),
+    levels: super::level::PlayedLevel,
     (places, party): (Places, Single<Entity, With<PartyBody>>),
     conversations: Query<(), With<Conversation>>,
     mut rng: ResMut<GameRng>,
@@ -399,15 +404,8 @@ pub(super) fn keep_orders(
             continue;
         }
         let here = places.of(body).feet;
-        let spot = |place: &ScriptPlace| match place {
-            ScriptPlace::Party => Some(places.of(*party).feet),
-            ScriptPlace::Home => home.map(|home| home.0),
-            ScriptPlace::Spot(name) => levels
-                .get(owner.0)
-                .ok()
-                .and_then(|level| definitions.get(&level.definition))
-                .and_then(|definition| definition.spot(name)),
-        };
+        let spot =
+            |place: &ScriptPlace| script_spot(place, home, places.of(*party).feet, owner, &levels);
         let heads = match duty {
             Duty::Guard(place) => spot(place).filter(|post| post.distance(here) >= AT_ITS_PLACE),
             Duty::PointPatrol { places: beat_places, random } => {

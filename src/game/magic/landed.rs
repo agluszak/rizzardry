@@ -12,7 +12,7 @@ use super::casting::{MagicNews, Practice, Recast};
 use super::reach::{self, Aim, flight};
 use super::{MagicRequest, SpellPoints};
 use crate::content::spells::{Returns, SpellDefinition};
-use crate::game::actors::{CanFight, CasterLevels, Laying};
+use crate::game::actors::{CanFight, Laying};
 use crate::game::characters::{Practise, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::definitions::{Leeches, Rows};
@@ -225,13 +225,13 @@ pub fn recast(
 /// the strongest Eye for an Eye among its living victims may turn it back
 /// ([`TurnsBack`]): one moment, in that order.
 #[allow(clippy::type_complexity)]
-pub fn follow_spell(
+pub(super) fn follow_spell(
     landed: On<Landed>,
     deeds: Query<(&Deed, Option<&Bursts>, Option<&TurnsBack>), With<LetGo>>,
     vitals: Query<(&Vitals, Has<Untargetable>)>,
     (standings, levels, fighters): (
         Query<Allegiances>,
-        Query<&CasterLevels>,
+        Query<super::CastingLevel>,
         Query<(), With<CanFight>>,
     ),
     reaching: Reaching,
@@ -314,7 +314,8 @@ pub fn follow_spell(
     } else {
         area.map_or_else(Vec::new, |area| reaching.takes(area, None, against))
     };
-    let figure = |spell: &SpellDefinition| levels.get(source).map_or(0, |l| l.caster_level(spell));
+    let figure =
+        |spell: &SpellDefinition| levels.get(source).map_or(0, |level| level.for_spell(spell));
     let strength = super::power::strength(figure(spell), power, strength.boost, spell);
     let strike = Strike::new(Rows::Spell(spell.id), strength, Some(charged));
     let flies = spell.missile.is_some();

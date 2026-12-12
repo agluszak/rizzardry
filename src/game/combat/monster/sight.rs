@@ -5,10 +5,8 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::content::characters::Attribute;
-use crate::game::actors::{
-    ActsThoughBlind, Attributes, CanFight, Hidden, Laid, Level, Nature, Places,
-};
+use crate::content::characters::{Attribute, Trait};
+use crate::game::actors::{Attributes, CanFight, Hidden, Laid, Level, Nature, Places, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::party::roster::{Party, PartyRoster};
 use crate::game::world::hostility::{Side, Stance};
@@ -31,13 +29,7 @@ pub struct Eyesight<'w, 's> {
     eyes: Query<
         'w,
         's,
-        (
-            &'static Attributes,
-            &'static Nature,
-            &'static Conditions,
-            Has<CanFight>,
-            Has<ActsThoughBlind>,
-        ),
+        (&'static Attributes, &'static Nature, &'static Conditions, Has<CanFight>, &'static Traits),
     >,
     member_levels: Query<'w, 's, &'static Level, With<CanFight>>,
     laid: Laid<'w, 's>,
@@ -81,9 +73,10 @@ impl Eyesight<'_, '_> {
     }
 
     fn sees_hidden(&self, watcher: Entity, watched: Entity, hidden: Hidden) -> bool {
-        let (a, nature, conditions, can_fight, fights_blind) =
+        let (a, nature, conditions, can_fight, traits) =
             self.eyes.get(watcher).expect("a body has eyes");
-        let open = can_fight && (!conditions.has(Condition::Blind) || fights_blind);
+        let open = can_fight
+            && (!conditions.has(Condition::Blind) || traits.has(Trait::EffectiveWhileBlind));
         self.places.of(watcher).sees(
             (a[Attribute::Senses] as i32, nature.keen_sight, open),
             (&self.places.of(watched), hidden),

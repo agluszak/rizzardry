@@ -704,102 +704,70 @@ fn post_combat(
     strings: GameStrings,
     mut notices: Notices,
 ) {
+    use CombatNews::*;
     let string = |index| strings.get(index).to_owned();
-    // Blow by blow goes to the log; the text box carries the fight's
-    // course (retail's own blow lines are not ported yet).
     for news in combat.read() {
-        let texts = match news {
-            CombatNews::Began { .. } => {
-                notices.log.selected = 1;
-                vec![string(COMBAT)]
+        let ended = matches!(news, Won { .. } | Lost | Over);
+        let channel = usize::from(!ended);
+        if matches!(news, Began { .. }) {
+            notices.log.selected = 1;
+        }
+        let mut post = |text: String| notices.post_to(channel, &text);
+        let text = match news {
+            Swung { .. } | Struck { .. } | Blocked { .. } | Feat { .. } => continue,
+            Began { .. } => Some(string(COMBAT)),
+            Effects(effects) => {
+                for &effect in effects {
+                    post(effect_line(&names, effect));
+                }
+                continue;
             }
-            // Heard, not told.
-            CombatNews::Swung { .. } | CombatNews::Struck { .. } | CombatNews::Blocked { .. } => {
-                vec![]
+            Won { experience_each, .. } => {
+                post(string(WON));
+                Some(string(SURVIVORS_EARNED).replace("%d", &experience_each.to_string()))
             }
-            CombatNews::Breathed { actor } => {
-                names.name(*actor).map(|name| vec![format!("{name} breathes!")]).unwrap_or_default()
-            }
-            CombatNews::Surprised(cause) => vec![string(match cause {
+            Breathed { actor } => names.name(*actor).map(|name| format!("{name} breathes!")),
+            Surprised(cause) => Some(string(match cause {
                 crate::game::combat::SurpriseCause::Ambush => 0x240,
                 crate::game::combat::SurpriseCause::Running => 0x23e,
                 crate::game::combat::SurpriseCause::Searching => 0x23f,
-            })],
-            // Retail notices 0x21b and 0x21c: the party moves, and stops.
-            CombatNews::PartyMoves => vec![string(0x21b)],
-            CombatNews::PartyStops => vec![string(0x21c)],
-            // Retail strings 0x236 ("advances") and 0x237 ("charges").
-            CombatNews::Moves { monster, charge } => names
+            })),
+            PartyMoves => Some(string(0x21b)),
+            PartyStops => Some(string(0x21c)),
+            Moves { monster, charge } => names
                 .name(*monster)
-                .map(|name| vec![format!("{name} {}", string(if *charge { 0x237 } else { 0x236 }))])
-                .unwrap_or_default(),
-            // Retail `StartMonsterCombatAction`'s notices: 0x23b takes the
-            // monster's name and possessive, 0x23a its name.
-            CombatNews::Flees { monster } => names
+                .map(|name| format!("{name} {}", string(if *charge { 0x237 } else { 0x236 }))),
+            Flees { monster } => names.name(*monster).map(|name| {
+                let pronouns = usize::from(names.pronouns(*monster).unwrap_or(2));
+                let possessive = string(if pronouns < 3 { POSSESSIVES + pronouns } else { 0x2df });
+                string(0x23b).replacen("%s", &name, 1).replacen("%s", &possessive, 1)
+            }),
+            Special { monster, kind } => names
                 .name(*monster)
-                .map(|name| {
-                    let pronouns = usize::from(names.pronouns(*monster).unwrap_or(2));
-                    let possessive =
-                        string(if pronouns < 3 { POSSESSIVES + pronouns } else { 0x2df });
-                    vec![string(0x23b).replacen("%s", &name, 1).replacen("%s", &possessive, 1)]
-                })
-                .unwrap_or_default(),
-            // Retail `MonsterFleeAction`: the name and the attack's own
-            // (`g_monster_special_attack_name_ids`, known for kinds 1 to 11).
-            CombatNews::Special { monster, kind } => names
-                .name(*monster)
-                .map(|name| match kind.row() {
-                    row @ 1..=11 => vec![format!("{name} {}", string(1597 + usize::from(row)))],
-                    _ => vec![],
-                })
-                .unwrap_or_default(),
-            // Retail `g_condition_interrupt_notices` (0x3a0 on, twelve of
-            // them); fear's flight has none.
-            CombatNews::Interrupted { actor, interrupt } => names
+                .filter(|_| (1..=11).contains(&kind.row()))
+                .map(|name| format!("{name} {}", string(1597 + usize::from(kind.row())))),
+            Interrupted { actor, interrupt } => names
                 .name(*actor)
                 .filter(|_| interrupt.number() < 12)
-                .map(|name| {
-                    vec![format!("{name} {}", string(0x3a0 + usize::from(interrupt.number())))]
-                })
-                .unwrap_or_default(),
-            // Retail string 0x21a after the guard's name, naming its ward.
-            CombatNews::Intercepts { guard, ward } => {
-                match (names.name(*guard), names.name(*ward)) {
-                    (Some(guard), Some(ward)) => {
-                        vec![format!("{guard} {}", string(0x21a).replacen("%s", &ward, 1))]
-                    }
-                    _ => vec![],
-                }
+                .map(|name| format!("{name} {}", string(0x3a0 + usize::from(interrupt.number())))),
+            Intercepts { guard, ward } => names
+                .name(*guard)
+                .zip(names.name(*ward))
+                .map(|(guard, ward)| format!("{guard} {}", string(0x21a).replacen("%s", &ward, 1))),
+            Withdraws { monster } => {
+                names.name(*monster).map(|name| string(0x23a).replacen("%s", &name, 1))
             }
-            CombatNews::Withdraws { monster } => names
-                .name(*monster)
-                .map(|name| vec![string(0x23a).replacen("%s", &name, 1)])
-                .unwrap_or_default(),
-            CombatNews::SummonFails => vec![string(0x26a)],
-            CombatNews::Attack { attacker, target, how, swings, surprise } => {
-                match (names.name(*attacker), names.name(*target)) {
-                    (Some(attacker), Some(target)) => {
-                        vec![announce(&string, &attacker, &target, *how, (*swings, *surprise))]
-                    }
-                    _ => vec![],
-                }
-            }
-            // Retail `AnnounceAccidentalStrike`'s own words.
-            CombatNews::Fumble { attacker, victim } => {
-                match (names.name(*attacker), names.name(*victim)) {
-                    (Some(attacker), Some(victim)) => {
-                        vec![format!("{attacker} accidentally strikes {victim}")]
-                    }
-                    _ => vec![],
-                }
-            }
-            CombatNews::Effects(effects) => {
-                effects.iter().map(|&effect| effect_line(&names, effect)).collect()
-            }
-            // Retail's summary (`ReportCharacterAttackResult`).
-            CombatNews::Result { attacker, hits, damage, .. } => {
-                let Some(attacker) = names.name(*attacker) else { continue };
-                vec![match (hits, damage) {
+            SummonFails => Some(string(0x26a)),
+            Attack { attacker, target, how, swings, surprise } => names
+                .name(*attacker)
+                .zip(names.name(*target))
+                .map(|(a, t)| announce(&string, &a, &t, *how, (*swings, *surprise))),
+            Fumble { attacker, victim } => names
+                .name(*attacker)
+                .zip(names.name(*victim))
+                .map(|(a, v)| format!("{a} accidentally strikes {v}")),
+            Result { attacker, hits, damage, .. } => {
+                names.name(*attacker).map(|attacker| match (hits, damage) {
                     (0, _) => string(MISSED),
                     (_, 0) => string(NO_DAMAGE),
                     (1, damage) => {
@@ -813,27 +781,16 @@ fn post_combat(
                             1
                         )
                     ),
-                }]
+                })
             }
-            CombatNews::Killed { actor } => names
-                .name(*actor)
-                .map(|name| vec![format!("{name} {}", string(DIES))])
-                .unwrap_or_default(),
-            CombatNews::Won { experience_each, .. } => vec![
-                string(WON),
-                string(SURVIVORS_EARNED).replace("%d", &experience_each.to_string()),
-            ],
-            CombatNews::Lost => vec![string(LOST)],
-            CombatNews::Over => vec![string(NOTHING_TO_FIGHT)],
-            // Spoken, not written.
-            CombatNews::Feat { .. } => vec![],
+            Killed { actor } => names.name(*actor).map(|name| format!("{name} {}", string(DIES))),
+            Lost => Some(string(LOST)),
+            Over => Some(string(NOTHING_TO_FIGHT)),
         };
-        let ended = matches!(news, CombatNews::Won { .. } | CombatNews::Lost | CombatNews::Over);
-        // Retail CheckCombatEnd explicitly sends outcomes to General before
-        // EndCombat selects it; only the preceding blows belong to Combat.
-        for text in texts {
-            notices.post_to(usize::from(!ended), &text);
+        if let Some(text) = text {
+            post(text);
         }
+        // The outcome goes to General and switches the box to that channel.
         if ended {
             notices.log.selected = 0;
         }

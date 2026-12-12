@@ -624,30 +624,6 @@ impl AssetLoader for ItemCatalogLoader {
     }
 }
 
-#[derive(Default, TypePath)]
-pub struct LootTablesLoader;
-
-impl AssetLoader for LootTablesLoader {
-    type Asset = LootTables;
-    type Settings = ();
-    type Error = LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<LootTables, LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        Ok(read_loot_tables(&data)?)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
-    }
-}
-
 /// The retail item catalog, for tests.
 #[cfg(test)]
 pub fn retail_catalog(files: &crate::retail::files::RetailFiles) -> ItemCatalog {

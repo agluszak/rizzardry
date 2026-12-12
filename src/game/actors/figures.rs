@@ -12,9 +12,7 @@ use enumset::EnumSet;
 use super::modifiers::Modifiers;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
 use super::time::Mending;
-use super::{
-    Attributes, CasterLevels, Level, Mastery, Reduction, Resistances, Skills, UsableSkills,
-};
+use super::{Attributes, Level, Mastery, Reduction, Resistances, Skills, UsableSkills};
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Training, Vitals, scale_by_level, trained_stamina,
@@ -133,15 +131,6 @@ pub(super) fn maxima(
         if (vitals.health.max, vitals.stamina.max) != (health, stamina) {
             vitals.set_most(health, stamina);
         }
-    }
-}
-
-/// How strongly one who trained casts: the caster level of the profession
-/// followed now, and that of each other profession held, with its books
-/// (retail `GetTotalCasterLevel`; only what is above nothing counts).
-pub(super) fn caster_levels(mut trained: Query<(&Calling, &mut CasterLevels), Changed<Calling>>) {
-    for (calling, mut written) in &mut trained {
-        written.set_if_neq(CasterLevels::of(calling));
     }
 }
 
@@ -313,46 +302,6 @@ pub(super) fn initiative(
             trained_initiative((level.0, training), a, skills, burden.load)
         });
         initiative.set_if_neq(super::Initiative(nature.initiative + trained));
-    }
-}
-
-/// For one who trained, fighting blind (which leaves them unhindered by
-/// blindness) and knocking out follow the traits, at their mastery; the
-/// backstab follows their mastery. A monster's are written as it is made.
-#[allow(clippy::type_complexity)]
-pub(super) fn trait_arms(
-    actors: Query<
-        (
-            Entity,
-            (&Traits, &Mastery),
-            (Option<&super::BlindFighting>, Option<&super::KnockOut>, &super::Backstab),
-        ),
-        (With<Calling>, Or<(Changed<Traits>, Changed<Mastery>)>),
-    >,
-    mut commands: Commands,
-) {
-    for (actor, (traits, mastery), (blind, knock_out, backstab)) in &actors {
-        let mut actor = commands.entity(actor);
-        let level = mastery.0;
-        let fights_blind =
-            traits.has(Trait::EffectiveWhileBlind).then_some(super::BlindFighting(level));
-        if fights_blind != blind.copied() {
-            match fights_blind {
-                Some(fights) => actor.insert((fights, super::ActsThoughBlind)),
-                None => actor.remove::<(super::BlindFighting, super::ActsThoughBlind)>(),
-            };
-        }
-        let knocks = traits.has(Trait::Knockout).then_some(super::KnockOut(level));
-        if knocks != knock_out.copied() {
-            match knocks {
-                Some(knocks) => actor.insert(knocks),
-                None => actor.remove::<super::KnockOut>(),
-            };
-        }
-        let stabs = super::Backstab(scale_by_level(level, 100.0) as i32);
-        if stabs != *backstab {
-            actor.insert(stabs);
-        }
     }
 }
 

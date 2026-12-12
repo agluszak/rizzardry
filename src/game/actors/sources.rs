@@ -1,7 +1,6 @@
 //! What an actor is made of: the components its figures are written from.
 //! Each is written when the actor is made, and afterwards only by the one
-//! thing that changes it. No rule that resolves anything reads these; rules
-//! read the figures.
+//! thing that changes it.
 
 use bevy::prelude::*;
 use enum_map::EnumMap;

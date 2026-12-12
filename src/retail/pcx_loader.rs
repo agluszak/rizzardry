@@ -1,35 +1,9 @@
 //! Indexed PCX artwork used by the retail interface.
 use crate::bytes::DecodeError;
 use crate::content::ui::ui_image;
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::prelude::*;
-use bevy::reflect::TypePath;
 
-#[derive(Default, TypePath)]
-pub struct PcxLoader;
-
-impl AssetLoader for PcxLoader {
-    type Asset = Image;
-    type Settings = ();
-    type Error = super::LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<Image, super::LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        Ok(decode(&data)?)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["pcx"]
-    }
-}
-
-fn decode(data: &[u8]) -> Result<Image, DecodeError> {
+pub(super) fn decode(data: &[u8]) -> Result<Image, DecodeError> {
     if data.len() < 128 + 769
         || data[0] != 10
         || data[2] != 1

@@ -14,13 +14,13 @@ use super::{Cast, MagicNews, Practice, Recast, Refused, Report, pay};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
 use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
-use crate::game::actors::CasterLevels;
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::Deed;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::items::Spend;
+use crate::game::magic::CastingLevel;
 use crate::game::magic::aim::{About, Against, Area, Extent, Reaching};
 use crate::game::magic::castable::SpellSources;
 use crate::game::magic::landed::{Bursts, Leech, LetGo, TurnsBack};
@@ -42,11 +42,12 @@ pub fn cast(
     spells: SpellSources,
     means: Means,
     reaching: Reaching,
-    (standings, levels): (Query<Allegiances>, Query<&CasterLevels>),
+    (standings, levels): (Query<Allegiances>, Query<CastingLevel>),
     casters: Query<(
         &Conditions,
         Has<PartyMember>,
-        Option<(&crate::game::characters::Calling, Has<crate::game::actors::ActsThoughBlind>)>,
+        Option<&crate::game::characters::Calling>,
+        &crate::game::actors::Traits,
     )>,
     underwater: Option<Single<&LevelState, With<InPlay>>>,
     content: Res<Catalogs>,
@@ -121,11 +122,13 @@ pub fn cast(
     // whatever the roll (retail `MakeTargetGroupHostile`); one going again
     // provokes nobody anew.
     let (blind, member, sees) =
-        casters.get(caster).map_or((false, false, 0), |(c, member, sees)| {
+        casters.get(caster).map_or((false, false, 0), |(c, member, calling, traits)| {
             (
                 c.has(Condition::Blind),
                 member,
-                sees.filter(|&(_, sees)| sees).map_or(0, |(calling, _)| calling.scale(50.0) as u32),
+                calling
+                    .filter(|_| traits.has(crate::content::characters::Trait::EffectiveWhileBlind))
+                    .map_or(0, |calling| calling.scale(50.0) as u32),
             )
         });
     if member && spell.aimed_at_enemies() && !again {
@@ -215,7 +218,7 @@ pub fn cast(
     let to = (aiming.from == ComesFrom::SpotToSpot).then_some(spot);
     let strength = match backfired {
         true => {
-            let figure = levels.get(owner).map_or(0, |owned| owned.caster_level(spell));
+            let figure = levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
             power::strength(figure, power, powered.strength.boost, spell)
         }
         false => powered.strength,
@@ -241,8 +244,7 @@ pub fn cast(
     let recasts =
         learned && choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
     let owner_side = standings.get(owner).ok().map(|standing| standing.stance());
-    let figure =
-        |spell: &_| levels.get(owner).map_or(0, |owned: &CasterLevels| owned.caster_level(spell));
+    let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
     let against = Against::opposing(owner_side, backfired);
     let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
     let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { caster, from, aim });

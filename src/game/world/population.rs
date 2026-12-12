@@ -300,13 +300,6 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     (
         abilities,
         (Level(u32::from(kind.level)), crate::game::actors::Mastery(kind.level)),
-        // Its natural strikes roll extra dice by its level
-        // (`RollBackstabExtraDice`).
-        crate::game::actors::Backstab(
-            crate::game::characters::scale_by_level(kind.level, 100.0) as i32
-        ),
-        // It casts from every book at its own level.
-        crate::game::actors::CasterLevels { followed: i32::from(kind.level), held: Vec::new() },
         Kind(kind.kind),
         crate::game::actors::Immune(crate::game::hits::defences::immune(kind.kind)),
         nature,
@@ -340,7 +333,9 @@ pub(crate) fn embody(
     }
     // A Monk is not hindered by blindness (`Combat.cpp:3008`, `MonsterAI.cpp:857`).
     if kind.kind == crate::content::species::MonsterKind::Monk {
-        entity.insert(crate::game::actors::ActsThoughBlind);
+        entity.insert(crate::game::actors::Traits(
+            crate::content::characters::Trait::EffectiveWhileBlind.into(),
+        ));
     }
     entity.insert((
         allegiance,

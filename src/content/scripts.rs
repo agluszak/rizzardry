@@ -119,7 +119,7 @@ pub struct MonsterScript {
     /// Where each label is, by its name in capitals.
     pub labels: HashMap<String, usize>,
     /// The orders it ends with, if it has any.
-    pub orders: Option<StandingOrders>,
+    pub orders: Option<std::sync::Arc<StandingOrders>>,
 }
 
 const DIRECTIONS: [&str; 8] =
@@ -139,9 +139,9 @@ impl MonsterScript {
                 if word == "ENDORDERS" {
                     break;
                 }
-                Self::order(orders, &word, &words[1..]);
+                Self::order(std::sync::Arc::make_mut(orders), &word, &words[1..]);
             } else if word == "BEGINORDERS" {
-                script.orders = Some(StandingOrders::default());
+                script.orders = Some(Default::default());
             } else if words.len() == 1 && word.ends_with(':') {
                 script.labels.insert(word.trim_end_matches(':').to_owned(), script.steps.len());
             } else if let Some(step) = Self::step(&word, &words[1..]) {

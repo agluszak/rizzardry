@@ -65,7 +65,7 @@ pub fn paced(chance: u32, on: Pace) -> u32 {
 /// realm four times, falls short by; `spell level` more for each caster level
 /// they lack for it at this power. A cast raises it for an action late in
 /// the round ([`paced`]) and by what the spell adds cast on oneself. `caster_level` is the
-/// caster's for the spell ([`crate::game::actors::CasterLevels::caster_level`]),
+/// caster's for the spell,
 /// unclamped as retail's is (`Magic.cpp:1580`): one following a profession
 /// that cannot cast falls a level further short.
 pub fn learned(

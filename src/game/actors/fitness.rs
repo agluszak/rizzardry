@@ -72,7 +72,7 @@ pub(super) fn plugin(app: &mut App) {
             notice_the_fallen,
             notice_the_raised,
             crate::game::items::weigh.run_if(not(resource_exists::<crate::game::combat::Battle>)),
-            (figures::follow_calling, figures::caster_levels),
+            figures::follow_calling,
             crate::game::magic::castable::repertoire,
             (figures::attributes, figures::usable_skills),
             (crate::game::characters::draft::reseed, crate::game::characters::draft::give_back),
@@ -81,7 +81,6 @@ pub(super) fn plugin(app: &mut App) {
             figures::maxima,
             (figures::resistances, figures::reduction, figures::mending),
             figures::initiative,
-            figures::trait_arms,
             (judge, super::time::tend, super::time::let_go),
         )
             .chain()

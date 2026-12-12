@@ -209,6 +209,36 @@ fn profession_caster_level(profession: Profession, levels: u8) -> i32 {
     profession.row().caster_offset.map_or(-1, |offset| i32::from(levels) + offset)
 }
 
+/// Total caster level for the spell's books (retail `GetTotalCasterLevel`).
+/// Only positive levels of other professions count; the current one can be -1.
+fn trained_level(calling: &Calling, books: EnumSet<Spellbook>) -> i32 {
+    caster_level(calling, calling.profession)
+        + calling
+            .levels
+            .iter()
+            .filter(|&(profession, &levels)| {
+                levels > 0
+                    && profession != calling.profession
+                    && !(profession.row().books & books).is_empty()
+            })
+            .map(|(profession, _)| caster_level(calling, profession).max(0))
+            .sum::<i32>()
+}
+
+/// A trained actor casts by their profession history; a monster by its own level.
+#[derive(bevy::ecs::query::QueryData)]
+struct CastingLevel {
+    calling: Option<&'static Calling>,
+    mastery: &'static crate::game::actors::Mastery,
+}
+
+impl CastingLevelItem<'_, '_> {
+    fn for_spell(&self, spell: &SpellDefinition) -> i32 {
+        self.calling
+            .map_or(i32::from(self.mastery.0), |calling| trained_level(calling, spell.books))
+    }
+}
+
 pub(crate) fn book_skill(book: Spellbook) -> Skill {
     match book {
         Spellbook::Wizardry => Skill::Wizardry,
@@ -241,22 +271,23 @@ pub(crate) fn best_book(
 
 /// Whether the character may learn a spell now (retail `CanLearnSpell`): it is
 /// in one of their books and its level is within both their caster level and
-/// their realm and book training. `(followed, caster)` are their caster
-/// levels: of the profession followed now, and in all for the spell's books
-/// ([`crate::game::actors::CasterLevels`]).
+/// their realm and book training.
 pub fn can_learn(
     (character, traits, training): (&Calling, EnumSet<Trait>, impl Fn(Skill) -> u32),
     skills: &crate::game::actors::Skills,
-    (followed, caster): (i32, i32),
     spell: &SpellDefinition,
 ) -> bool {
     let books = character.profession.row().books;
     if spell.id.0 == 0 || spell.id.0 >= SpellId::LEARNABLE || (spell.books & books).is_empty() {
         return false;
     }
-    if traits.contains(Trait::CannotLearn) || followed <= 0 || spell.realm.is_none() {
+    if traits.contains(Trait::CannotLearn)
+        || caster_level(character, character.profession) <= 0
+        || spell.realm.is_none()
+    {
         return false;
     }
+    let caster = trained_level(character, spell.books);
     let by_level = (1..=7).filter(|&l| min_caster_level(l) <= caster).max().unwrap_or(0);
     let realm_points = spell.realm.map_or(0, |r| training(r.skill()));
     let book = [Spellbook::Wizardry, Spellbook::Divinity, Spellbook::Alchemy, Spellbook::Psionics]

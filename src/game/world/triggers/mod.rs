@@ -534,8 +534,12 @@ fn perform(
         }
         OpenDoor | ToggleDoor => {
             commands.run_system_cached_with(
-                acts::door,
-                (device, doing, matches!(chosen.action, OpenDoor)),
+                acts::move_prop,
+                (
+                    device,
+                    doing,
+                    acts::Motion::Door { open_only: matches!(chosen.action, OpenDoor) },
+                ),
             );
             return Ok(());
         }
@@ -544,7 +548,10 @@ fn perform(
             if container {
                 commands.run_system_cached_with(super::containers::open, input);
             } else {
-                commands.run_system_cached_with(acts::animate, input);
+                commands.run_system_cached_with(
+                    acts::move_prop,
+                    (device, doing, acts::Motion::Animate(*animation)),
+                );
             }
             return Ok(());
         }

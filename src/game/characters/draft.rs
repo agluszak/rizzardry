@@ -460,7 +460,6 @@ pub struct Learning {
     pub member: &'static Becomes,
     pub calling: Ref<'static, Calling>,
     pub traits: Ref<'static, crate::game::actors::Traits>,
-    pub levels: Ref<'static, crate::game::actors::CasterLevels>,
     pub training: Ref<'static, Training>,
     pub allotted: Ref<'static, Allotted>,
     pub granted: Ref<'static, SpellPicks>,
@@ -477,7 +476,6 @@ impl LearningItem<'_, '_> {
     pub fn changed(&self) -> bool {
         self.calling.is_changed()
             || self.traits.is_changed()
-            || self.levels.is_changed()
             || self.training.is_changed()
             || self.allotted.is_changed()
             || self.granted.is_changed()
@@ -494,13 +492,11 @@ impl Study<'_, '_> {
         if self.known.iter_many(owned).flatten().any(|known| known.0 == id) {
             return false;
         }
-        let caster = (plan.levels.followed, plan.levels.caster_level(spell));
         magic::can_learn(
             (&plan.calling, plan.traits.0, |skill| {
                 plan.training.0[skill] - plan.allotted.skills[skill]
             }),
             standing,
-            caster,
             spell,
         ) && left.clone().spend(&plan.calling, spell.books)
     }

@@ -160,29 +160,8 @@ impl AssetLoader for MlsLoader {
 /// The gameplay view of a species file. Bevy selects the `.mls` loader by
 /// requested asset type, so the same authored file has independent readiness
 /// for required body metadata and optional visual construction.
-#[derive(Default, TypePath)]
-pub struct MlsBodyLoader;
-
-impl AssetLoader for MlsBodyLoader {
-    type Asset = MonsterBody;
-    type Settings = ();
-    type Error = std::io::Error;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<MonsterBody, Self::Error> {
-        let mut text = Vec::new();
-        reader.read_to_end(&mut text).await?;
-        Ok(read_species(&String::from_utf8_lossy(&text)).body)
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["mls"]
-    }
-}
+pub(crate) const BODY_LOADER: super::Decode<MonsterBody> =
+    super::Decode(&["mls"], |bytes| Ok(read_species(&String::from_utf8_lossy(bytes)).body));
 
 #[cfg(test)]
 mod tests {

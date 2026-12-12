@@ -3,39 +3,12 @@
 //! after a `#` line, 28 impact sounds by weapon class. Anything after an
 //! asterisk is a comment.
 
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
-
 pub use crate::content::hit_sounds::HitSounds;
 
 /// Swing sounds, and impact rows (weapon classes) per material column.
 const SWINGS: usize = 38;
 const CLASSES: usize = 28;
 const MATERIALS: usize = 12;
-
-#[derive(Default, TypePath)]
-pub struct HitSoundsLoader;
-
-impl AssetLoader for HitSoundsLoader {
-    type Asset = HitSounds;
-    type Settings = ();
-    type Error = std::io::Error;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<HitSounds, std::io::Error> {
-        let mut text = Vec::new();
-        reader.read_to_end(&mut text).await?;
-        Ok(read_hit_sounds(&String::from_utf8_lossy(&text)))
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["txt"]
-    }
-}
 
 pub fn read_hit_sounds(text: &str) -> HitSounds {
     let uncommented = |line: &str| line.split('*').next().unwrap_or("").trim().to_owned();

@@ -317,7 +317,7 @@ fn monsters(app: &mut App) -> Vec<Monster> {
 #[test]
 fn body_metadata_loads_even_when_the_visual_cycles_fail() {
     use crate::content::monster::MonsterModel;
-    use crate::retail::monster_loader::{MlsBodyLoader, MlsLoader};
+    use crate::retail::monster_loader::{BODY_LOADER, MlsLoader};
     use bevy::asset::LoadState;
 
     let directory =
@@ -336,7 +336,7 @@ fn body_metadata_loads_even_when_the_visual_cycles_fail() {
     ))
     .init_asset::<MonsterBody>()
     .init_asset::<MonsterModel>()
-    .init_asset_loader::<MlsBodyLoader>()
+    .register_asset_loader(BODY_LOADER)
     .init_asset_loader::<MlsLoader>();
     app.finish();
     app.cleanup();

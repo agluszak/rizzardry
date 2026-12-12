@@ -10,7 +10,7 @@ use enum_map::EnumMap;
 
 use crate::content::characters::{Realm, Skill};
 use crate::content::spells::{SpellDefinition, SpellId};
-use crate::game::actors::{CasterLevels, Skills, UsableSkills};
+use crate::game::actors::{Skills, UsableSkills};
 use crate::game::characters::draft::{Becomes, Picked};
 use crate::game::characters::{Calling, Condition, Conditions, Training};
 use crate::game::data::Catalogs;
@@ -75,7 +75,6 @@ pub fn affordable(spell: &SpellDefinition, points: &SpellPoints) -> u32 {
 pub struct LearnedCaster {
     pub calling: &'static Calling,
     pub training: &'static Training,
-    pub levels: &'static CasterLevels,
     pub skills: &'static Skills,
     pub usable: &'static UsableSkills,
 }
@@ -88,7 +87,7 @@ impl LearnedCasterItem<'_, '_> {
     }
 
     pub fn level(&self, spell: &SpellDefinition) -> i32 {
-        self.levels.caster_level(spell)
+        super::trained_level(self.calling, spell.books)
     }
 
     pub fn boost(&self) -> u32 {

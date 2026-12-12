@@ -74,6 +74,34 @@ impl From<Truncated> for LoadError {
     }
 }
 
+/// Decode a retail file without requesting any other assets.
+#[derive(TypePath)]
+pub(crate) struct Decode<A: Asset>(
+    pub &'static [&'static str],
+    pub fn(&[u8]) -> Result<A, LoadError>,
+);
+
+impl<A: Asset> bevy::asset::AssetLoader for Decode<A> {
+    type Asset = A;
+    type Settings = ();
+    type Error = LoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn bevy::asset::io::Reader,
+        _: &(),
+        _: &mut bevy::asset::LoadContext<'_>,
+    ) -> Result<A, LoadError> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        (self.1)(&bytes)
+    }
+
+    fn extensions(&self) -> &[&str] {
+        self.0
+    }
+}
+
 /// Registers the `retail://` asset source and retail format loaders.
 ///
 /// Must be added before `DefaultPlugins`: Bevy requires asset sources to be
@@ -91,25 +119,27 @@ impl Plugin for RetailPlugin {
         app.init_asset::<LevelDefinition>()
             .init_asset_loader::<level_loader::PvlDefinitionLoader>()
             .init_asset::<crate::content::monster::MonsterBody>()
-            .init_asset_loader::<monster_loader::MlsBodyLoader>()
+            .register_asset_loader(monster_loader::BODY_LOADER)
             .init_asset::<crate::content::items::ItemCatalog>()
             .init_asset_loader::<items::ItemCatalogLoader>()
             .init_asset::<crate::content::items::LootTables>()
-            .init_asset_loader::<items::LootTablesLoader>()
+            .register_asset_loader(Decode(&["dbs"], |b| Ok(items::read_loot_tables(b)?)))
             .init_asset::<crate::content::npcs::FactCatalog>()
-            .init_asset_loader::<npcs::FactCatalogLoader>()
+            .register_asset_loader(Decode(&[], npcs::read_facts))
             .init_asset::<crate::content::npcs::NpcCatalog>()
-            .init_asset_loader::<npcs::NpcCatalogLoader>()
+            .register_asset_loader(Decode(&[], npcs::read_npcs))
             .init_asset::<crate::content::npcs::DialogueScript>()
-            .init_asset_loader::<npcs::DialogueLoader>()
+            .register_asset_loader(Decode(&["nsf"], npcs::read_dialogue))
             .init_asset::<crate::content::scripts::MonsterScript>()
-            .init_asset_loader::<scripts::MonsterScriptLoader>()
+            .register_asset_loader(Decode(&["msf"], |b| {
+                Ok(crate::content::scripts::MonsterScript::parse(&String::from_utf8_lossy(b)))
+            }))
             .init_asset::<crate::content::spells::SpellCatalog>()
-            .init_asset_loader::<spells::SpellCatalogLoader>()
+            .register_asset_loader(Decode(&["dbs"], |b| Ok(spells::read_spell_catalog(b)?)))
             .init_asset::<crate::content::spells::SpellText>()
-            .init_asset_loader::<spells::SpellTextLoader>()
+            .register_asset_loader(Decode(&["dbs"], spells::spell_text))
             .init_asset::<crate::content::species::MonsterCatalog>()
-            .init_asset_loader::<species::MonsterCatalogLoader>()
+            .register_asset_loader(Decode(&["dbs"], species::monster_catalog))
             .init_asset::<crate::content::ui::TextTable>()
             .init_asset_loader::<text_loader::TextLoader>();
     }
@@ -126,17 +156,21 @@ impl Plugin for RetailPresentationPlugin {
             .init_asset::<crate::content::monster::MonsterModel>()
             .init_asset_loader::<monster_loader::MlsLoader>()
             .init_asset::<crate::content::ui::Credits>()
-            .init_asset_loader::<credits::CreditsLoader>()
+            .register_asset_loader(Decode(&["txt"], credits::decode))
             .init_asset::<bevy::text::Font>()
             .init_asset::<crate::content::ui::SpriteSheet>()
             .init_asset_loader::<sti_loader::StiLoader>()
-            .init_asset_loader::<pcx_loader::PcxLoader>()
+            .register_asset_loader(Decode(&["pcx"], |bytes| Ok(pcx_loader::decode(bytes)?)))
             .init_asset::<crate::content::items::ItemModel>()
             .init_asset_loader::<item_model_loader::ItmLoader>()
             .init_asset::<crate::content::music::Playlist>()
-            .init_asset_loader::<playlist::PlaylistLoader>()
+            .register_asset_loader(Decode(&["mpl"], |b| {
+                Ok(playlist::read_playlist(&String::from_utf8_lossy(b)))
+            }))
             .init_asset::<crate::content::hit_sounds::HitSounds>()
-            .init_asset_loader::<hit_sounds::HitSoundsLoader>()
+            .register_asset_loader(Decode(&["txt"], |b| {
+                Ok(hit_sounds::read_hit_sounds(&String::from_utf8_lossy(b)))
+            }))
             .init_asset::<texture_loader::RetailTexture>()
             .init_asset_loader::<texture_loader::RetailTextureLoader>();
     }

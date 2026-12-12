@@ -48,38 +48,16 @@ pub(super) fn dial(
     commands.trigger(Committed { device, doing });
 }
 
-/// A locked door says so; one moving, or already as asked, does nothing.
-pub(super) fn door(
-    In((device, doing, open_only)): In<(Entity, Doing, bool)>,
-    mut doors: Query<(&Prop, &LevelOwned, &mut DoorState, &mut PropMotion, &mut TriggerState)>,
-    definitions: PlayedLevel,
-    mut effects: MessageWriter<TriggerEffect>,
-    mut commands: Commands,
-) {
-    let Ok((prop, owner, mut door, mut motion, mut state)) = doors.get_mut(device) else {
-        return doing.decline(&mut effects);
-    };
-    if door.locked {
-        effects.write(TriggerEffect::Locked);
-        return doing.decline(&mut effects);
-    }
-    let open = open_only || !door.open;
-    if motion.frame != motion.target || door.open == open {
-        return doing.decline(&mut effects);
-    }
-    door.open = open;
-    motion.target = if open {
-        prop.model(owner, &definitions).map_or(0.0, |p| p.last_frame() as f32)
-    } else {
-        0.0
-    };
-    state.awaits_animation = true;
-    commands.trigger(Committed { device, doing });
+#[derive(Clone, Copy)]
+pub(in crate::game::world) enum Motion {
+    Door { open_only: bool },
+    Animate(Animation),
 }
 
-/// The prop plays; a door's prop playing opens or shuts it.
-pub(in crate::game::world) fn animate(
-    In((device, doing, animation)): In<(Entity, Doing, Animation)>,
+/// Change the same prop and door state whether it was used as a door or
+/// asked to play its animation.
+pub(in crate::game::world) fn move_prop(
+    In((device, doing, action)): In<(Entity, Doing, Motion)>,
     mut props: Query<(
         &Prop,
         &LevelOwned,
@@ -91,15 +69,31 @@ pub(in crate::game::world) fn animate(
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) {
-    let Ok((prop, owner, motion, mut state, door)) = props.get_mut(device) else {
+    let Ok((prop, owner, mut motion, mut state, mut door)) = props.get_mut(device) else {
         return doing.decline(&mut effects);
     };
-    let Some(model) = prop.model(owner, &definitions) else {
-        return doing.decline(&mut effects);
-    };
-    PropMotion::activate(motion, model, animation);
-    if let Some(mut door) = door {
-        door.open = !door.open;
+    let model = prop.model(owner, &definitions);
+    match action {
+        Motion::Door { open_only } => {
+            let Some(door) = door.as_deref_mut() else { return doing.decline(&mut effects) };
+            if door.locked {
+                effects.write(TriggerEffect::Locked);
+                return doing.decline(&mut effects);
+            }
+            let open = open_only || !door.open;
+            if motion.frame != motion.target || door.open == open {
+                return doing.decline(&mut effects);
+            }
+            door.open = open;
+            motion.target = if open { model.map_or(0.0, |p| p.last_frame() as f32) } else { 0.0 };
+        }
+        Motion::Animate(animation) => {
+            let Some(model) = model else { return doing.decline(&mut effects) };
+            PropMotion::activate(motion, model, animation);
+            if let Some(mut door) = door {
+                door.open = !door.open;
+            }
+        }
     }
     state.awaits_animation = true;
     commands.trigger(Committed { device, doing });

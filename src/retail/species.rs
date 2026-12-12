@@ -1,8 +1,5 @@
 //! `data/databases/monsters.dbs`: a count followed by 0x297-byte species records.
 
-use bevy::asset::{AssetLoader, LoadContext, io::Reader};
-use bevy::reflect::TypePath;
-
 use super::record::{dice_at, reach};
 use crate::bytes::{
     Bytes, DecodeError, f32_at, i16_at, i32_at, lenient_string, u16_at, u32_at, utf16_string,
@@ -183,28 +180,8 @@ pub fn read_species(data: &[u8]) -> Result<Vec<Species>, DecodeError> {
     (0..count).map(|_| species(bytes.take(RECORD)?)).collect()
 }
 
-#[derive(Default, TypePath)]
-pub struct MonsterCatalogLoader;
-
-impl AssetLoader for MonsterCatalogLoader {
-    type Asset = MonsterCatalog;
-    type Settings = ();
-    type Error = super::LoadError;
-
-    async fn load(
-        &self,
-        reader: &mut dyn Reader,
-        _: &(),
-        _: &mut LoadContext<'_>,
-    ) -> Result<MonsterCatalog, super::LoadError> {
-        let mut data = Vec::new();
-        reader.read_to_end(&mut data).await?;
-        Ok(MonsterCatalog(read_species(&data)?))
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &["dbs"]
-    }
+pub(super) fn monster_catalog(bytes: &[u8]) -> Result<MonsterCatalog, super::LoadError> {
+    Ok(MonsterCatalog(read_species(bytes)?))
 }
 
 #[cfg(test)]

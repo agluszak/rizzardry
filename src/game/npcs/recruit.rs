@@ -61,20 +61,15 @@ pub fn companion(
     let calm = crate::game::characters::Conditions::default();
     let skills = crate::game::actors::Skills::affected(&training, &calling, &calm);
     let traits = crate::game::characters::traits_of(t.race, &calling);
-    // Disabled until they join, so their figures are not written yet: the
-    // caster levels are worked out here as the figure would.
-    let levels = crate::game::actors::CasterLevels::of(&calling);
     let learnable: Vec<crate::content::spells::SpellId> = t
         .spells
         .iter()
         .copied()
         .filter(|&s| {
             let spell = &content.spells[s];
-            let caster = (levels.followed, levels.caster_level(spell));
             crate::game::magic::can_learn(
                 (&calling, traits, |skill| training.0[skill]),
                 &skills,
-                caster,
                 spell,
             )
         })
@@ -479,12 +474,12 @@ mod tests {
     }
 
     /// A companion made long before they join, set aside all the while, has
-    /// their figures once they join: their caster levels, maximum health and
+    /// their figures once they join: their maximum health and
     /// usable skills are written, their most health follows, and they come
     /// whole.
     #[test]
     fn a_companion_joining_has_their_figures() {
-        use crate::game::actors::{CasterLevels, Settle, UsableSkills};
+        use crate::game::actors::{Settle, UsableSkills};
         let mut scene = scene();
         for _ in 0..3 {
             scene.app.world_mut().run_schedule(Settle);
@@ -495,7 +490,6 @@ mod tests {
         world.run_schedule(Settle);
         let companion = scene.companion;
         let calling = world.get::<Calling>(companion).unwrap().clone();
-        assert_eq!(world.get::<CasterLevels>(companion), Some(&CasterLevels::of(&calling)));
         let attributes = world.get::<crate::game::actors::Attributes>(companion).unwrap();
         let trained_health =
             calling.health(attributes[crate::content::characters::Attribute::Vitality]);

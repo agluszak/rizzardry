@@ -6,9 +6,9 @@ use bevy::prelude::*;
 
 use super::aim::Views;
 use super::conduct::Conduct;
-use crate::content::characters::Attribute;
+use crate::content::characters::{Attribute, Trait};
 use crate::game::actors::arm::Arms;
-use crate::game::actors::{ActsThoughBlind, Attributes, CanGuard, Level};
+use crate::game::actors::{Attributes, CanGuard, Level, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Attempt, Fights};
 use crate::game::rng::GameRng;
@@ -30,7 +30,7 @@ pub(super) struct Guards<'w, 's> {
         's,
         (
             (&'static Temper, &'static Attributes, &'static Conditions, &'static Level),
-            (&'static Arms, Has<ActsThoughBlind>, Has<CanGuard>),
+            (&'static Arms, &'static Traits, Has<CanGuard>),
         ),
     >,
     fellows: Query<'w, 's, (&'static Vitals, &'static Level)>,
@@ -45,9 +45,9 @@ impl Guards<'_, '_> {
         viewed: &Views,
         rng: &mut GameRng,
     ) -> Result<Attempt> {
-        let ((temper, a, conditions, level), (reach, fights_blind, can_guard)) =
+        let ((temper, a, conditions, level), (reach, traits, can_guard)) =
             self.monsters.get(monster)?;
-        let blind = conditions.has(Condition::Blind) && !fights_blind;
+        let blind = conditions.has(Condition::Blind) && !traits.has(Trait::EffectiveWhileBlind);
         if reach.longest().is_none() || (blind && !reach.reaches(gap)) {
             return Ok(Attempt::Retreat(Conduct::Withdraw));
         }

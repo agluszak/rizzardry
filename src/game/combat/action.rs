@@ -10,11 +10,11 @@ use super::turn::{
     Berserk, Fleeing, Guarding, Interceptions, MadeSpecial, Moved, Ordered, SpecialCooldown, Waited,
 };
 use super::{Battle, CombatNews, Combatants, Round, summon};
-use crate::content::characters::Attribute;
+use crate::content::characters::{Attribute, Trait};
 use crate::content::species::SpecialAttackKind;
 use crate::content::spells::SpellId;
 use crate::game::actors::arm::Arms;
-use crate::game::actors::{ActsThoughBlind, Attributes, Nature, Places};
+use crate::game::actors::{Attributes, Nature, Places, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::definitions::Rows;
@@ -118,7 +118,7 @@ fn interrupt(
     mut actors: Query<(
         &mut Conditions,
         &Attributes,
-        Has<ActsThoughBlind>,
+        &Traits,
         Has<Berserk>,
         Has<Temper>,
         Has<PartyMember>,
@@ -129,7 +129,7 @@ fn interrupt(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let Acts { actor, action } = *acts;
-    let (mut conditions, attributes, fights_blind, berserk, monster, member, lure) =
+    let (mut conditions, attributes, traits, berserk, monster, member, lure) =
         actors.get_mut(actor)?;
     let mut tell = |interrupt| {
         news.write(CombatNews::Interrupted { actor, interrupt });
@@ -143,7 +143,10 @@ fn interrupt(
         } else {
             Interrupt::Webbed
         }
-    } else if conditions.has(Condition::Blind) && !fights_blind && rng.below(100) < 20 {
+    } else if conditions.has(Condition::Blind)
+        && !traits.has(Trait::EffectiveWhileBlind)
+        && rng.below(100) < 20
+    {
         Interrupt::Blinded
     } else if conditions.has(Condition::Insane) && rng.below(100) < 80 {
         if !berserk && rng.below(100) < 40 {
