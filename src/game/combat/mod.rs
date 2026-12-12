@@ -53,7 +53,6 @@ impl Plugin for CombatPlugin {
             engage::plugin,
         ))
         .add_observer(credit_death)
-        .add_observer(count_kill)
         .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
         .add_observer(orders::end_party_move)
         .add_observer(count_cast)
@@ -439,66 +438,43 @@ pub fn settle_defeat(
     commands.remove_resource::<Battle>();
 }
 
-/// A death in the fight: a hostile body's with a worth is a kill worth it
-/// (nothing for one summoned), shared at the fight's end (retail
-/// `RecordMonsterKill`); everyone's is announced.
+/// Settle a combat death once: news for anyone, spoils for a hostile
+/// with a worth, and credit to a party member who killed it.
+#[allow(clippy::type_complexity)]
 fn credit_death(
     died: On<Add<Dead>>,
-    bodies: Query<(
-        &Side,
-        Option<&crate::game::world::population::Worth>,
-        Has<crate::game::magic::pointcasts::SummonedBy>,
-        Has<Combatant>,
-    )>,
+    killed: Query<
+        (
+            &Dead,
+            &Side,
+            &crate::game::actors::Level,
+            Option<&crate::game::world::population::Worth>,
+            Has<crate::game::world::population::Notable>,
+            Has<crate::game::magic::pointcasts::SummonedBy>,
+        ),
+        With<Combatant>,
+    >,
     mut spoils: Single<&mut Spoils, With<Battle>>,
-    mut news: MessageWriter<CombatNews>,
-) -> Result {
-    let actor = died.entity;
-    let (side, worth, summoned, fighting) = bodies.get(actor)?;
-    if !fighting {
-        return Ok(());
-    }
-    if let Some(worth) = worth
-        && side.own() == Stance::Hostile
-    {
-        spoils.kills += 1;
-        if !summoned {
-            spoils.experience += worth.0;
-        }
-    }
-    news.write(CombatNews::Killed { actor });
-    Ok(())
-}
-
-/// A member who killed a hostile in the fight has it on their tally; if it
-/// was a kill to speak of, of a level two or more above the party's
-/// average, they speak (retail `RecordMonsterKill`).
-#[allow(clippy::type_complexity)]
-fn count_kill(
-    died: On<Add<Dead>>,
-    killed: Query<(
-        (&Dead, &Side, &crate::game::actors::Level),
-        (Has<crate::game::world::population::Notable>, Has<Combatant>),
-        Has<crate::game::world::population::Worth>,
-    )>,
     mut members: Query<
         (&mut crate::game::characters::Tally, &crate::game::actors::Level),
         With<crate::game::party::roster::PartyMember>,
     >,
-    tallied: Query<Has<crate::game::party::roster::PartyMember>>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let ((&Dead { by }, side, level), (notable, fighting), worth) = killed.get(died.entity)?;
-    let Some(killer) = by.filter(|&killer| tallied.get(killer).is_ok_and(|member| member)) else {
+    let actor = died.entity;
+    let Ok((&Dead { by }, side, level, worth, notable, summoned)) = killed.get(actor) else {
         return Ok(());
     };
-    if !fighting || !worth || side.own() != Stance::Hostile {
-        return Ok(());
+    news.write(CombatNews::Killed { actor });
+    let Some(worth) = worth.filter(|_| side.own() == Stance::Hostile) else { return Ok(()) };
+    spoils.kills += 1;
+    if !summoned {
+        spoils.experience += worth.0;
     }
+    let Some(killer) = by.filter(|&killer| members.contains(killer)) else { return Ok(()) };
     let (sum, count) =
         members.iter().fold((0, 0), |(sum, count), (_, level)| (sum + level.0, count + 1));
-    let (mut tally, _) = members.get_mut(killer)?;
-    tally.kills += 1;
+    members.get_mut(killer)?.0.kills += 1;
     if notable && sum / count + 2 <= level.0 {
         news.write(CombatNews::Feat { member: killer });
     }

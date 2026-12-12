@@ -189,7 +189,6 @@ impl Plugin for PresentationPlugin {
                 automap::spawn_map_key,
                 automap::load_automap_art,
                 notices::load_notice_art,
-                screen_art::load_string_table,
                 dialog::load_dialog_art,
                 camp::load_camp_art,
                 combat_sounds::load_combat_sounds,

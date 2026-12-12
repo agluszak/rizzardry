@@ -349,36 +349,21 @@ pub fn show_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: String
     }
 }
 
-/// The game's string table, loaded at startup.
-#[derive(Resource)]
-pub struct StringTable(pub(super) Handle<TextTable>);
-
-pub fn load_string_table(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.insert_resource(StringTable(assets.load(crate::content::paths::STRINGS)));
-}
-
-/// The game's strings, for views that name things the way retail does.
+/// The same retail strings used to name items during catalog decoding.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct GameStrings<'w> {
-    table: Option<Res<'w, StringTable>>,
-    tables: Option<Res<'w, Assets<TextTable>>>,
-}
+pub struct GameStrings<'w>(Option<Res<'w, crate::game::data::Catalogs>>);
 
 impl GameStrings<'_> {
     pub fn table(&self) -> Option<&TextTable> {
-        self.tables.as_ref()?.get(&self.table.as_ref()?.0)
+        self.0.as_ref().map(|catalogs| &catalogs.strings)
     }
 
-    /// Whether the table was chosen or has (re)loaded since last looked at.
     pub fn is_changed(&self) -> bool {
-        self.table.as_ref().is_some_and(|t| t.is_changed())
-            || self.tables.as_ref().is_some_and(|t| t.is_changed())
+        self.0.as_ref().is_some_and(|c| c.is_changed())
     }
 
-    /// The string, trimmed; empty until the table has loaded.
     pub fn get(&self, id: usize) -> &str {
-        let table = self.table();
-        table.and_then(|t| t.get(id)).map_or("", str::trim)
+        self.table().and_then(|t| t.get(id)).map_or("", str::trim)
     }
 }
 

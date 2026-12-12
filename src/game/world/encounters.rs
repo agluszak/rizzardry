@@ -533,12 +533,10 @@ fn spawn_encounter(
     if generator.harasses {
         return Ok(());
     }
-    let party_level = crate::game::party::mean_level(crate::game::party::averaged_places(
-        roster.iter().map(|member| {
-            let (calling, companion) = characters.get(member).unwrap();
-            (calling.level(), companion)
-        }),
-    ));
+    let party_level = crate::game::party::mean_level(roster.iter().map(|member| {
+        let (calling, companion) = characters.get(member).unwrap();
+        (calling.level(), companion)
+    }));
     let Some(level) = level_data.of(owner.0) else { return Ok(()) };
     let table = &level.encounters.tables[generator.table];
     let Some(chosen) = choose_entry(table, party_level, night(&clock), &mut rng) else {

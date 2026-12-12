@@ -188,9 +188,8 @@ fn build_menu(world: &mut World, canvas: Entity) {
     let group = world.spawn((Node::default(), MenuPanel, Pickable::IGNORE, ChildOf(canvas))).id();
     let left = panel(world, group, Vec2::new(23., 358.), Vec2::new(141., 92.), 0);
     name_caption(world, left);
-    let strings = world
-        .get_resource::<crate::presentation::screen_art::StringTable>()
-        .and_then(|t| world.resource::<Assets<crate::content::ui::TextTable>>().get(&t.0));
+    let strings =
+        world.get_resource::<crate::game::data::Catalogs>().map(|catalogs| &catalogs.strings);
     let labels = [
         (0x727, "Charm"),
         (0x728, "Small Talk"),

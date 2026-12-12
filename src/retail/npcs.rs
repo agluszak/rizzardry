@@ -236,7 +236,7 @@ fn operation(
             }
         }
         4 => DialogueOp::Keywords(words()?),
-        5 => DialogueOp::Options(words()?),
+        5 => DialogueOp::Options(words()?.into()),
         6 if (1..=3).contains(&args[2]) => {
             DialogueOp::Reply { response: id(args[0])?, role: args[2], words: words()? }
         }
@@ -270,7 +270,7 @@ fn operation(
                 .ok_or_else(|| invalid("monster script label without a label"))?,
         )),
         14 => DialogueOp::CloseAndResume,
-        19 => DialogueOp::KeywordInput(words()?),
+        19 => DialogueOp::KeywordInput(words()?.into()),
         20 => DialogueOp::LeaveParty { npc: None },
         24 => match u16::try_from(args[0]) {
             Ok(event) => DialogueOp::PartyRemark(event),

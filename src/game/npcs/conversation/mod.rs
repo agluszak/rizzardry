@@ -38,7 +38,7 @@ pub struct Parting;
 #[derive(Component, Clone, Debug, PartialEq)]
 pub enum Asked {
     /// One of these words, chosen, or any word `typed`.
-    Options { quote: u16, words: Vec<String>, typed: bool },
+    Options { quote: u16, words: std::sync::Arc<[String]>, typed: bool },
     /// So much gold for a quote; `always`, however often it was paid for.
     Price { quote: u16, gold: u32, always: bool },
     /// Whether to give everything the party has.

@@ -1,11 +1,10 @@
-//! Loads retail text files as [`TextTable`]s: the string table
-//! (`stringdata.dat`) and level message files (`.msg`).
+//! Loads a level's message table from its `.msg` file.
 
 use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::reflect::TypePath;
 
 use super::LoadError;
-use super::strings::{read_messages, read_string_table};
+use super::strings::read_messages;
 use crate::content::ui::TextTable;
 
 #[derive(Default, TypePath)]
@@ -20,19 +19,15 @@ impl AssetLoader for TextLoader {
         &self,
         reader: &mut dyn Reader,
         _: &(),
-        context: &mut LoadContext<'_>,
+        _: &mut LoadContext<'_>,
     ) -> Result<TextTable, LoadError> {
         let mut data = Vec::new();
         reader.read_to_end(&mut data).await?;
-        if context.path().get_full_extension().is_some_and(|e| e.eq_ignore_ascii_case("msg")) {
-            Ok(TextTable(read_messages(&data).ok_or_else(malformed_messages)?))
-        } else {
-            Ok(TextTable(read_string_table(&data)?.into_iter().map(Some).collect()))
-        }
+        Ok(TextTable(read_messages(&data).ok_or_else(malformed_messages)?))
     }
 
     fn extensions(&self) -> &[&str] {
-        &["dat", "msg"]
+        &["msg"]
     }
 }
 

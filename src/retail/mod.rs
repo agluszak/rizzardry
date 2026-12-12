@@ -93,6 +93,7 @@ pub(crate) fn catalogs(
         spells: spells::read_spell_catalog(&read(paths::SPELLS)?)?,
         npcs: npcs::read_npcs(&read(paths::NPCS)?)?,
         facts: npcs::read_facts(&read(paths::FACTS)?)?,
+        strings: crate::content::ui::TextTable(strings.into_iter().map(Some).collect()),
     })
 }
 

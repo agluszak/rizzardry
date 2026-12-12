@@ -16,4 +16,5 @@ pub struct Catalogs {
     pub spells: SpellCatalog,
     pub npcs: NpcCatalog,
     pub facts: FactCatalog,
+    pub strings: crate::content::ui::TextTable,
 }

@@ -143,7 +143,7 @@ pub enum DialogueOp {
         response: Response,
     },
     Keywords(Vec<String>),
-    Options(Vec<String>),
+    Options(std::sync::Arc<[String]>),
     Reply {
         response: u16,
         role: i32,
@@ -159,7 +159,7 @@ pub enum DialogueOp {
         keeps: bool,
     },
     /// The party answers by typing one of these words, not by choosing.
-    KeywordInput(Vec<String>),
+    KeywordInput(std::sync::Arc<[String]>),
     /// The dialogue closes and the NPC goes back to what it was doing.
     CloseAndResume,
     /// The named NPC, or this one, leaves the party if it is in it.

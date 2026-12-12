@@ -194,9 +194,8 @@ pub fn health_known(
         .map(|(_, skills, ..)| skills[Skill::Mythology])
         .max()
         .unwrap_or(0);
-    let average = crate::game::party::mean_level(crate::game::party::averaged_places(
-        party.iter().map(|&(level, _, _, npc)| (level, npc)),
-    ));
+    let average =
+        crate::game::party::mean_level(party.iter().map(|&(level, _, _, npc)| (level, npc)));
     let level = i32::from(display_level);
     let knowledge = if (average as i32) < level {
         (mythology as f32 - (level as f32 - average) * 3.0 + 0.5).max(0.0) as u32

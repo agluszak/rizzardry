@@ -1,8 +1,6 @@
 //! Retail split-item presentation. This edits a quote, never inventory itself.
 use super::*;
-use crate::content::ui::TextTable;
 use crate::game::npcs::trade;
-use crate::presentation::screen_art::StringTable;
 use bevy::text::{EditableTextFilter, TextEdit};
 use bevy::ui_widgets::ModalDialog;
 
@@ -100,9 +98,8 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     ));
     label(world, panel, &name, Vec2::new(72., 15.), 226.);
     let class_name = world
-        .get_resource::<StringTable>()
-        .and_then(|strings| world.get_resource::<Assets<TextTable>>()?.get(&strings.0))
-        .and_then(|s| s.get(1087 + u8::from(class) as usize))
+        .get_resource::<crate::game::data::Catalogs>()
+        .and_then(|c| c.strings.get(1087 + u8::from(class) as usize))
         .unwrap_or("")
         .to_owned();
     label(world, panel, "Type", Vec2::new(72., 35.), 53.);
