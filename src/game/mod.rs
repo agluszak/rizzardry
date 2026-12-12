@@ -70,11 +70,6 @@ impl Plugin for GamePlugin {
                 magic::MagicPlugin,
                 inventory::plugin,
                 hits::HitsPlugin,
-            ))
-            .init_asset::<world::navigation::asset::Navmeshes>()
-            .register_asset_loader(world::navigation::asset::NavmeshLoader {
-                cache: bevy::asset::io::file::FileAssetReader::get_base_path()
-                    .join(world::navigation::asset::CACHE),
-            });
+            ));
     }
 }

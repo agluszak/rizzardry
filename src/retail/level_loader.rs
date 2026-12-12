@@ -686,7 +686,9 @@ async fn level_encounters(
 
 /// Gameplay loading is independent of textures, meshes, materials and skies.
 #[derive(Default, TypePath)]
-pub struct PvlDefinitionLoader;
+pub struct PvlDefinitionLoader {
+    pub(crate) navigation: Option<crate::game::world::navigation::asset::NavmeshCache>,
+}
 
 impl AssetLoader for PvlDefinitionLoader {
     type Asset = LevelDefinition;
@@ -750,7 +752,7 @@ impl AssetLoader for PvlDefinitionLoader {
 
         let (mut triggers, prop_triggers) = level_triggers(&sections);
         apply_locks(&mut triggers, &locks);
-        let props = sections
+        let props: Vec<_> = sections
             .props
             .iter()
             .chain(&sections.bitmaps)
@@ -810,7 +812,14 @@ impl AssetLoader for PvlDefinitionLoader {
             }
             particles.push(config);
         }
+        let navmeshes = match &self.navigation {
+            Some(cache) => cache
+                .from_level(context, &collision, &props)
+                .map_err(|e| LoadError::Invalid(e.to_string()))?,
+            None => Vec::new(),
+        };
         Ok(LevelDefinition {
+            navmeshes,
             particles,
             camera_sway: sections.camera_sway,
             collision,

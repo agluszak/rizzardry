@@ -14,7 +14,6 @@ use bevy::prelude::*;
 use bevy::asset::{LoadState, UntypedAssetId};
 use bevy::ecs::system::SystemParam;
 
-use super::navigation::asset::Navmeshes;
 use super::population::MonsterBodies;
 use super::triggers::spawn_devices;
 use super::{navigation, population};
@@ -38,7 +37,6 @@ pub struct Level {
     /// The retail path of its `.pvl`, which identifies it.
     pub path: String,
     pub definition: Handle<LevelDefinition>,
-    pub navmeshes: Option<Handle<Navmeshes>>,
     /// The messages its triggers show.
     pub messages: Option<Handle<TextTable>>,
 }
@@ -50,7 +48,6 @@ impl Level {
         Level {
             path: path.to_owned(),
             definition: assets.load(crate::content::paths::retail(path)),
-            navmeshes: Some(assets.load(crate::content::paths::retail(path))),
             messages: info
                 .map(|info| assets.load(crate::content::paths::level_messages(info.folder))),
         }
@@ -61,7 +58,7 @@ impl Level {
 #[cfg(test)]
 impl Level {
     pub fn test(definition: Handle<LevelDefinition>) -> impl Bundle {
-        (Level { path: "test".into(), definition, navmeshes: None, messages: None }, InPlay)
+        (Level { path: "test".into(), definition, messages: None }, InPlay)
     }
 }
 
@@ -359,7 +356,6 @@ fn build_world(
 pub struct SharedData<'w> {
     catalogs: Option<Res<'w, Catalogs>>,
     bodies: Res<'w, Assets<MonsterBody>>,
-    navmeshes: Res<'w, Assets<Navmeshes>>,
     motion_configs: ResMut<'w, Assets<navigation::WalkerMotionConfig>>,
 }
 
@@ -420,8 +416,7 @@ pub fn activate_level(
         }
         let geometry = geometry.get(&level.definition).expect("prepared");
         build_world(&mut commands, root, geometry, &catalogs.loot);
-        let meshes = level.navmeshes.as_ref().map(|h| shared.navmeshes.get(h).expect("prepared"));
-        let navigation = navigation::install(&mut commands, root, meshes, geometry);
+        let navigation = navigation::install(&mut commands, root, geometry);
         population::populate(
             &mut commands,
             root,
@@ -455,8 +450,7 @@ fn prepare(
         matches!(assets.get_load_state(handle), Some(LoadState::Failed(_)))
     };
     assert!(
-        !failed(level.definition.id().untyped())
-            && !level.navmeshes.iter().any(|h| failed(h.id().untyped())),
+        !failed(level.definition.id().untyped()),
         "{}: a file it needs failed to load",
         level.path
     );
@@ -477,7 +471,7 @@ fn prepare(
         level.path
     );
     bodies.0.values().all(|body| shared.bodies.contains(body))
-        && level.navmeshes.as_ref().is_none_or(|h| assets.is_loaded_with_dependencies(h))
+        && geometry.navmeshes.iter().all(|h| assets.is_loaded_with_dependencies(h))
 }
 
 /// A new campaign's party, its members joining complete and in order.

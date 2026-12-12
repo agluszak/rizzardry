@@ -138,8 +138,13 @@ impl Plugin for RetailPlugin {
     }
 
     fn finish(&self, app: &mut App) {
+        use crate::game::world::navigation::asset::{CACHE, NavmeshCache};
         app.init_asset::<LevelDefinition>()
-            .init_asset_loader::<level_loader::PvlDefinitionLoader>()
+            .register_asset_loader(level_loader::PvlDefinitionLoader {
+                navigation: Some(NavmeshCache {
+                    cache: bevy::asset::io::file::FileAssetReader::get_base_path().join(CACHE),
+                }),
+            })
             .init_asset::<crate::content::monster::MonsterBody>()
             .register_asset_loader(monster_loader::BODY_LOADER)
             .init_asset::<crate::content::npcs::DialogueScript>()

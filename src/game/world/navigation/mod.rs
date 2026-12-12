@@ -212,11 +212,10 @@ pub fn feet(origin: Vec3, walker: Option<&Walker>) -> Vec3 {
 pub fn install(
     commands: &mut Commands,
     root: Entity,
-    navmeshes: Option<&asset::Navmeshes>,
     geometry: &LevelDefinition,
 ) -> LevelNavigation {
     let mut archipelagos = Vec::new();
-    for (class, navmesh) in navmeshes.into_iter().flat_map(|m| &m.0).enumerate() {
+    for (class, navmesh) in geometry.navmeshes.iter().enumerate() {
         let radius = bake::SIZE_CLASSES[class];
         let mut options = ArchipelagoOptions::from_agent_radius(radius);
         // Actor origins float above the ground; sample the navmesh beneath.

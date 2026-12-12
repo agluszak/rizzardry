@@ -4,19 +4,13 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext};
+use bevy::asset::LoadContext;
 use bevy::prelude::*;
-use bevy::reflect::TypePath;
 use bevy_landmass::{HeightNavigationMesh3d, HeightPolygon, NavMesh3d, NavigationMesh3d};
 
 use super::bake::{NavmeshBakeSettings, SIZE_CLASSES, bake};
 use crate::bytes::{Bytes, Truncated};
 use crate::content::level::CollisionMesh;
-use crate::retail::navmesh::level_collision;
-
-#[derive(Asset, TypePath)]
-pub struct Navmeshes(#[dependency] pub Vec<Handle<NavMesh3d>>);
 
 const NAVMESH_EXTENSION: &str = "navmesh";
 
@@ -26,10 +20,6 @@ pub enum NavmeshAssetError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Truncated(#[from] Truncated),
-    #[error(transparent)]
-    Source(#[from] bevy::asset::ReadAssetBytesError),
-    #[error("navmesh input: {0}")]
-    Input(#[from] crate::bytes::DecodeError),
     #[error("navmesh bake failed: {0}")]
     Bake(String),
     #[error("not a navmesh file of format version {VERSION}")]
@@ -128,9 +118,8 @@ fn decode(data: &[u8]) -> Result<NavigationMesh3d, NavmeshAssetError> {
 /// Where baked navmeshes are cached, under the asset base path.
 pub const CACHE: &str = "imported_assets/navmesh";
 
-/// Bakes all walker size classes from a retail level's collision.
-#[derive(TypePath)]
-pub struct NavmeshLoader {
+/// Bakes all walker size classes from a level's collision.
+pub struct NavmeshCache {
     pub cache: PathBuf,
 }
 
@@ -151,7 +140,7 @@ pub fn collision_key(mesh: &CollisionMesh) -> u64 {
     hasher.finish()
 }
 
-impl NavmeshLoader {
+impl NavmeshCache {
     pub fn navmesh(
         &self,
         level: &Path,
@@ -213,29 +202,22 @@ fn remove_superseded(current: &Path) {
     }
 }
 
-impl AssetLoader for NavmeshLoader {
-    type Asset = Navmeshes;
-    type Settings = ();
-    type Error = NavmeshAssetError;
-
-    async fn load(
+impl NavmeshCache {
+    pub fn from_level(
         &self,
-        reader: &mut dyn Reader,
-        _: &(),
         context: &mut LoadContext<'_>,
-    ) -> Result<Navmeshes, NavmeshAssetError> {
+        collision: &CollisionMesh,
+        props: &[crate::content::level::PropModel],
+    ) -> Result<Vec<Handle<NavMesh3d>>, NavmeshAssetError> {
         let path = context.path().path().to_owned();
-        let oct = context
-            .read_asset_bytes(
-                bevy::asset::AssetPath::from(path.with_extension("oct"))
-                    .with_source(context.path().source().clone_owned()),
-            )
-            .await?;
-        let mut pvl = Vec::new();
-        reader.read_to_end(&mut pvl).await?;
-        let collision = level_collision(&oct, &pvl)?;
+        let mut collision = collision.clone();
+        for prop in props.iter().filter(|prop| prop.collidable) {
+            for part in &prop.parts {
+                collision.append(&part.collision, &part.transform, false);
+            }
+        }
         let key = collision_key(&collision);
-        let meshes = (0..SIZE_CLASSES.len())
+        (0..SIZE_CLASSES.len())
             .map(|class| {
                 let mesh = self.navmesh(&path, class, &collision, key)?;
                 let valid =
@@ -245,7 +227,6 @@ impl AssetLoader for NavmeshLoader {
                     NavMesh3d { nav_mesh: Arc::new(valid) },
                 ))
             })
-            .collect::<Result<_, NavmeshAssetError>>()?;
-        Ok(Navmeshes(meshes))
+            .collect()
     }
 }

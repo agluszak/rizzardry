@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Parser;
 
-use rizzardry::game::world::navigation::asset::{CACHE, NavmeshLoader, cache_stem, collision_key};
+use rizzardry::game::world::navigation::asset::{CACHE, NavmeshCache, cache_stem, collision_key};
 use rizzardry::game::world::navigation::bake::SIZE_CLASSES;
 use rizzardry::retail::files::RetailFiles;
 use rizzardry::retail::navmesh::level_collision;
@@ -23,9 +23,8 @@ struct Args {
 fn main() {
     let args = Args::parse();
     let files = RetailFiles::open(&args.retail).expect("a Wizardry 8 installation");
-    let loader = NavmeshLoader {
-        cache: bevy::asset::io::file::FileAssetReader::get_base_path().join(CACHE),
-    };
+    let loader =
+        NavmeshCache { cache: bevy::asset::io::file::FileAssetReader::get_base_path().join(CACHE) };
     let work: Vec<_> = files.names().filter(|name| name.ends_with(".pvl")).collect();
     let total = work.len() * SIZE_CLASSES.len();
     let read = |name: &str| {

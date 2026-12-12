@@ -112,6 +112,8 @@ pub struct LevelDefinition {
     /// Authored underwater camera distortion, changed by trigger calls.
     pub camera_sway: bool,
     pub collision: CollisionMesh,
+    #[dependency]
+    pub navmeshes: Vec<Handle<bevy_landmass::NavMesh3d>>,
     pub map_layers: Vec<f32>,
     /// The authored sight limit, independent of any rendering camera.
     pub sight_distance: Option<f32>,

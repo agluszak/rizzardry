@@ -26,7 +26,6 @@ fn app() -> App {
         .add_plugins(crate::game::npcs::NpcPlugin)
         .init_resource::<crate::game::time::GameClock>()
         .init_asset::<LevelDefinition>()
-        .init_asset::<crate::game::world::navigation::asset::Navmeshes>()
         .init_asset::<MonsterBody>()
         .init_asset::<crate::content::ui::TextTable>()
         .init_resource::<Assets<PartyMotionConfig>>()
@@ -122,12 +121,7 @@ fn test_level(app: &mut App, collision: CollisionMesh) -> Level {
         monsters: vec![crab],
         ..default()
     });
-    Level {
-        path: "levels/test/test.pvl".into(),
-        definition: geometry,
-        navmeshes: None,
-        messages: None,
-    }
+    Level { path: "levels/test/test.pvl".into(), definition: geometry, messages: None }
 }
 
 /// A Human Fighter to found a new game's party.
