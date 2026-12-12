@@ -15,52 +15,25 @@ use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Allegiances, Stance};
 use crate::game::world::population::Special;
 
-/// Its special attack may be made, as far as the monster itself goes (retail
-/// `CanMonsterFlee`, `UpdateMonsterAI`): it has one with a chance, it is not
-/// cooling down, its stamina is at least a tenth of its most, and a silence
-/// does not stop it (only one that honours silence is stopped).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct SpecialReady;
-
 /// Whether a special attack calls up its group rather than breathes.
 pub fn summons(attack: &SpecialAttack) -> bool {
     attack.kind.is_some_and(|kind| special(kind).summons.is_some())
 }
 
-/// Being ready for its special attack follows the attack, its cooldown, its
-/// stamina and its silence.
-#[allow(clippy::type_complexity)]
+/// A special attack must be off cooldown, with a tenth of full stamina.
 pub(crate) fn ready(
-    monsters: Query<(
-        Entity,
-        &Special,
-        Option<&SpecialCooldown>,
-        &Vitals,
-        &Conditions,
-        Has<SpecialReady>,
-    )>,
-    mut commands: Commands,
-) {
-    for (monster, attack, cooldown, vitals, conditions, was) in &monsters {
-        let attack = attack.0;
-        let silenced = attack
-            .kind
-            .is_some_and(|kind| conditions.has(Condition::Silenced) && special(kind).silenced);
-        let now = attack.kind.is_some()
-            && attack.chance != 0
-            && cooldown.is_none_or(|cooldown| cooldown.0 == 0)
-            && vitals.stamina.current >= vitals.stamina.max / 10
-            && !silenced;
-        match (now, was) {
-            (true, false) => {
-                commands.entity(monster).insert(SpecialReady);
-            }
-            (false, true) => {
-                commands.entity(monster).remove::<SpecialReady>();
-            }
-            _ => {}
-        }
-    }
+    attack: &Special,
+    cooldown: Option<&SpecialCooldown>,
+    vitals: &Vitals,
+    conditions: &Conditions,
+) -> bool {
+    attack
+        .0
+        .kind
+        .is_some_and(|kind| !conditions.has(Condition::Silenced) || !special(kind).silenced)
+        && attack.0.chance != 0
+        && cooldown.is_none_or(|cooldown| cooldown.0 == 0)
+        && vitals.stamina.current >= vitals.stamina.max / 10
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -75,9 +48,12 @@ pub(super) struct Specials<'w, 's> {
             Option<&'static Slots>,
             &'static Arms,
             &'static Vitals,
-            &'static crate::game::actors::Level,
+            (
+                &'static crate::game::actors::Level,
+                Option<&'static SpecialCooldown>,
+                &'static Conditions,
+            ),
         ),
-        With<SpecialReady>,
     >,
     breaths: Query<'w, 's, (), With<Breath>>,
     places: crate::game::actors::Places<'w, 's>,
@@ -92,8 +68,12 @@ impl Specials<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (Special(attack), standing, slots, reach, vitals, level) =
+        let (attack, standing, slots, reach, vitals, (level, cooldown, conditions)) =
             self.monsters.get(monster).ok()?;
+        if !ready(attack, cooldown, vitals, conditions) {
+            return None;
+        }
+        let attack = &attack.0;
         let toward = if summons(attack) {
             (gap <= Reach::Long.metres() && standing.stance() != Stance::Friendly)
                 .then_some(monster)?

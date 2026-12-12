@@ -618,8 +618,7 @@ fn perform(
             None
         }
         Fountain(fountain) => {
-            commands
-                .run_system_cached_with(super::fountains::drink, (device, doing, fountain.clone()));
+            commands.run_system_cached_with(super::fountains::drink, (device, doing, *fountain));
             return Ok(());
         }
         Shake { seconds, intensity, fade_out } => {

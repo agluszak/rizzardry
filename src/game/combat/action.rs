@@ -14,7 +14,7 @@ use crate::content::characters::{Attribute, Trait};
 use crate::content::species::SpecialAttackKind;
 use crate::content::spells::SpellId;
 use crate::game::actors::arm::Arms;
-use crate::game::actors::{Attributes, Nature, Places, Traits};
+use crate::game::actors::{Attributes, Modifiers, Nature, Places, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::definitions::Rows;
@@ -320,13 +320,13 @@ pub struct Retreat {
 pub(super) fn retreat(
     retreat: On<Retreat>,
     mut commands: Commands,
-    actors: Query<(Option<&Walker>, Option<&close::Move>, Has<Moved>)>,
+    actors: Query<(Option<&Walker>, Has<Moved>, &Nature, &Modifiers, &Conditions)>,
     places: Places,
     party: Single<Entity, With<Party>>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let Retreat { actor, conduct, quiet } = *retreat;
-    let (walker, moves, moved) = actors.get(actor)?;
+    let (walker, moved, nature, modifiers, conditions) = actors.get(actor)?;
     super::turn::finish(&mut commands, actor);
     commands.run_system_cached(super::turn::pause);
     if !walker.is_some_and(|w| w.speed > 0.0) || moved {
@@ -337,7 +337,12 @@ pub(super) fn retreat(
     let effort = if conduct == Conduct::Flee { Effort::Run } else { Effort::Return };
     commands.trigger(Exerted { actor, effort });
     // A flight never charges.
-    let metres = moves.map_or(0.0, |moves| moves.walking);
+    let metres = close::distance(
+        nature.stride.unwrap_or(0.0),
+        modifiers.laid.stride,
+        conditions.has(Condition::Slowed),
+        false,
+    );
     let feet = places.of(actor).feet;
     let away = close::withdraws_to(feet, places.of(*party).eye, metres);
     commands.entity(actor).insert((

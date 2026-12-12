@@ -39,7 +39,12 @@ pub(super) fn give_orders(
     mut requests: MessageReader<GiveOrder>,
     roster: Single<&crate::game::party::roster::PartyRoster>,
     mut orders: Query<
-        (&mut crate::game::party::Order, &crate::game::actors::Traits, Has<breath::CanBreathe>),
+        (
+            &mut crate::game::party::Order,
+            &crate::game::actors::Traits,
+            &crate::game::actors::Modifiers,
+            &crate::game::characters::Vitals,
+        ),
         With<crate::game::actors::CanFight>,
     >,
 ) {
@@ -47,10 +52,10 @@ pub(super) fn give_orders(
     use crate::game::party::Order;
     for &GiveOrder { member, order } in requests.read() {
         if roster.contains(&member)
-            && let Ok((mut current, character, can_breathe)) = orders.get_mut(member)
+            && let Ok((mut current, traits, modifiers, vitals)) = orders.get_mut(member)
             // Only those with the trait go berserk.
-            && (order != Order::Berserk || character.has(Trait::Berserk))
-            && (!matches!(order, Order::Breathe(_)) || can_breathe)
+            && (order != Order::Berserk || traits.has(Trait::Berserk))
+            && (!matches!(order, Order::Breathe(_)) || breath::ready(traits, modifiers, vitals))
         {
             current.set_if_neq(order);
         }

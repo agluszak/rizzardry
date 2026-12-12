@@ -111,15 +111,6 @@ pub struct Charges {
     pub full: u16,
 }
 
-/// It stays when its last charge is spent: it is still a weapon, armour
-/// or a curse.
-#[derive(Component, Clone, Debug)]
-pub struct KeepsEmpty;
-
-/// One is used up each time it is used: a stack's, or a drink.
-#[derive(Component, Clone, Debug)]
-pub struct SpentByUse;
-
 /// What the party knows of an item.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Known {
@@ -131,10 +122,6 @@ pub struct Known {
 /// What one of it weighs, in tenths of a pound.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Weight(pub u16);
-
-/// The party may not part with it.
-#[derive(Component, Clone, Debug)]
-pub struct Crucial;
 
 /// Worn in use, it cannot be taken off until its curse is released.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,15 +269,6 @@ pub fn make(
     } else if definition.quantity != QuantityKind::None {
         let full = definition.initial_quantity.maximum() as u16;
         item.insert(Charges { left: amount, full });
-    }
-    if counted || definition.class == EquipClass::Drink {
-        item.insert(SpentByUse);
-    }
-    if definition.keeps_empty() {
-        item.insert(KeepsEmpty);
-    }
-    if definition.crucial {
-        item.insert(Crucial);
     }
     if definition.container {
         item.insert(Bag);
@@ -782,23 +760,25 @@ pub struct Load {
 
 fn load(
     event: On<Load>,
-    mut stock: Query<(Option<&mut Charges>, Option<&mut Count>, Has<KeepsEmpty>)>,
+    mut stock: Query<(&Item, Option<&mut Charges>, Option<&mut Count>)>,
+    catalog: Res<Catalogs>,
     mut commands: Commands,
 ) -> Result {
     // Only what holds charges is loaded.
-    let (Some(&taking), ..) = stock.get(event.into)? else { return Ok(()) };
-    let (charges, count, keeps) = stock.get(event.from)?;
+    let (_, Some(&taking), _) = stock.get(event.into)? else { return Ok(()) };
+    let (&Item(id), charges, count) = stock.get(event.from)?;
+    let keeps = catalog.items.get(id).is_some_and(ItemDefinition::keeps_empty);
     let stacked = count.map(|count| count.of);
     let Some(available) = stacked.or(charges.map(|from| from.left)) else { return Ok(()) };
     let moved = available.min(taking.full.max(taking.left) - taking.left);
-    if let (Some(mut into), ..) = stock.get_mut(event.into)? {
+    if let (_, Some(mut into), _) = stock.get_mut(event.into)? {
         into.left += moved;
     }
     let left = available - moved;
     match stock.get_mut(event.from)? {
-        (_, Some(mut count), _) => count.of = left,
-        (Some(mut charges), None, _) => charges.left = left,
-        (None, None, _) => {}
+        (_, _, Some(mut count)) => count.of = left,
+        (_, Some(mut charges), None) => charges.left = left,
+        _ => {}
     }
     if left == 0 && (stacked.is_some() || !keeps) {
         commands.entity(event.from).despawn();
@@ -818,20 +798,22 @@ pub struct Spend {
 
 fn spend(
     event: On<Spend>,
-    mut items: Query<(Option<&mut Charges>, Option<&mut Count>, Has<SpentByUse>, Has<KeepsEmpty>)>,
+    mut items: Query<(&Item, Option<&mut Charges>, Option<&mut Count>)>,
+    catalog: Res<Catalogs>,
     mut commands: Commands,
 ) -> Result {
-    let (charges, count, spent_by_use, keeps) = items.get_mut(event.item)?;
+    let (&Item(id), charges, count) = items.get_mut(event.item)?;
+    let definition = catalog.items.get(id);
     let gone = match (charges, count) {
         (Some(mut charges), _) => {
             charges.left -= charges.left.min(event.amount);
-            charges.left == 0 && !keeps
+            charges.left == 0 && !definition.is_some_and(ItemDefinition::keeps_empty)
         }
-        (None, Some(mut count)) if spent_by_use => {
+        (None, Some(mut count)) => {
             count.of -= count.of.min(event.amount);
             count.of == 0
         }
-        (None, _) => spent_by_use,
+        (None, None) => definition.is_some_and(|item| item.class == EquipClass::Drink),
     };
     if gone {
         commands.entity(event.item).despawn();
@@ -1219,12 +1201,11 @@ fn throw(
     party: Single<Entity, With<Party>>,
     level: Single<Entity, With<InPlay>>,
     items: Items,
-    crucial: Query<(), With<Crucial>>,
     mut news: MessageWriter<ItemNews>,
     mut commands: Commands,
 ) {
     let Some(item) = items.held(*party) else { return };
-    if crucial.contains(item) {
+    if items.definition(item).is_some_and(|item| item.crucial) {
         news.write(ItemNews::CannotDrop);
         return;
     }
@@ -2125,7 +2106,7 @@ mod tests {
         let level = world.spawn(InPlay).id();
         let at = Vec3::new(4.0, 0.25, -2.0);
         let (ring, bow) = (new(&mut world, RING, 1), new(&mut world, BOW, 1));
-        world.entity_mut(ring).insert(Crucial);
+        world.resource_mut::<Catalogs>().items.0[usize::from(RING.0)].crucial = true;
         hold(&mut world, ring);
         world.trigger(Throw { at });
         world.flush();

@@ -372,7 +372,7 @@ fn breathe_as_ordered(
     mut commands: Commands,
     mut members: Query<(
         &mut Ordered,
-        Has<super::breath::CanBreathe>,
+        (&crate::game::actors::Traits, &crate::game::actors::Modifiers),
         &Vitals,
         &crate::game::actors::Level,
     )>,
@@ -383,12 +383,12 @@ fn breathe_as_ordered(
     content: Res<Catalogs>,
 ) -> Result {
     let combatants = combatants.map_or(&[][..], super::Combatants::entities);
-    let (mut order, can_breathe, vitals, level) = members.get_mut(actor)?;
+    let (mut order, (traits, modifiers), vitals, level) = members.get_mut(actor)?;
     let cone = content.spells[SpellId::SPECIAL_ATTACK_CONE].reach.metres();
     let aimed = combatants.contains(&target)
         && !living.get(target)?.is_dead()
         && spell_reaches(&places.of(actor), &places.of(target), cone, &obstacles);
-    if !(can_breathe && aimed) {
+    if !(aimed && super::breath::ready(traits, modifiers, vitals)) {
         order.0 = Order::Defend;
         finish(&mut commands, actor);
         return Ok(());

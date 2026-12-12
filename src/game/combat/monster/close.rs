@@ -5,8 +5,6 @@
 use bevy::prelude::*;
 
 use crate::content::species::Reach;
-use crate::game::actors::{Modifiers, Nature};
-use crate::game::characters::{Condition, Conditions, Vitals};
 
 /// Metres per unit of a species' `combat_move_range` (retail `SetUpMonsterTurn`).
 pub const METRES_PER_MOVE_RANGE: f32 = 20.0;
@@ -14,67 +12,16 @@ pub const METRES_PER_MOVE_RANGE: f32 = 20.0;
 /// Stop this far inside an attack's reach (retail `Combat.cpp:2486-2551`).
 const ARRIVAL_MARGIN: f32 = 0.3;
 
-/// How far it moves in one action in a fight (retail `SetUpMonsterTurn`,
-/// `Combat.cpp:2855-2909`): its stride walking, half again at a charge, plus
-/// the share of its stride Haste adds, or halved when slowed. Only one that
-/// strides has it.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Move {
-    pub walking: f32,
-    pub charging: f32,
-}
-
-/// Hurt enough to charge rather than walk up: at 95 percent of its health
-/// or less (retail `SetUpMonsterTurn`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Charges;
-
-/// How far a walker moves follows its stride, Haste and being slowed.
-#[allow(clippy::type_complexity)]
-pub fn moves(
-    actors: Query<
-        (Entity, &Nature, &Modifiers, &Conditions, Option<&Move>),
-        With<crate::game::world::navigation::Walker>,
-    >,
-    mut commands: Commands,
-) {
-    for (actor, nature, modifiers, conditions, was) in &actors {
-        let now = nature.stride.map(|stride| {
-            let haste = modifiers.laid.stride;
-            let slowed = conditions.has(Condition::Slowed);
-            let by = |budget: f32| {
-                if haste > 0.0 {
-                    budget + stride * haste
-                } else if slowed {
-                    budget * 0.5
-                } else {
-                    budget
-                }
-            };
-            Move { walking: by(stride), charging: by(stride * 1.5) }
-        });
-        match (now, was) {
-            (Some(now), Some(&was)) if now == was => {}
-            (Some(now), _) => {
-                commands.entity(actor).insert(now);
-            }
-            (None, Some(_)) => {
-                commands.entity(actor).remove::<Move>();
-            }
-            (None, None) => {}
-        }
-    }
-}
-
-/// Charging follows its health.
-pub fn charging(actors: Query<(Entity, &Vitals, Has<Charges>)>, mut commands: Commands) {
-    for (actor, vitals, was) in &actors {
-        let now = vitals.health.current * 100 <= vitals.health.max * 95;
-        if now && !was {
-            commands.entity(actor).insert(Charges);
-        } else if !now && was {
-            commands.entity(actor).remove::<Charges>();
-        }
+/// A monster moves by its stride, half again on a charge, modified by
+/// Haste or Slow (retail `SetUpMonsterTurn`).
+pub fn distance(stride: f32, haste: f32, slowed: bool, charge: bool) -> f32 {
+    let budget = if charge { stride * 1.5 } else { stride };
+    if haste > 0.0 {
+        budget + stride * haste
+    } else if slowed {
+        budget * 0.5
+    } else {
+        budget
     }
 }
 

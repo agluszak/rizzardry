@@ -7,7 +7,7 @@ use super::action::Fights;
 use super::approach::{CombatMove, MoveGoal};
 use super::attack::{self, Surprise};
 use super::effort::{Effort, Exerted, Tires};
-use super::monster::close::{self, Charges, Move};
+use super::monster::close;
 use super::turn::{
     AttacksLeft, Berserk, Guards, Interceptions, Lightning, Moved, NextMoment, Ordered, Spotted,
     Waited,
@@ -18,7 +18,7 @@ use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arms, Grip};
 use crate::game::actors::{
     Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, CanGuard, HitPlaces,
-    Laying, Level, Mastery, Modifiers, Places, Reduction, Skills, Traits, Unseated,
+    Laying, Level, Mastery, Modifiers, Nature, Places, Reduction, Skills, Traits, Unseated,
     VulnerableFromBehind, fatigue, reaches,
 };
 use crate::game::characters::{
@@ -336,7 +336,7 @@ fn close_in(
     In((actor, nearest)): In<(Entity, Option<Entity>)>,
     mut commands: Commands,
     actors: Query<(
-        (Has<Moved>, Option<&Walker>, Option<&Move>, Has<Charges>),
+        (Has<Moved>, Option<&Walker>, &Nature, &Modifiers, &Conditions),
         (&Arms, Allegiances, &Vitals),
     )>,
     living: Query<(), With<Vitals>>,
@@ -345,8 +345,9 @@ fn close_in(
     roster: Single<&PartyRoster>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let ((moved, walker, moves, charges), (furthest, standing, vitals)) = actors.get(actor)?;
-    let (Some(walker), Some(moves)) = (walker, moves.filter(|_| !moved)) else {
+    let ((moved, walker, nature, modifiers, conditions), (furthest, standing, vitals)) =
+        actors.get(actor)?;
+    let (Some(walker), Some(stride)) = (walker, nature.stride.filter(|_| !moved)) else {
         super::turn::finish(&mut commands, actor);
         return Ok(());
     };
@@ -366,7 +367,10 @@ fn close_in(
         super::turn::finish(&mut commands, actor);
         return Ok(());
     };
-    let budget = if charges { moves.charging } else { moves.walking };
+    // Hurt to 95 percent health or less, the monster charges.
+    let charges = vitals.health.current * 100 <= vitals.health.max * 95;
+    let budget =
+        close::distance(stride, modifiers.laid.stride, conditions.has(Condition::Slowed), charges);
     commands.entity(actor).insert((
         Moved,
         NextMoment((round.moment * 2).min(100)),
@@ -604,7 +608,6 @@ fn fate(
 /// by 10 for an unaware blow and 10 for a natural one; one of those at random
 /// takes the blow, tired `below(3) + 2` by it. Whom the swing strikes is then
 /// known.
-#[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step_in(
     (In((with, fate)), InMut(surprise)): (In<(Attack, Fate)>, InMut<Surprise>),
@@ -897,16 +900,16 @@ fn pay_for_swing(
     let actor = with.actor;
     let arm = arms.get(with.actor)?.get(with.arm)?;
     let loaded = arm.loaded.is_some();
-    if let Ok((conditions, own, burden)) = attackers.get(actor) {
-        if let Some(burden) = burden.filter(|_| arm.grip.is_some()) {
-            let (below, add) = attack::stamina_draw(with.mode, arm.heft);
-            let cost = (rng.below(below) + add)
-                * if with.fury { 2 } else { 1 }
-                * if conditions.has(Condition::Diseased) { 2 } else { 1 };
-            let slowed = conditions.has(Condition::Slowed);
-            let stamina = burden.load.scale_fatigue(cost, slowed, own.laid.stride > 0.0);
-            commands.trigger(Tires { actor, stamina });
-        }
+    if let Ok((conditions, own, burden)) = attackers.get(actor)
+        && let Some(burden) = burden.filter(|_| arm.grip.is_some())
+    {
+        let (below, add) = attack::stamina_draw(with.mode, arm.heft);
+        let cost = (rng.below(below) + add)
+            * if with.fury { 2 } else { 1 }
+            * if conditions.has(Condition::Diseased) { 2 } else { 1 };
+        let slowed = conditions.has(Condition::Slowed);
+        let stamina = burden.load.scale_fatigue(cost, slowed, own.laid.stride > 0.0);
+        commands.trigger(Tires { actor, stamina });
     }
     // A monster's natural attack has no grip, and shoots nothing.
     let ranged = arm

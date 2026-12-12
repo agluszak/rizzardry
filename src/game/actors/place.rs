@@ -66,10 +66,10 @@ impl Place {
         let gap = self.gap(to);
         let forward = self.forward().with_y(0.0);
         notices(&Noticing {
-            open: open,
+            open,
             line: open && gap <= far && obstacles.clear(self.eye, to.eye),
-            senses: senses,
-            bonus: bonus,
+            senses,
+            bonus,
             angle: forward.angle_between((to.eye - self.eye).with_y(0.0)),
             gap,
             hider_level: hidden.level,

@@ -12,7 +12,7 @@
 
 use super::monster::aim;
 use super::monster::slot::{Breath, Slots};
-use super::monster::special::SpecialReady;
+use super::monster::special;
 use super::*;
 use crate::game::world::navigation::walking_distance;
 use crate::game::world::population::CastChance;
@@ -138,7 +138,7 @@ pub(super) fn look_to_open(
     casters: Query<(
         &CastChance,
         &Slots,
-        Has<SpecialReady>,
+        Option<(&crate::game::world::population::Special, Option<&super::turn::SpecialCooldown>)>,
         &crate::game::characters::Conditions,
         Has<crate::game::actors::KeepsAlchemy>,
     )>,
@@ -149,7 +149,12 @@ pub(super) fn look_to_open(
     level: PlayedLevel,
     perception: aim::Perception,
     aiming: aim::Aiming,
-    bodies: Query<(&Monster, &crate::game::actors::arm::Arms, Has<crate::game::actors::CanFight>)>,
+    bodies: Query<(
+        &Monster,
+        &crate::game::actors::arm::Arms,
+        &Vitals,
+        Has<crate::game::actors::CanFight>,
+    )>,
     party: Single<Entity, With<Party>>,
     places: Places,
     mut commands: Commands,
@@ -173,7 +178,8 @@ pub(super) fn look_to_open(
             continue;
         }
         let can_act = |(fighter, ..): (Entity, &Allegiance, &Side)| {
-            let (monster, reach, fit) = bodies.get(fighter).expect("a fighter is a monster");
+            let (monster, reach, vitals, fit) =
+                bodies.get(fighter).expect("a fighter is a monster");
             let close = reach.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
             fit && (reach.reaches(places.gap(fighter, *party))
                 || (close && monster.body.speed > 0.0)
@@ -187,7 +193,13 @@ pub(super) fn look_to_open(
                         let eligible = chance.0 != 0
                             && spell.aimed_at_enemies()
                             && !crate::game::magic::castable::silenced(spell, conditions, keeps);
-                        let weighed = if slots.contains(slot) { ready } else { eligible };
+                        let weighed = if slots.contains(slot) {
+                            ready.is_some_and(|(attack, cooldown)| {
+                                special::ready(attack, cooldown, vitals, conditions)
+                            })
+                        } else {
+                            eligible
+                        };
                         weighed && !aiming.aims(slot, fighter, &views).is_empty()
                     })
                 }))

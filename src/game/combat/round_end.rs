@@ -130,9 +130,9 @@ fn leave_fight(
             Stance::Neutral => (fellows().any(|m| reinforcing.contains(m)), false),
             Stance::Hostile => {
                 let engages = fellows().any(|m| making_out.contains(m));
-                (engages || fellows().any(|m| sees_foe(m)), engages)
+                (engages || fellows().any(&sees_foe), engages)
             }
-            Stance::Friendly => (fellows().any(|m| sees_foe(m)), false),
+            Stance::Friendly => (fellows().any(&sees_foe), false),
         };
         engaged |= engages;
         if !stays {

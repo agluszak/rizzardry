@@ -17,24 +17,24 @@ const FIST_SOUND: u8 = 9;
 
 #[derive(Component)]
 pub enum Arms {
-    Hands([Arm; 2]),
+    Hands(Box<[Arm; 2]>),
     Natural(Box<[Arm]>),
 }
 
 impl Default for Arms {
     fn default() -> Self {
-        Self::Hands([WeaponSlot::Primary, WeaponSlot::Secondary].map(|hand| Arm {
+        Self::Hands(Box::new([WeaponSlot::Primary, WeaponSlot::Secondary].map(|hand| Arm {
             hand,
             grip: Some(Grip::Idle),
             ..default()
-        }))
+        })))
     }
 }
 
 impl Arms {
     pub fn all(&self) -> &[Arm] {
         match self {
-            Self::Hands(hands) => hands,
+            Self::Hands(hands) => hands.as_slice(),
             Self::Natural(attacks) => attacks,
         }
     }
@@ -223,7 +223,8 @@ fn write_hands(
     held: Items,
 ) -> Result {
     for (member, mut arms, a, skills, calling, abilities, traits, burden) in &mut members {
-        let Arms::Hands([main, off]) = &mut *arms else { continue };
+        let Arms::Hands(hands) = &mut *arms else { continue };
+        let [main, off] = hands.as_mut();
         let get = |slot: WeaponSlot| {
             let entity = held.worn(member, slot.equip())?;
             let definition = held.definition(entity)?;
@@ -260,9 +261,11 @@ fn write_hands(
         // A punch uses what the off hand actually holds, even if it can't
         // attack with it (retail `ResolveCharacterAttackDamage`).
         let punch = off_item.as_ref().map_or(fist, |item| {
-            (item.weapon.is_some() || missile(item.definition))
-                .then_some(item.definition.damage)
-                .unwrap_or_default()
+            if item.weapon.is_some() || missile(item.definition) {
+                item.definition.damage
+            } else {
+                Dice::default()
+            }
         });
         let [strength, dexterity, senses, speed] =
             [Attribute::Strength, Attribute::Dexterity, Attribute::Senses, Attribute::Speed]

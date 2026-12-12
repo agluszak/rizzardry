@@ -318,13 +318,11 @@ impl Laying<'_, '_> {
     pub fn purify(&mut self, bearer: Entity, strength: u32) {
         for entity in entities(&self.bearers, bearer) {
             let cloud = self.pulses.get(entity).expect("a spell laid");
-            if let Some(cloud) = cloud.filter(|cloud| cloud.pulse.on == Pulsing::Bearer) {
-                if let (_, Some(mut turns), _) = self.spells.get_mut(entity).expect("a spell laid")
-                {
-                    let level =
-                        cloud.strike.rows.spell().map_or(0, |id| self.content.spells[id].level);
-                    turns.wear(entity, strength.saturating_sub(level), &mut self.commands);
-                }
+            if let Some(cloud) = cloud.filter(|cloud| cloud.pulse.on == Pulsing::Bearer)
+                && let (_, Some(mut turns), _) = self.spells.get_mut(entity).expect("a spell laid")
+            {
+                let level = cloud.strike.rows.spell().map_or(0, |id| self.content.spells[id].level);
+                turns.wear(entity, strength.saturating_sub(level), &mut self.commands);
             }
         }
     }

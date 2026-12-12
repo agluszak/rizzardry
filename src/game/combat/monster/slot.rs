@@ -48,7 +48,7 @@ pub fn of_kind(kind: &Species, spells: &SpellCatalog) -> impl Bundle {
             (spell.monsters_cast
                 && !unaimed
                 && crate::game::hits::definitions::row(spell).is_some())
-            .then(|| (CastableSpell(spell.id), Weight(weight)))
+            .then_some((CastableSpell(spell.id), Weight(weight)))
         })
         .collect();
     let breath = (kind.special.kind.is_some() && !super::special::summons(&kind.special))

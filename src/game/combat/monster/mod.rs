@@ -105,9 +105,5 @@ fn deliberate(
 pub fn plugin(app: &mut App) {
     // A monster's spell slots are set aside with it.
     crate::game::world::aside::follows::<slot::SlotOf>(app);
-    app.add_observer(deliberate).add_systems(
-        crate::game::actors::Settle,
-        (special::ready, super::breath::ready, close::moves, close::charging)
-            .in_set(crate::game::actors::Written),
-    );
+    app.add_observer(deliberate);
 }
