@@ -225,27 +225,16 @@ fn stand(
 /// A monster made, or come into a group, takes the side its group stands
 /// on, or its kind's.
 fn take_side(
-    monster: Entity,
-    monsters: &mut Query<(Option<&Allegiance>, &mut Side, Option<&GroupMember>)>,
-    groups: &Query<&MonsterGroup>,
-    factions: &Factions,
-) {
-    let (allegiance, mut side, member) = monsters.get_mut(monster).expect("a body");
-    // One that owes nobody, a member, keeps the side it has.
-    let Some(allegiance) = allegiance else { return };
-    let set =
-        member.map(|member| groups.get(member.0).expect("a group")).and_then(|group| group.set);
-    let stance = set.map_or_else(|| allegiance.default_stance(factions), |set| set.stance);
-    side.set_if_neq(Side(stance));
-}
-
-fn made(
-    made: On<Insert<Allegiance>>,
-    mut monsters: Query<(Option<&Allegiance>, &mut Side, Option<&GroupMember>)>,
+    inserted: On<Insert<(Allegiance, GroupMember)>>,
+    mut monsters: Query<(&Allegiance, &mut Side, Option<&GroupMember>)>,
     groups: Query<&MonsterGroup>,
     factions: Res<Factions>,
 ) {
-    take_side(made.entity, &mut monsters, &groups, &factions);
+    let Ok((allegiance, mut side, member)) = monsters.get_mut(inserted.entity) else { return };
+    let set = member.and_then(|m| groups.get(m.0).ok()).and_then(|group| group.set);
+    side.set_if_neq(Side(
+        set.map_or_else(|| allegiance.default_stance(&factions), |set| set.stance),
+    ));
 }
 
 /// A member raised is the party's again, whatever had turned them as they
@@ -268,15 +257,6 @@ fn joined(
 ) -> Result {
     *sides.get_mut(joined.entity)? = Side::FRIENDLY;
     Ok(())
-}
-
-fn grouped(
-    grouped: On<Insert<GroupMember>>,
-    mut monsters: Query<(Option<&Allegiance>, &mut Side, Option<&GroupMember>)>,
-    groups: Query<&MonsterGroup>,
-    factions: Res<Factions>,
-) {
-    take_side(grouped.entity, &mut monsters, &groups, &factions);
 }
 
 /// The party's standing with a faction moved: those nothing has set a
@@ -408,8 +388,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(super::identify::first_leads)
         .add_observer(super::identify::succeed_the_dead)
         .add_observer(super::identify::succeed_the_gone)
-        .add_observer(made)
-        .add_observer(grouped)
+        .add_observer(take_side)
         .add_observer(joined)
         .add_observer(raised)
         .add_systems(

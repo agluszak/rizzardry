@@ -894,23 +894,13 @@ pub(super) fn befalls_the_level(
             });
         }
         // A named particle system of the level starts over.
-        LevelAct::ParticleOff(name) => {
+        LevelAct::ParticleOff(name) | LevelAct::Particle(name) => {
             let named = spots.definition().and_then(|definition| {
                 definition.particles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
             });
             for mut emitter in &mut emitters {
                 if Some(emitter.definition()) == named {
-                    emitter.set_active(false);
-                }
-            }
-        }
-        LevelAct::Particle(name) => {
-            let named = spots.definition().and_then(|definition| {
-                definition.particles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
-            });
-            for mut emitter in &mut emitters {
-                if Some(emitter.definition()) == named {
-                    emitter.set_active(true);
+                    emitter.set_active(matches!(&row, LevelAct::Particle(_)));
                 }
             }
         }
@@ -986,18 +976,17 @@ pub(super) fn befalls_the_level(
                 (Some(_), None) => {}
             }
         }
-        // At a point given in the original's units.
-        LevelAct::SpawnItemAt(item, (x, y, z)) => {
-            if let Some(level) = spots.entity() {
-                let at = Vec3::new(*x, *y, -*z) / crate::content::UNITS_PER_METRE;
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, true);
-                commands.trigger(Put { item, at: Place::Ground { level, at } });
-            }
-        }
-        LevelAct::SpawnItem(item, spot) => {
-            if let (Some(at), Some(level)) = (spots.spot(spot), spots.entity()) {
+        LevelAct::SpawnItemAt(item, _) | LevelAct::SpawnItem(item, _) => {
+            let at = match &row {
+                LevelAct::SpawnItemAt(_, position) => {
+                    Some(crate::retail::space::retail_position([
+                        position.0, position.1, position.2,
+                    ]))
+                }
+                LevelAct::SpawnItem(_, spot) => spots.spot(spot),
+                _ => unreachable!(),
+            };
+            if let (Some(at), Some(level)) = (at, spots.entity()) {
                 let definition = &content.items[ItemId(*item)];
                 let amount = roll_amount(definition, &mut rng, true);
                 let item = make(&mut commands, definition, amount, true);

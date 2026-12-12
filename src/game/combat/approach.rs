@@ -14,7 +14,6 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy_landmass::prelude::*;
 
-use super::Combatant;
 use super::monster::close;
 use crate::game::characters::Vitals;
 use crate::game::party::body::PartyBody;
@@ -119,11 +118,6 @@ pub fn spend_moves(
             movement.moved += walker.speed * time.delta_secs();
         }
     }
-}
-
-/// Leaving the fight, as its end does, ends the monster's move.
-pub(super) fn end_move(remove: On<Remove<Combatant>>, mut commands: Commands) {
-    commands.entity(remove.entity).try_remove::<CombatMove>();
 }
 
 /// A monster whose move ends stops walking: without a target, neither its
