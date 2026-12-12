@@ -17,23 +17,17 @@ pub(super) fn sync_transcript(
     mut commands: Commands,
     assets: Res<AssetServer>,
     strings: crate::presentation::screen_art::GameStrings,
-    sessions: Query<(Ref<Conversation>, Has<Speaking>)>,
-    mut ended: RemovedComponents<Speaking>,
+    sessions: Query<Ref<Conversation>>,
     lists: Query<(Entity, Ref<Summary>, Option<&Children>)>,
     mut rows: Query<&mut BitmapText, With<TranscriptRow>>,
 ) {
     for (list, summary, children) in &lists {
-        let (_, session) = (views.root(), views.session());
-        let (c, speaking) = sessions.get(session).unwrap();
-        // A line that has been heard out joins the transcript.
-        let heard = ended.read().count() > 0;
-        if !summary.is_added() && !c.is_changed() && !strings.is_changed() && !heard {
+        let c = sessions.get(views.session()).unwrap();
+        if !summary.is_added() && !c.is_changed() && !strings.is_changed() {
             continue;
         }
-        // The current line is still in its speech bubble. Do not print it a
-        // second time in the transcript before playback has finished.
-        let count = c.transcript.len() - usize::from(!c.transcript.is_empty() && speaking);
-        let lines = c.transcript[..count]
+        let lines = c
+            .transcript
             .iter()
             .map(|line| match line {
                 TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_str()), None),

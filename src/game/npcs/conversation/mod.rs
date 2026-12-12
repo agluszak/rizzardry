@@ -81,8 +81,7 @@ pub enum Approach {
     SmallTalk,
 }
 
-/// A price the party was quoted in a conversation; triggered, the party
-/// buys or sells at it.
+/// A price the party was quoted in a conversation.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct TradeQuote {
     #[event_target]
@@ -137,8 +136,6 @@ impl Speaking {
 pub struct Conversation {
     /// Who is spoken with; a quote may hand over to another.
     pub actor: Entity,
-    /// The quote and line last begun.
-    pub current: Option<(u16, usize)>,
     pub transcript: Vec<TranscriptLine>,
     pub learned_topics: BTreeSet<String>,
     /// The person is not a friend yet: the party may only charm, chat, give
@@ -150,14 +147,7 @@ pub struct Conversation {
 
 impl Conversation {
     fn new(actor: Entity, menu: bool) -> Self {
-        Self {
-            actor,
-            current: None,
-            transcript: vec![],
-            learned_topics: default(),
-            menu,
-            charms: default(),
-        }
+        Self { actor, transcript: vec![], learned_topics: default(), menu, charms: default() }
     }
 
     /// The charm on the one spoken with.

@@ -141,13 +141,14 @@ pub(super) struct Reward {
 /// A line that was heard out is gone, and the conversation goes on.
 pub(super) fn spoken(
     spoken: On<Spoken>,
-    lines: Query<(&SaidIn, Has<ConversationSpeech>)>,
+    lines: Query<(&SaidIn, &ConversationSpeech)>,
+    mut conversations: Query<&mut Conversation>,
     mut commands: Commands,
 ) -> Result {
-    let (&SaidIn(conversation), conversing) = lines.get(spoken.speech)?;
-    if !conversing {
+    let Ok((&SaidIn(conversation), line)) = lines.get(spoken.speech) else {
         return Ok(());
-    }
+    };
+    conversations.get_mut(conversation)?.transcript.push(TranscriptLine::Npc(line.text.clone()));
     commands.entity(spoken.speech).despawn();
     commands.trigger(Continue { conversation });
     Ok(())
@@ -314,7 +315,6 @@ pub(super) fn carry_on(
         {
             talk.conversation.learned_topics.insert(def.source_name.to_lowercase());
         }
-        talk.conversation.current = Some((quote, line));
         let text = q.text.get(line).cloned().unwrap_or_default();
         let last = line + 1 >= q.text.len();
         if last {
@@ -462,14 +462,10 @@ pub(super) fn carry_on(
             format!("{}_{quote:03}{letter}", def.voice_stem(name))
         });
         let text = if token == "SOUND" && !q.alert { String::new() } else { text };
-        commands.spawn((
-            ConversationSpeech { voice, text: text.clone(), alert: q.alert },
-            SaidIn(conversation),
-        ));
         if closing {
             speech.write(NpcSpeech { speaker: def.source_name.clone(), text: text.clone() });
         }
-        talk.conversation.transcript.push(TranscriptLine::Npc(text));
+        commands.spawn((ConversationSpeech { voice, text, alert: q.alert }, SaidIn(conversation)));
         return Ok(());
     }
 }
