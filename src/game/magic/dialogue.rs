@@ -74,9 +74,7 @@ pub(super) fn cast(
         (conversation.charm(), npc.mindread_refusals),
     );
     npc.mindread_refusals = spoken.refusals;
-    if spoken.resisted {
-        report.effects.push(Effect::Resisted { victim: body });
-    }
+    report.effect = spoken.resisted.then_some(Effect::Resisted { victim: body });
     // One won over greets the party as a friend as the conversation goes on.
     match spoken.reply {
         Reply::Unnoticed => {}

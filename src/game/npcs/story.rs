@@ -735,19 +735,19 @@ pub(super) fn befalls_the_story(
     mut commands: Commands,
 ) -> Result {
     match &row {
-        // One the game's records do not name, by its number.
-        StoryAct::FactNumbered(number, value) => {
-            let level = played.as_deref().map_or("", |level| level.path.as_str());
-            story.set(FactId(*number), *value, &content.facts, level);
-            commands.trigger(FactSet { fact: FactId(*number), value: *value });
-        }
-        StoryAct::Fact(name, value) => {
-            let Some(other) = content.facts.0.iter().find(|d| &d.symbol == name) else {
-                return Ok(());
+        StoryAct::FactNumbered(_, value) | StoryAct::Fact(_, value) => {
+            let fact = match &row {
+                StoryAct::FactNumbered(number, _) => Some(FactId(*number)),
+                StoryAct::Fact(name, _) => {
+                    content.facts.0.iter().find(|d| &d.symbol == name).map(|d| d.id)
+                }
+                _ => unreachable!(),
             };
-            let level = played.as_deref().map_or("", |level| level.path.as_str());
-            story.set(other.id, *value, &content.facts, level);
-            commands.trigger(FactSet { fact: other.id, value: *value });
+            if let Some(fact) = fact {
+                let level = played.as_deref().map_or("", |level| level.path.as_str());
+                story.set(fact, *value, &content.facts, level);
+                commands.trigger(FactSet { fact, value: *value });
+            }
         }
         StoryAct::Faction(faction, stance) => {
             news.write_batch(factions.set_band(*faction, *stance, clock.ms));
@@ -1079,15 +1079,27 @@ pub(super) fn befalls_someone(
             }
         }
         // One who is not there yet greets the party as they arrive.
-        PersonAct::Greets(kind) => match of_kind(kind, &people) {
-            Some((actor, Some(_))) => {
-                commands.trigger(Begin { actor, quote: None, with_held: false })
+        PersonAct::Greets(_) | PersonAct::GreetsOf(_) => {
+            let who = match row {
+                PersonAct::Greets(kind) => of_kind(&kind, &people),
+                PersonAct::GreetsOf(species) => content
+                    .species
+                    .kind(species)
+                    .and_then(|kind| kind.npc)
+                    .and_then(|id| people.iter().find(|person| person.id.0 == id))
+                    .map(|person| (person.entity, person.body.map(|body| body.0))),
+                _ => unreachable!(),
+            };
+            match who {
+                Some((actor, Some(_))) => {
+                    commands.trigger(Begin { actor, quote: None, with_held: false })
+                }
+                Some((actor, None)) => {
+                    commands.entity(actor).insert(GreetsOnArrival);
+                }
+                None => {}
             }
-            Some((actor, None)) => {
-                commands.entity(actor).insert(GreetsOnArrival);
-            }
-            None => {}
-        },
+        }
         PersonAct::Offers(kind) => {
             if let Some((actor, _)) = of_kind(kind, &people) {
                 commands.trigger(Begin { actor, quote: None, with_held: true });
@@ -1109,21 +1121,6 @@ pub(super) fn befalls_someone(
         PersonAct::ShowsThen(kind, cycle, rows) => {
             if let Some((_, Some(body))) = of_kind(kind, &people) {
                 commands.entity(body).insert((Cycle(cycle.clone()), After(rows.clone())));
-            }
-        }
-        // The person whose species this is greets the party, as they
-        // arrive if they are not there yet.
-        PersonAct::GreetsOf(species) => {
-            let id = content.species.kind(*species).and_then(|kind| kind.npc);
-            let found = people.iter().find(|person| Some(person.id.0) == id);
-            match found.map(|person| (person.entity, person.body.is_some())) {
-                Some((actor, true)) => {
-                    commands.trigger(Begin { actor, quote: None, with_held: false })
-                }
-                Some((actor, false)) => {
-                    commands.entity(actor).insert(GreetsOnArrival);
-                }
-                None => {}
             }
         }
         PersonAct::Mark(kind) => {

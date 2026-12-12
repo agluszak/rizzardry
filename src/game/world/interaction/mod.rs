@@ -98,6 +98,13 @@ pub struct Guarded {
 }
 
 impl Guarded {
+    pub fn trap(&self) -> Option<(u8, u8)> {
+        match self.lock {
+            Lock::Trap { difficulty, kind: Some(kind) } => Some((kind, difficulty)),
+            _ => None,
+        }
+    }
+
     pub fn new(lock: Lock) -> Self {
         let practice_left = match lock {
             Lock::Trap { .. } => 0,
@@ -172,8 +179,6 @@ impl Picking {
 /// A trap being disarmed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Disarming {
-    pub difficulty: u8,
-    pub trap: u8,
     pub disarmed: [bool; COMPONENTS],
     pub divine_power: u32,
     /// What each member's inspection made of each component.
@@ -181,15 +186,13 @@ pub struct Disarming {
 }
 
 impl Disarming {
-    pub fn inspection_chance(&self, skill: Option<u32>, difficulty: Difficulty) -> u32 {
-        trap_chance(skill.map(|s| s + self.divine_power * 6), self.difficulty, difficulty) as u32
+    pub fn inspection_chance(&self, skill: Option<u32>, grade: u8, difficulty: Difficulty) -> u32 {
+        trap_chance(skill.map(|s| s + self.divine_power * 6), grade, difficulty) as u32
     }
-    pub fn disarm_chance(&self, skill: Option<u32>, difficulty: Difficulty) -> u32 {
-        let chance = trap_chance(
-            skill.map(|s| s + self.divine_power.div_ceil(2) * 6),
-            self.difficulty,
-            difficulty,
-        ) as u32;
+    pub fn disarm_chance(&self, skill: Option<u32>, grade: u8, difficulty: Difficulty) -> u32 {
+        let chance =
+            trap_chance(skill.map(|s| s + self.divine_power.div_ceil(2) * 6), grade, difficulty)
+                as u32;
         chance * chance / 100
     }
 
@@ -323,8 +326,6 @@ fn confront(
             guarded.lock = Lock::Trap { difficulty, kind: Some(trap) };
             news.write(LockNews::Trapped { remark });
             Work::Disarming(Disarming {
-                difficulty,
-                trap,
                 disarmed: [false; COMPONENTS],
                 divine_power: 0,
                 observations: vec![],
@@ -368,18 +369,12 @@ pub enum Action {
 /// Whether a trap may be worked on: it still stands, and its discharge can
 /// be resolved. One that cannot stays guarded: nothing that could set it off
 /// is attempted.
-fn ready(
-    trap: &Disarming,
-    guarded: bool,
-    content: &Catalogs,
-    news: &mut MessageWriter<LockNews>,
-) -> bool {
-    guarded
-        && crate::game::magic::traps::validate(trap.trap, content)
-            .inspect_err(|_| {
-                news.write(LockNews::UnsupportedTrap);
-            })
-            .is_ok()
+fn ready(trap: u8, content: &Catalogs, news: &mut MessageWriter<LockNews>) -> bool {
+    crate::game::magic::traps::validate(trap, content)
+        .inspect_err(|_| {
+            news.write(LockNews::UnsupportedTrap);
+        })
+        .is_ok()
 }
 
 fn work(
@@ -461,9 +456,10 @@ fn work(
             }
         }
         (Action::Inspect { actor, component }, Work::Disarming(trap)) => {
-            if !content.as_ref().is_some_and(|c| ready(trap, guards.contains(device), c, &mut news))
-                || busy
-            {
+            let Some((kind_id, grade)) = guards.get(device).ok().and_then(Guarded::trap) else {
+                return Ok(());
+            };
+            if !content.as_ref().is_some_and(|c| ready(kind_id, c, &mut news)) || busy {
                 return Ok(());
             }
             let Some(skill) = skill(actor) else { return Ok(()) };
@@ -471,9 +467,9 @@ fn work(
                 if component >= COMPONENTS || trap.disarmed[component] {
                     return Ok(());
                 }
-                let kind = trap_kind(trap.trap);
+                let kind = trap_kind(kind_id);
                 if !kind.has(component)
-                    || rng.below(100) >= trap.disarm_chance(Some(skill), *setting)
+                    || rng.below(100) >= trap.disarm_chance(Some(skill), grade, *setting)
                 {
                     commands.run_system_cached_with(sprung, (attempt, Some(actor)));
                     return Ok(());
@@ -482,11 +478,11 @@ fn work(
                 commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
                 news.write(LockNews::ComponentDisarmed { member: actor, component });
                 if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
-                    news.write(LockNews::Disarmed { trap: trap.trap });
+                    news.write(LockNews::Disarmed { trap: kind_id });
                     commands.run_system_cached_with(overcome, attempt);
                 }
             } else {
-                let chance = trap.inspection_chance(Some(skill), *setting);
+                let chance = trap.inspection_chance(Some(skill), grade, *setting);
                 if rng.below(100) >= chance {
                     commands.run_system_cached_with(sprung, (attempt, Some(actor)));
                     return Ok(());
@@ -495,7 +491,7 @@ fn work(
                 let seen = std::array::from_fn(|column| {
                     if rng.below(100) >= chance {
                         Observation::Unknown
-                    } else if trap_kind(trap.trap).has(column) {
+                    } else if trap_kind(kind_id).has(column) {
                         Observation::Present
                     } else {
                         Observation::Absent
@@ -508,8 +504,10 @@ fn work(
                 news.write(LockNews::Inspected { member: actor });
             }
         }
-        (Action::Spring(actor), Work::Disarming(trap)) if !busy => {
-            if content.as_ref().is_some_and(|c| ready(trap, guards.contains(device), c, &mut news))
+        (Action::Spring(actor), Work::Disarming(_)) if !busy => {
+            if let (Some(content), Some((kind, _))) =
+                (content.as_ref(), guards.get(device).ok().and_then(Guarded::trap))
+                && ready(kind, content, &mut news)
             {
                 commands.run_system_cached_with(sprung, (attempt, actor));
             }
@@ -531,17 +529,20 @@ fn work(
 pub(crate) fn mark(
     In(aim): In<Aim>,
     attempts: Query<(&DeviceInteraction, &AttemptOn)>,
-    guarded: Query<(), With<Guarded>>,
+    guarded: Query<&Guarded>,
     content: Res<Catalogs>,
 ) -> Result<Marked, Refusal> {
     let Aim::Device(on) = aim else { return Err(Refusal::NoTarget) };
-    let (attempt, _) =
-        attempts.get(on).ok().filter(|(_, on)| guarded.contains(on.0)).ok_or(Refusal::NoTarget)?;
+    let (attempt, device) = attempts.get(on).map_err(|_| Refusal::NoTarget)?;
+    let guard = guarded.get(device.0).map_err(|_| Refusal::NoTarget)?;
     match &attempt.work {
         Work::Picking(_) => Ok(Marked::Attempt(on)),
-        Work::Disarming(trap) => crate::game::magic::traps::validate(trap.trap, &content)
-            .map(|()| Marked::Attempt(on))
-            .map_err(|_| Refusal::Unsupported),
+        Work::Disarming(_) => {
+            let (kind, _) = guard.trap().ok_or(Refusal::NoTarget)?;
+            crate::game::magic::traps::validate(kind, &content)
+                .map_err(|_| Refusal::Unsupported)?;
+            Ok(Marked::Attempt(on))
+        }
         Work::Looting => Err(Refusal::NoTarget),
     }
 }
@@ -554,7 +555,8 @@ pub(crate) fn mark(
 /// nothing.
 pub(crate) fn cast_at(
     In((worked, divine)): In<(Worked, bool)>,
-    mut attempts: Query<&mut DeviceInteraction>,
+    mut attempts: Query<(&mut DeviceInteraction, &AttemptOn)>,
+    guards: Query<&Guarded>,
     mut rng: ResMut<GameRng>,
     (mut news, mut told): (MessageWriter<LockNews>, MessageWriter<MagicNews>),
     mut commands: Commands,
@@ -564,7 +566,7 @@ pub(crate) fn cast_at(
     let Marked::Attempt(attempt) = marked else { return Ok(()) };
     let (outcome, level) = (report.outcome, workings::level(strength));
     told.write(MagicNews::Done(report));
-    let mut interaction = attempts.get_mut(attempt)?;
+    let (mut interaction, device) = attempts.get_mut(attempt)?;
     if outcome == Outcome::Fizzled {
         return Ok(());
     }
@@ -587,9 +589,10 @@ pub(crate) fn cast_at(
                 commands.run_system_cached_with(overcome, attempt);
             }
         }
-        Work::Disarming(trap) => {
-            if workings::disarms(&mut rng, level, trap.difficulty, outcome) {
-                news.write(LockNews::Disarmed { trap: trap.trap });
+        Work::Disarming(_) => {
+            let Some((trap, grade)) = guards.get(device.0)?.trap() else { return Ok(()) };
+            if workings::disarms(&mut rng, level, grade, outcome) {
+                news.write(LockNews::Disarmed { trap });
                 commands.run_system_cached_with(overcome, attempt);
             } else {
                 commands.run_system_cached_with(sprung, (attempt, Some(caster)));
@@ -604,7 +607,8 @@ pub(crate) fn cast_at(
 /// attempt ends. A discharge that destroys the trap leaves the device open.
 fn sprung(
     In((attempt, by)): In<(Entity, Option<Entity>)>,
-    attempts: Query<&DeviceInteraction>,
+    attempts: Query<(&DeviceInteraction, &AttemptOn)>,
+    guards: Query<&Guarded>,
     roster: Single<&crate::game::party::roster::PartyRoster>,
     vitals: Query<&Vitals>,
     content: Res<Catalogs>,
@@ -613,19 +617,16 @@ fn sprung(
     mut commands: Commands,
 ) -> Result {
     // Only a trap being disarmed is sprung by the attempt.
-    let DeviceInteraction { work: Work::Disarming(trap) } = attempts.get(attempt)? else {
+    let (DeviceInteraction { work: Work::Disarming(_) }, device) = attempts.get(attempt)? else {
         return Ok(());
     };
+    let Some((trap, grade)) = guards.get(device.0)?.trap() else { return Ok(()) };
     let living =
         roster.iter().filter(|&member| vitals.get(member).is_ok_and(|v| !v.is_dead())).collect();
-    let (destroyed, discharge) = crate::game::magic::traps::discharge(
-        (trap.trap, trap.difficulty),
-        (living, by),
-        &content,
-        &mut rng,
-    );
+    let (destroyed, discharge) =
+        crate::game::magic::traps::discharge((trap, grade), (living, by), &content, &mut rng);
     commands.spawn((discharge, crate::game::magic::landed::Magical));
-    news.write(LockNews::Sprung { trap: trap.trap, destroyed });
+    news.write(LockNews::Sprung { trap, destroyed });
     if destroyed {
         commands.run_system_cached_with(overcome, attempt);
     } else {

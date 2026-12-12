@@ -375,7 +375,7 @@ fn magic_lines(
                 Outcome::Backfired => lines.push("The spell backfires!".into()),
                 Outcome::Cast => {}
             }
-            lines.extend(report.effects.iter().map(|&e| effect_line(e)));
+            lines.extend(report.effect.map(effect_line));
             lines
         }
     }

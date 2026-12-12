@@ -119,7 +119,7 @@ impl Means<'_, '_> {
             power,
             item: self.name(choice.castable),
             outcome,
-            effects: vec![],
+            effect: None,
         }
     }
 

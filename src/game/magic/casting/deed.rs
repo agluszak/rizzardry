@@ -240,7 +240,7 @@ pub fn cast(
     let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
     let against = Against::opposing(owner_side, backfired);
     let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
-    let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { caster, from, aim });
+    let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { from, aim });
     let mut deed = commands.spawn((LetGo, Practice { caster, skills: practice, sure: flies }));
     if let Some(bursts) = bursts {
         deed.insert(bursts);

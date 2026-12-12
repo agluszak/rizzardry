@@ -108,14 +108,12 @@ enum Caption {
     Status,
     /// The trap type the party takes it for.
     Guess,
-    Control(Control),
+    Control,
 }
 
 /// The list of a container's stacks, on the panel it belongs to.
 #[derive(Component, Debug)]
-struct LootRows {
-    panel: Entity,
-}
+struct LootRows;
 
 /// One stack's row, kept while the stack stays in the container.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +219,7 @@ fn open_panel(
         }
         Work::Looting => {
             commands.spawn((
-                LootRows { panel: root },
+                LootRows,
                 Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() },
                 ChildOf(body),
             ));
@@ -291,7 +289,7 @@ fn button(
         ))
         .observe(press)
         .id();
-    commands.spawn((label(font), Caption::Control(control), ChildOf(button)));
+    commands.spawn((label(font), Caption::Control, ChildOf(button)));
     button
 }
 
@@ -302,9 +300,9 @@ fn button(
 /// row that took its place, or to the panel's first action.
 fn sync_loot_rows(
     mut commands: Commands,
-    mut panels: Query<(&PanelOf, &mut DevicePanel)>,
+    panel: Single<(&PanelOf, &mut DevicePanel)>,
     attempts: Query<&AttemptOn>,
-    lists: Query<(Entity, &LootRows, Option<&Children>)>,
+    list: Single<(Entity, Option<&Children>), With<LootRows>>,
     rows: Query<&LootRow>,
     controls: Query<(Entity, &Control)>,
     children: Query<&Children>,
@@ -312,57 +310,57 @@ fn sync_loot_rows(
     mut focus: Option<ResMut<InputFocus>>,
     art: Res<DevicePanelArt>,
 ) {
-    for (list, rows_of, existing) in &lists {
-        let Ok((panel_of, mut panel)) = panels.get_mut(rows_of.panel) else { continue };
-        let Ok(on) = attempts.get(panel_of.0) else { continue };
-        let existing: Vec<(Entity, Entity)> = existing
-            .map(|c| c.iter().filter_map(|r| rows.get(r).ok().map(|row| (r, row.0))).collect())
-            .unwrap_or_default();
-        let stacks: Vec<Entity> = held.stowed(on.0).to_vec();
-        if existing.iter().map(|(_, id)| *id).eq(stacks.iter().copied()) {
-            continue;
+    let (panel_of, mut panel) = panel.into_inner();
+    let (list, existing) = *list;
+    let Ok(on) = attempts.get(panel_of.0) else { return };
+    let existing: Vec<(Entity, Entity)> = existing
+        .map(|c| c.iter().filter_map(|r| rows.get(r).ok().map(|row| (r, row.0))).collect())
+        .unwrap_or_default();
+    let stacks = held.stowed(on.0);
+    if existing.iter().map(|(_, id)| *id).eq(stacks.iter().copied()) {
+        return;
+    }
+    if panel.chosen.iter().any(|(id, _)| !stacks.contains(id)) {
+        panel.chosen.retain(|(id, _)| stacks.contains(id));
+    }
+    let focused = focus.as_ref().and_then(|f| f.get());
+    let mut lost_focus_at = None;
+    for (index, &(row, id)) in existing.iter().enumerate() {
+        if !stacks.contains(&id) {
+            let holds_focus =
+                focused.is_some_and(|f| f == row || children.iter_descendants(row).any(|d| d == f));
+            if holds_focus {
+                lost_focus_at = Some(index);
+            }
+            commands.entity(row).despawn();
         }
-        if panel.chosen.iter().any(|(id, _)| !stacks.contains(id)) {
-            panel.chosen.retain(|(id, _)| stacks.contains(id));
-        }
-        let focused = focus.as_ref().and_then(|f| f.get());
-        let mut lost_focus_at = None;
-        for (index, &(row, id)) in existing.iter().enumerate() {
-            if !stacks.contains(&id) {
-                let holds_focus = focused
-                    .is_some_and(|f| f == row || children.iter_descendants(row).any(|d| d == f));
-                if holds_focus {
-                    lost_focus_at = Some(index);
-                }
-                commands.entity(row).despawn();
+    }
+    let mut ordered = Vec::with_capacity(stacks.len());
+    for &id in stacks {
+        match existing.iter().find(|(_, existing)| *existing == id) {
+            Some(&(row, _)) => ordered.push(row),
+            None => {
+                let row =
+                    commands.spawn((LootRow(id), Node { column_gap: px(4), ..default() })).id();
+                button(&mut commands, row, &art.font, Control::Less(id));
+                button(&mut commands, row, &art.font, Control::More(id));
+                button(&mut commands, row, &art.font, Control::Row(id));
+                ordered.push(row);
             }
         }
-        let mut ordered = Vec::with_capacity(stacks.len());
-        for &id in &stacks {
-            match existing.iter().find(|(_, existing)| *existing == id) {
-                Some(&(row, _)) => ordered.push(row),
-                None => {
-                    let row =
-                        commands.spawn((LootRow(id), Node { column_gap: px(4), ..default() })).id();
-                    button(&mut commands, row, &art.font, Control::Less(id));
-                    button(&mut commands, row, &art.font, Control::More(id));
-                    button(&mut commands, row, &art.font, Control::Row(id));
-                    ordered.push(row);
-                }
-            }
-        }
-        commands.entity(list).replace_children(&ordered);
-        if let (Some(at), Some(focus)) = (lost_focus_at, focus.as_mut()) {
-            // The stack that now stands where the focused one stood, if any.
-            let survivor = stacks.get(at).or_else(|| stacks.last()).and_then(|&id| {
-                controls.iter().find(|(_, c)| **c == Control::Row(id)).map(|(e, _)| e)
-            });
-            let fallback = controls.iter().find(|(_, c)| **c == Control::All).map(|(e, _)| e);
-            if let Some(target) = survivor.or(fallback) {
-                focus.set(target, bevy::input_focus::FocusCause::Navigated);
-            } else {
-                focus.clear();
-            }
+    }
+    commands.entity(list).replace_children(&ordered);
+    if let (Some(at), Some(focus)) = (lost_focus_at, focus.as_mut()) {
+        // The stack that now stands where the focused one stood, if any.
+        let survivor = stacks
+            .get(at)
+            .or_else(|| stacks.last())
+            .and_then(|&id| controls.iter().find(|(_, c)| **c == Control::Row(id)).map(|(e, _)| e));
+        let fallback = controls.iter().find(|(_, c)| **c == Control::All).map(|(e, _)| e);
+        if let Some(target) = survivor.or(fallback) {
+            focus.set(target, bevy::input_focus::FocusCause::Navigated);
+        } else {
+            focus.clear();
         }
     }
 }
@@ -373,6 +371,7 @@ fn draw_device_panel(
     difficulty: Res<crate::game::difficulty::Difficulty>,
     mut commands: Commands,
     attempts: Query<(&DeviceInteraction, &AttemptOn)>,
+    guards: Query<&interaction::Guarded>,
     panel: Single<(&PanelOf, &DevicePanel)>,
     selected: Res<SelectedMember>,
     roster: Single<&PartyRoster>,
@@ -390,7 +389,7 @@ fn draw_device_panel(
     held: Items,
     content: If<Res<crate::game::data::Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
-    mut captions: Query<(&Caption, &mut BitmapText)>,
+    mut captions: Query<(&Caption, &ChildOf, &mut BitmapText)>,
     mut buttons: Query<(Entity, &Control, &mut BackgroundColor, Has<InteractionDisabled>)>,
 ) -> Result {
     let (panel_of, panel) = *panel;
@@ -410,10 +409,11 @@ fn draw_device_panel(
         if name.is_empty() { "Trap" } else { name }.to_owned()
     };
     let catalog = &content.items;
+    let grade = guards.get(on.0).ok().and_then(interaction::Guarded::trap).map(|(_, grade)| grade);
     let stacks = held.stowed(on.0);
     let percent = |value: Option<u32>| value.map_or("-".to_owned(), |v| format!("{v}%"));
 
-    let text = |role: Caption| -> String {
+    let text = |role: Caption, parent: Entity| -> String {
         match (role, &interaction.work) {
             (Caption::Title, Work::Picking(picking)) => {
                 format!("Locked: {} tumblers", picking.tumblers.len())
@@ -429,19 +429,28 @@ fn draw_device_panel(
             }
             (Caption::Status, Work::Disarming(disarming)) => format!(
                 "{name}: Inspect {} / Disarm {}",
-                percent(skill.map(|s| disarming.inspection_chance(Some(s), *difficulty))),
-                percent(skill.map(|s| disarming.disarm_chance(Some(s), *difficulty)))
+                percent(skill.zip(grade).map(|(s, grade)| disarming.inspection_chance(
+                    Some(s),
+                    grade,
+                    *difficulty
+                ))),
+                percent(skill.zip(grade).map(|(s, grade)| disarming.disarm_chance(
+                    Some(s),
+                    grade,
+                    *difficulty
+                )))
             ),
             (Caption::Status, Work::Looting) => name.clone(),
             (Caption::Guess, _) => trap_name(panel.guess),
-            (Caption::Control(control), work) => match (control, work) {
-                (Control::Tumbler(index), Work::Picking(picking)) => {
+            (Caption::Control, work) => match (buttons.get(parent).ok().map(|(_, c, ..)| *c), work)
+            {
+                (Some(Control::Tumbler(index)), Work::Picking(picking)) => {
                     match picking.tumblers.get(index) {
                         Some(pin) if pin.raised() => format!("{} up", index + 1),
                         _ => format!("{}", index + 1),
                     }
                 }
-                (Control::Component(index), Work::Disarming(disarming)) => {
+                (Some(Control::Component(index)), Work::Disarming(disarming)) => {
                     let mark = if disarming.disarmed[index] {
                         "ok"
                     } else {
@@ -457,7 +466,7 @@ fn draw_device_panel(
                     };
                     format!("{} {mark}", index + 1)
                 }
-                (Control::Row(id), Work::Looting) => {
+                (Some(Control::Row(id)), Work::Looting) => {
                     let Some(item) = held.name(id, catalog, false) else {
                         return String::new();
                     };
@@ -469,26 +478,26 @@ fn draw_device_panel(
                         None => format!("[ ] {item}"),
                     }
                 }
-                (Control::Less(_), _) => "-".to_owned(),
-                (Control::More(_), _) => "+".to_owned(),
-                (Control::Force, _) => "Force".to_owned(),
-                (Control::PreviousTrap, _) => "<".to_owned(),
-                (Control::NextTrap, _) => ">".to_owned(),
-                (Control::Inspect, _) => "Inspect".to_owned(),
-                (Control::Cast, _) => "Spell".to_owned(),
-                (Control::UseItem, _) => "Use item".to_owned(),
-                (Control::Spring, _) => "Open".to_owned(),
-                (Control::All, _) => "All".to_owned(),
-                (Control::TakeToParty, _) => "Take".to_owned(),
-                (Control::TakeToMember, _) => format!("Give {name}"),
-                (Control::Leave, Work::Looting) => "Close".to_owned(),
-                (Control::Leave, _) => "Leave".to_owned(),
+                (Some(Control::Less(_)), _) => "-".to_owned(),
+                (Some(Control::More(_)), _) => "+".to_owned(),
+                (Some(Control::Force), _) => "Force".to_owned(),
+                (Some(Control::PreviousTrap), _) => "<".to_owned(),
+                (Some(Control::NextTrap), _) => ">".to_owned(),
+                (Some(Control::Inspect), _) => "Inspect".to_owned(),
+                (Some(Control::Cast), _) => "Spell".to_owned(),
+                (Some(Control::UseItem), _) => "Use item".to_owned(),
+                (Some(Control::Spring), _) => "Open".to_owned(),
+                (Some(Control::All), _) => "All".to_owned(),
+                (Some(Control::TakeToParty), _) => "Take".to_owned(),
+                (Some(Control::TakeToMember), _) => format!("Give {name}"),
+                (Some(Control::Leave), Work::Looting) => "Close".to_owned(),
+                (Some(Control::Leave), _) => "Leave".to_owned(),
                 _ => String::new(),
             },
         }
     };
-    for (role, mut label) in &mut captions {
-        let value = text(*role);
+    for (role, parent, mut label) in &mut captions {
+        let value = text(*role, parent.parent());
         if label.value != value {
             label.value = value;
         }

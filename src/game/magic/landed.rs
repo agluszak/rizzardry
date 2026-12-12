@@ -83,7 +83,6 @@ impl Bursts {
 /// What it is, who cast it, where it set out from and what it was aimed at.
 #[derive(Component, Clone, Debug)]
 pub struct TurnsBack {
-    pub caster: Entity,
     pub from: Vec3,
     pub aim: Aim,
 }
@@ -269,9 +268,9 @@ pub(super) fn follow_spell(
     laying.turn_back(charged);
     let strength = made.strike.strength;
     let power = strength.power.min(eye);
-    let &TurnsBack { caster, from: set_out, aim } = turns;
-    let owner = caster;
-    let first = reaching.party().find(|&member| fighters.contains(member)).unwrap_or(caster);
+    let &TurnsBack { from: set_out, aim } = turns;
+    let owner = made.strike.by.expect("reflection has an original caster");
+    let first = reaching.party().find(|&member| fighters.contains(member)).unwrap_or(owner);
     let party_eye = reaching.party().next().map_or(set_out, |m| reaching.place(m).eye);
     let eye_of = |body: Entity| match vitals.contains(body) {
         true => reaching.place(body).eye,

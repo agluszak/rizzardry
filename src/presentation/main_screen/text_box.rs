@@ -137,14 +137,6 @@ fn leave_arrow(event: On<PointerLeave>, mut commands: Commands) {
     }
 }
 
-fn cancel_arrow(event: On<PointerCancel>, mut commands: Commands) {
-    commands.entity(event.entity).remove::<ScrollHold>();
-}
-
-fn end_arrow_drag(event: On<PointerDragEnd>, mut commands: Commands) {
-    commands.entity(event.entity).remove::<ScrollHold>();
-}
-
 pub(super) fn repeat_arrows(
     time: Res<Time<Real>>,
     mut held: Query<(&Scroll, &mut ScrollHold), Without<InteractionDisabled>>,
@@ -160,17 +152,16 @@ pub(super) fn repeat_arrows(
 }
 
 fn move_thumb(
-    entity: Entity,
-    pointer: Vec2,
-    tracks: &Query<
+    In((entity, pointer)): In<(Entity, Vec2)>,
+    tracks: Query<
         (&ComputedNode, &ComputedUiRenderTargetInfo, &UiGlobalTransform),
         With<ThumbTrack>,
     >,
-    scale: f32,
-    log: &mut TextLog,
+    scale: Res<UiScale>,
+    mut log: ResMut<TextLog>,
 ) {
     let (node, target, transform) = tracks.get(entity).expect("a thumb's track");
-    let Some(point) = node.normalize_point(*transform, pointer * target.scale_factor() / scale)
+    let Some(point) = node.normalize_point(*transform, pointer * target.scale_factor() / scale.0)
     else {
         return;
     };
@@ -180,34 +171,6 @@ fn move_thumb(
     let y = ((point.y + 0.5) * 50.0).floor() as i32 - 1;
     let position = if y < 0 { 0 } else { (y + 2).min(46) };
     log.scroll_thumb(position as u32);
-}
-
-fn press_thumb(
-    event: On<PointerPress>,
-    tracks: Query<
-        (&ComputedNode, &ComputedUiRenderTargetInfo, &UiGlobalTransform),
-        With<ThumbTrack>,
-    >,
-    scale: Res<UiScale>,
-    mut log: ResMut<TextLog>,
-) {
-    if event.button == PointerButton::Primary {
-        move_thumb(event.entity, event.pointer.position, &tracks, scale.0, &mut log);
-    }
-}
-
-fn drag_thumb(
-    event: On<PointerDrag>,
-    tracks: Query<
-        (&ComputedNode, &ComputedUiRenderTargetInfo, &UiGlobalTransform),
-        With<ThumbTrack>,
-    >,
-    scale: Res<UiScale>,
-    mut log: ResMut<TextLog>,
-) {
-    if event.button == PointerButton::Primary {
-        move_thumb(event.entity, event.pointer.position, &tracks, scale.0, &mut log);
-    }
 }
 
 pub fn panel() -> impl SceneList {
@@ -249,7 +212,8 @@ pub fn draw_text_box(
                 bsn! {
                     @crate::presentation::retail_controls::image_button(art.text_scroll.clone(), at, { let base = if down { 8 } else { 0 }; crate::presentation::retail_controls::ControlSkin::new(base, base+1, base+2, base+2, base+3) })
                     template(move |_| Ok(Scroll { down }))
-                    on(hold_arrow) on(release_arrow) on(leave_arrow) on(cancel_arrow) on(end_arrow_drag)
+                    on(hold_arrow) on(release_arrow) on(leave_arrow) on(|e: On<PointerCancel>, mut c: Commands| { c.entity(e.entity).remove::<ScrollHold>(); })
+                    on(|e: On<PointerDragEnd>, mut c: Commands| { c.entity(e.entity).remove::<ScrollHold>(); })
                     on(scroll_page) on(scroll_line)
                 }
             })
@@ -270,7 +234,16 @@ pub fn draw_text_box(
                 -- template(|_| Ok(absolute(Vec2::new(166.0, 362.0), Vec2::new(290.0, 83.0)))) Pickable::default() on(scroll_body)
                 -- {text} -- {arrows}
                 -- @layer() TabList { orientation: bevy::ui_widgets::ControlOrientation::Vertical, activation: bevy::ui_widgets::TabActivation::Manual } Channels on(select_channel) Children [ {channels} ]
-                -- ThumbTrack template(|_| Ok(absolute(Vec2::new(461.0, 379.0), Vec2::new(8.0, 50.0)))) Pickable::default() on(press_thumb) on(drag_thumb)
+                -- ThumbTrack template(|_| Ok(absolute(Vec2::new(461.0, 379.0), Vec2::new(8.0, 50.0)))) Pickable::default() on(|event: On<PointerPress>, mut commands: Commands| {
+                    if event.button == PointerButton::Primary {
+                        commands.run_system_cached_with(move_thumb, (event.entity, event.pointer.position));
+                    }
+                })
+                on(|event: On<PointerDrag>, mut commands: Commands| {
+                    if event.button == PointerButton::Primary {
+                        commands.run_system_cached_with(move_thumb, (event.entity, event.pointer.position));
+                    }
+                })
                 -- @picture(art.text_scroll.clone(), 4, Vec2::new(461.0, 379.0)) Thumb
             },
         );

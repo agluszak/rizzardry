@@ -258,12 +258,12 @@ pub(super) fn befalls_the_fit(
             }
         }
         FitAct::AnotherRemarks { but, event } => {
-            let able: Vec<Entity> = roster.iter().filter(|&member| fit.contains(member)).collect();
+            let able = || roster.iter().filter(|&member| fit.contains(member));
             let other = |&member: &Entity| {
                 !people.id(member).is_some_and(|id| content.npcs[id].kind == i32::from(*but))
             };
-            let others: Vec<Entity> = able.iter().copied().filter(other).collect();
-            if able.len() > 2 && !others.is_empty() {
+            let others: Vec<Entity> = able().filter(other).collect();
+            if able().nth(2).is_some() && !others.is_empty() {
                 says(*event, others[rng.below(others.len() as u32) as usize]);
             }
         }
@@ -327,10 +327,18 @@ pub(super) fn befalls_the_party(
                 let named = wanted.iter().find(|(wanted, _)| *wanted == profession);
                 named.map_or(1, |(_, score)| *score)
             };
-            let open: Vec<Entity> = roster.iter().skip(*spares).collect();
-            let least = open.iter().map(|&member| score(member)).min();
-            let least: Vec<Entity> =
-                open.iter().copied().filter(|&member| Some(score(member)) == least).collect();
+            let mut least = Vec::new();
+            let mut lowest = u32::MAX;
+            for member in roster.iter().skip(*spares) {
+                let score = score(member);
+                if score < lowest {
+                    lowest = score;
+                    least.clear();
+                }
+                if score == lowest {
+                    least.push(member);
+                }
+            }
             if !least.is_empty() {
                 let taken = least[rng.below(least.len() as u32) as usize];
                 let (_, (_, mut conditions), _) = members.get_mut(taken).expect("a member");

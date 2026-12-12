@@ -77,7 +77,7 @@ pub struct Report {
     pub outcome: Outcome,
     /// What a utility spell did; what a deed does is told as it lands
     /// ([`MagicNews::Landed`]).
-    pub effects: Vec<Effect>,
+    pub effect: Option<Effect>,
 }
 
 /// A cast's practice, owed once its deed has landed: its caster practises
