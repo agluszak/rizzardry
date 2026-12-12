@@ -660,44 +660,11 @@ impl AssetLoader for PvlLoader {
     }
 }
 
-/// A level's random encounters: its generators, with the tables they draw
-/// from and its row of `LEVELS.DBS`. A level with generators needs both
-/// databases.
-async fn level_encounters(
-    context: &mut LoadContext<'_>,
-    state: &[u8],
-    level: usize,
-) -> Result<crate::content::level::Encounters, LoadError> {
-    let tables = context
-        .read_asset_bytes(AssetPath::from(crate::content::paths::ENCOUNTER_TABLES))
-        .await
-        .map_err(LoadError::from)
-        .and_then(|bytes| Ok(super::encounters::read_tables(&bytes)?));
-    let mut encounters = match tables {
-        Ok(tables) => super::encounters::read_generators(state, tables)?.unwrap_or_default(),
-        // Without the tables, a level whose state has no generators needs none.
-        Err(error) => {
-            if super::encounters::read_generators(state, Vec::new())?
-                .is_some_and(|encounters| !encounters.generators.is_empty())
-            {
-                return Err(error);
-            }
-            return Ok(default());
-        }
-    };
-    if encounters.generators.is_empty() {
-        return Ok(encounters);
-    }
-    let levels =
-        context.read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS)).await?;
-    encounters.limits = super::encounters::read_limits(&levels, level)?
-        .ok_or_else(|| LoadError::Invalid(format!("LEVELS.DBS has no row for level {level}")))?;
-    Ok(encounters)
-}
-
 /// Gameplay loading is independent of textures, meshes, materials and skies.
-#[derive(Default, TypePath)]
+#[derive(TypePath)]
 pub struct PvlDefinitionLoader {
+    pub(crate) encounter_tables:
+        Result<std::sync::Arc<[crate::content::level::EncounterTable]>, String>,
     pub(crate) navigation: Option<crate::game::world::navigation::asset::NavmeshCache>,
 }
 
@@ -757,7 +724,24 @@ impl AssetLoader for PvlDefinitionLoader {
             None => (vec![], vec![], vec![]),
         };
         let encounters = match (&state, level_index) {
-            (Some(state), Some(index)) => level_encounters(context, state, index).await?,
+            (Some(state), Some(index)) => {
+                let mut encounters = super::encounters::read_generators(state)?.unwrap_or_default();
+                if !encounters.generators.is_empty() {
+                    let tables = self
+                        .encounter_tables
+                        .as_ref()
+                        .map_err(|e| LoadError::Invalid(e.clone()))?;
+                    super::encounters::assign_tables(&mut encounters, tables.clone());
+                    let levels = context
+                        .read_asset_bytes(AssetPath::from(crate::content::paths::LEVEL_RECORDS))
+                        .await?;
+                    encounters.limits = super::encounters::read_limits(&levels, index)?
+                        .ok_or_else(|| {
+                            LoadError::Invalid(format!("LEVELS.DBS has no row for level {index}"))
+                        })?;
+                }
+                encounters
+            }
             _ => default(),
         };
 

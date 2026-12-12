@@ -167,7 +167,7 @@ pub struct Encounters {
     pub generators: Vec<Generator>,
     /// Every table of the game, by which the story may change what a
     /// generator draws from.
-    pub tables: Vec<EncounterTable>,
+    pub tables: std::sync::Arc<[EncounterTable]>,
 }
 
 /// A level's bounds on random encounters (retail `LEVELS.DBS`).

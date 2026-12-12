@@ -16,13 +16,8 @@ const LEVEL_RECORD: usize = 0xd8;
 /// Where a row's encounter bounds start.
 const LEVEL_LIMITS_AT: usize = 0x3c;
 
-/// A level's generators and running state as its `.sts` file holds them,
-/// with their tables resolved from `tables`; `None` when it has no `MONG`
-/// chunk.
-pub fn read_generators(
-    state: &[u8],
-    tables: Vec<EncounterTable>,
-) -> Result<Option<Encounters>, DecodeError> {
+/// A level's generators and running state from its `.sts` `MONG` chunk.
+pub fn read_generators(state: &[u8]) -> Result<Option<Encounters>, DecodeError> {
     let Some(data) = super::population::level_chunk(state, b"MONG")? else { return Ok(None) };
     let mut bytes = Bytes::new(data);
     let version = bytes.i32()?;
@@ -56,7 +51,7 @@ pub fn read_generators(
             let interval = bytes.u16()?;
             bytes.u16()?; // unknown
             let position = retail_position(bytes.f32s::<3>()?);
-            let table = usize::try_from(bytes.i32()?).ok().filter(|&i| i < tables.len());
+            let table = usize::try_from(bytes.i32()?).ok();
             let progress = if version > 1 {
                 let progress = bytes.f32()?;
                 bytes.f32()?; // duration scale, reset on arrival
@@ -70,10 +65,7 @@ pub fn read_generators(
                 disabled: flags & 1 != 0,
                 uses_defaults: flags & 8 != 0,
                 // `SetEncounterTable` marks harassment tables so.
-                harasses: flags & 0x20 != 0
-                    || table.is_some_and(|i| {
-                        tables[i].name.to_ascii_uppercase().starts_with("HARASSMENT")
-                    }),
+                harasses: flags & 0x20 != 0,
                 chance,
                 interval,
                 position,
@@ -89,8 +81,18 @@ pub fn read_generators(
         default_chance,
         default_interval,
         generators,
-        tables,
+        ..bevy::prelude::default()
     }))
+}
+
+pub fn assign_tables(encounters: &mut Encounters, tables: std::sync::Arc<[EncounterTable]>) {
+    for generator in &mut encounters.generators {
+        generator.table = generator.table.filter(|&index| index < tables.len());
+        generator.harasses |= generator
+            .table
+            .is_some_and(|index| tables[index].name.to_ascii_uppercase().starts_with("HARASSMENT"));
+    }
+    encounters.tables = tables;
 }
 
 /// A level's bounds on random encounters, by its index in `LEVELS.DBS`.
@@ -228,7 +230,8 @@ mod tests {
         assert_eq!(tables[0].entries[0].time, EncounterTime::Night);
         assert_eq!(tables[0].entries[0].script, "Patrol.MSF");
         let state = crate::retail::population::tests::level_state(b"MONG", &mong());
-        let encounters = read_generators(&state, tables).unwrap().unwrap();
+        let mut encounters = read_generators(&state).unwrap().unwrap();
+        assign_tables(&mut encounters, tables.into());
         assert_eq!(encounters.budget, 14);
         assert_eq!((encounters.default_chance, encounters.default_interval), (60, 25));
         let generator = &encounters.generators[0];

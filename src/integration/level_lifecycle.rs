@@ -624,7 +624,10 @@ fn retail_level_definitions_load_without_render_asset_resources() {
         .add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<LevelDefinition>()
         .init_asset::<LevelGeometry>()
-        .init_asset_loader::<PvlDefinitionLoader>()
+        .register_asset_loader(PvlDefinitionLoader {
+            encounter_tables: Ok(default()),
+            navigation: None,
+        })
         .init_asset_loader::<PvlLoader>();
     app.finish();
     app.cleanup();

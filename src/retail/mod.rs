@@ -141,6 +141,15 @@ impl Plugin for RetailPlugin {
         use crate::game::world::navigation::asset::{CACHE, NavmeshCache};
         app.init_asset::<LevelDefinition>()
             .register_asset_loader(level_loader::PvlDefinitionLoader {
+                encounter_tables: self
+                    .files
+                    .read(crate::content::paths::ENCOUNTER_TABLES.trim_start_matches("retail://"))
+                    .ok_or_else(|| "missing encountertables.dbs".to_owned())
+                    .and_then(|bytes| {
+                        encounters::read_tables(&bytes.map_err(|e| e.to_string())?)
+                            .map(Into::into)
+                            .map_err(|e| e.to_string())
+                    }),
                 navigation: Some(NavmeshCache {
                     cache: bevy::asset::io::file::FileAssetReader::get_base_path().join(CACHE),
                 }),
