@@ -208,13 +208,12 @@ fn protection(
         }
         let about = about(vitals, conditions);
         let mut shield = 0;
-        for (protection, is_shield) in
-            GUARDING.into_iter().filter_map(|slot| items.protection(actor, slot))
+        for protection in GUARDING.into_iter().filter_map(|slot| items.worn_definition(actor, slot))
         {
-            if is_shield {
-                shield += protection.armour;
+            if protection.class == crate::content::items::EquipClass::Shield {
+                shield += protection.armor_class_bonus;
             } else {
-                now.0[ArmourPart::MagicItems] += protection.armour;
+                now.0[ArmourPart::MagicItems] += protection.armor_class_bonus;
             }
         }
         if shield > 0 && about {
@@ -242,8 +241,8 @@ fn protection(
             let cover = if let Some(part) = place.part {
                 BODY.iter()
                     .find(|row| row.part == part)
-                    .and_then(|row| items.protection(actor, row.slot))
-                    .map_or(0, |(protection, _)| protection.armour)
+                    .and_then(|row| items.worn_definition(actor, row.slot))
+                    .map_or(0, |protection| protection.armor_class_bonus)
             } else {
                 place.cover
             };
@@ -306,9 +305,16 @@ mod tests {
     }
 
     fn wear(app: &mut App, member: Entity, slot: EquipSlot, class: EquipClass, armour: i32) {
-        let definition =
-            ItemDefinition { class, armor_class_bonus: armour, ..ItemDefinition::default() };
         let world = app.world_mut();
+        let mut content = world.get_resource_or_insert_with(crate::game::data::Catalogs::default);
+        let definitions = &mut content.items.0;
+        let definition = ItemDefinition {
+            id: crate::content::items::ItemId(definitions.len() as u16),
+            class,
+            armor_class_bonus: armour,
+            ..ItemDefinition::default()
+        };
+        definitions.push(definition.clone());
         let item = world
             .run_system_once(move |mut commands: Commands| {
                 make(&mut commands, &definition, 1, true)

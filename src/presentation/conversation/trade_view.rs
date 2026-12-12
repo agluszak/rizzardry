@@ -69,10 +69,9 @@ pub(super) fn sync_trade_rows(
         let allows = |d: &crate::content::items::ItemDefinition| {
             state.item_group.is_none_or(|group| group == ItemGroup::of(d.class))
                 && state.usability.is_none_or(|party_wide| {
-                    let users = crate::game::items::users(d);
                     let admitted = |e| {
                         let (sheet, attributes, skills) = members.get(e).unwrap();
-                        users.admit(sheet, attributes, skills)
+                        d.admits(sheet, attributes, skills)
                     };
                     if party_wide {
                         roster.iter().any(admitted)

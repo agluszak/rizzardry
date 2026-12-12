@@ -596,7 +596,7 @@ impl Sources<'_, '_> {
                 return None;
             }
             let silenced = conditions.has(Condition::Silenced)
-                && self.held.casts(source)?.by == crate::content::items::UseType::Instrument;
+                && self.held.casts(source)?.use_type == crate::content::items::UseType::Instrument;
             let available = suits && !silenced;
             if (restricted || context == UseContext::Camp) && !available {
                 return None;

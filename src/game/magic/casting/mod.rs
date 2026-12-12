@@ -234,7 +234,7 @@ fn work(
         caster,
         spell: spell.id,
         power,
-        item: means.name(choice.castable, &content),
+        item: means.name(choice.castable),
         outcome: came,
         effects: vec![],
     };

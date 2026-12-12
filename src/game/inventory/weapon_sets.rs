@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use super::EquipSlot;
 use crate::game::characters::{Identity, Vitals};
-use crate::game::items::{Cursed, Fit, ItemNews, Items, Known, Place, Put, hold_together};
+use crate::game::items::{Cursed, ItemNews, Items, Known, Place, Put, hold_together};
 use crate::game::party::roster::{Party, PartyRoster};
 
 /// A curse holds a weapon it has in use while its wearer lives.
@@ -62,7 +62,6 @@ fn swap(
     members: Query<(&Identity, &Vitals)>,
     curses: Query<&Cursed>,
     items: Items,
-    fit: Query<Fit>,
     mut commands: Commands,
     mut news: MessageWriter<ItemNews>,
 ) -> Result {
@@ -92,12 +91,13 @@ fn swap(
         }
         return Ok(());
     }
-    let pairs = |a: Option<Entity>, b: Option<Entity>| match (a, b) {
-        (Some(a), Some(b)) => Ok(hold_together(&fit.get(a)?, &fit.get(b)?)),
-        _ => Ok::<bool, BevyError>(false),
+    let pairs = |a: Option<Entity>, b: Option<Entity>| {
+        a.and_then(|a| items.definition(a))
+            .zip(b.and_then(|b| items.definition(b)))
+            .is_some_and(|(a, b)| hold_together(a, b))
     };
-    let keeps_primary = stored_primary.is_none() && pairs(primary, stored_secondary)?;
-    let keeps_secondary = stored_secondary.is_none() && pairs(secondary, stored_primary)?;
+    let keeps_primary = stored_primary.is_none() && pairs(primary, stored_secondary);
+    let keeps_secondary = stored_secondary.is_none() && pairs(secondary, stored_primary);
     let exchange =
         |slot: EquipSlot, stored: EquipSlot, (now, there): (Option<Entity>, Option<Entity>)| {
             let mut moves = Vec::new();

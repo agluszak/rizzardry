@@ -82,7 +82,8 @@ pub fn cast(
     }
     // In a fight a potion or food is taken by its user: it is at them.
     let by_user = means.item(choice.castable).is_some_and(|casts| {
-        matches!(casts.by, UseType::Potion | UseType::Food) && means.context() == UseContext::Combat
+        matches!(casts.use_type, UseType::Potion | UseType::Food)
+            && means.context() == UseContext::Combat
     });
     let kind = if by_user { Targeting::Caster } else { spell.targeting };
     let aiming = kind.aiming();
@@ -183,7 +184,7 @@ pub fn cast(
         caster,
         spell: spell.id,
         power,
-        item: means.name(choice.castable, &content),
+        item: means.name(choice.castable),
         outcome: came,
         effects: vec![],
     }));

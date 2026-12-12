@@ -1297,7 +1297,7 @@ mod tests {
         };
         bow.attribute_minimums[Strength] = 85;
         let can_use = |bow: &crate::content::items::ItemDefinition| {
-            crate::game::items::users(bow).admit(
+            bow.admits(
                 (fighter.get::<Calling>().unwrap(), fighter.get::<Birth>().unwrap()),
                 fighter.get::<Attributes>().unwrap(),
                 fighter.get::<Skills>().unwrap(),

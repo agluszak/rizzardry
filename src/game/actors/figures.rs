@@ -196,7 +196,7 @@ pub(super) fn resistances(
         });
         let own =
             resistance::resistances(&nature.resistance, &trained, a[Attribute::Vitality], |slot| {
-                items.protection(entity, slot)
+                items.worn_definition(entity, slot)
             });
         let mut wards = Vec::new();
         if traits.has(Trait::AndroidConditionImmunity) {
@@ -391,8 +391,8 @@ pub(super) fn mending(
             continue;
         }
         let mut worn = [0; 3];
-        for (slot, _) in items.in_use(entity) {
-            if let Some((protection, _)) = items.protection(entity, slot) {
+        for (_, item) in items.in_use(entity) {
+            if let Some(protection) = items.definition(item) {
                 for (sum, &bonus) in worn.iter_mut().zip(&protection.regeneration) {
                     *sum += i32::from(bonus);
                 }

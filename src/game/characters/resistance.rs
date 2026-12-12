@@ -1,7 +1,7 @@
 //! Resistance from what an actor is, what it trained and what it wears.
 use crate::content::characters::{Realm, Resist};
+use crate::content::items::ItemDefinition;
 use crate::game::inventory::EquipSlot;
-use crate::game::items::Protection;
 use enum_map::EnumMap;
 use enumset::EnumSet;
 
@@ -51,7 +51,7 @@ pub fn resistances<'a>(
     nature: &EnumMap<Realm, Option<Resist>>,
     trained: &EnumMap<Realm, i32>,
     vitality: u32,
-    worn: impl Fn(EquipSlot) -> Option<(&'a Protection, bool)>,
+    worn: impl Fn(EquipSlot) -> Option<&'a ItemDefinition>,
 ) -> EnumMap<Realm, Resistance> {
     EnumMap::from_fn(|realm: Realm| {
         let base = natural(nature[realm], vitality as i32) + trained[realm];
@@ -59,7 +59,7 @@ pub fn resistances<'a>(
             .iter()
             .filter(|slot| slot.is_active())
             .filter_map(&worn)
-            .map(|(protection, _)| i32::from(protection.resistance[realm]))
+            .map(|item| i32::from(item.resistance_bonus[realm]))
             .sum::<i32>()
             .clamp(-125, 125);
         Resistance { base, total: (base + equipment).min(100) }

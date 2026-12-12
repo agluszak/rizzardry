@@ -7,9 +7,7 @@ use crate::content::characters::{Profession, Trait};
 use crate::content::items::{ItemKind, WEAPONS};
 use crate::game::characters::{Birth, Calling, Identity, traits_of};
 use crate::game::data::Catalogs;
-use crate::game::items::{
-    Charges, Give, Item, ItemNews, Items, Kind, Known, Weight, make, roll_amount, shape,
-};
+use crate::game::items::{Charges, Give, Item, ItemNews, Items, Known, Weight, make, roll_amount};
 use crate::game::party::roster::{Party, PartyRoster};
 use crate::game::rng::GameRng;
 
@@ -32,7 +30,6 @@ pub struct Advanced {
 fn advance(
     event: On<Advanced>,
     items: Items,
-    kinds: Query<&Kind>,
     characters: Query<(&Calling, &Birth, &Identity)>,
     party: Single<(Entity, &PartyRoster), With<Party>>,
     content: Res<Catalogs>,
@@ -47,7 +44,8 @@ fn advance(
     if !traits_of(birth.race, calling).contains(Trait::MergeGadgets) {
         return Ok(());
     }
-    let omnigun = |&item: &Entity| kinds.get(item).is_ok_and(|kind| kind.0 == ItemKind::OMNIGUN);
+    let omnigun =
+        |&item: &Entity| items.definition(item).is_some_and(|item| item.kind == ItemKind::OMNIGUN);
     let carries = |owner: Entity| items.carried(owner).find(omnigun);
     let told =
         |tier| ItemNews::Omnigun { member: identity.name.clone(), gender: birth.gender, tier };
@@ -80,8 +78,7 @@ fn advance(
     // The same gun, grown: what it is made of is read again from the
     // definition it has risen to.
     let definition = &content.items[id];
-    commands.entity(current).insert((Item(id), Weight(definition.weight), Kind(definition.kind)));
-    shape(&mut commands.entity(current), definition);
+    commands.entity(current).insert((Item(id), Weight(definition.weight)));
     let full = definition.initial_quantity.maximum() as u16;
     commands.entity(current).entry::<Charges>().and_modify(move |mut charges| charges.full = full);
     news.write(told(tier));

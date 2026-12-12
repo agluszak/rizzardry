@@ -1,22 +1,17 @@
 //! Items (`docs/rules/items.md`).
 //!
-//! An item is an entity. What kind of thing it is was read from its
-//! definition as it was made and is its components; where it is, is a
-//! relationship to what holds it. Moving an item changes that relationship
-//! and nothing else, so an item is never in two places or none.
+//! An item entity owns its quantity, knowledge and location. Its definition
+//! supplies the rules shared with all items of that kind.
 
-use bevy::ecs::query::QueryData;
 use bevy::ecs::relationship::RelationshipTarget;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use enum_map::EnumMap;
 use enumset::EnumSet;
 
-use crate::content::characters::{Attribute, Gender, Profession, Race, Realm, Skill};
+use crate::content::characters::{Attribute, Gender, Skill};
 use crate::content::items::{
     EquipClass, ItemCatalog, ItemDefinition, ItemId, ItemKind, QuantityKind, Recipe, WEAPONS,
 };
-use crate::content::species::Reach;
 use crate::game::actors::{Attributes, Nature, Skills};
 use crate::game::characters::{Birth, Calling, Identity, Practise, Training, Vitals};
 use crate::game::combat::Battle;
@@ -37,12 +32,8 @@ pub const POOL_LIMIT: usize = 500;
 #[require(Known)]
 pub struct Item(pub ItemId);
 
-impl Users {
-    /// Whether a character may wear or wield what these allow (retail
-    /// `CanCharacterUseItem`): profession, race and gender, and every
-    /// attribute and skill minimum, by what the attributes and skills are
-    /// now.
-    pub fn admit(
+impl ItemDefinition {
+    pub fn admits(
         &self,
         (calling, birth): (&Calling, &Birth),
         attributes: &Attributes,
@@ -54,13 +45,15 @@ impl Users {
             && self.lack(attributes, skills).is_none()
     }
 
-    /// The first minimum the character falls short of: an attribute's
-    /// before a skill's.
-    pub fn lack(&self, attributes: &Attributes, skills: &Skills) -> Option<Lack> {
-        let attribute =
-            self.attributes.iter().find(|&(a, &least)| attributes[a] < u32::from(least));
-        let skill = || self.skills.iter().find(|&(s, &least)| skills[s] < u32::from(least));
-        attribute.map(|(a, _)| Lack::Attribute(a)).or_else(|| skill().map(|(s, _)| Lack::Skill(s)))
+    fn lack(&self, attributes: &Attributes, skills: &Skills) -> Option<Lack> {
+        self.attribute_minimums
+            .iter()
+            .find_map(|(a, &least)| (attributes[a] < least as u32).then_some(Lack::Attribute(a)))
+            .or_else(|| {
+                self.skill_minimums
+                    .iter()
+                    .find_map(|(s, &least)| (skills[s] < least as u32).then_some(Lack::Skill(s)))
+            })
     }
 }
 
@@ -75,24 +68,21 @@ fn shed_unusable(
         (With<PartyMember>, Or<(Changed<Attributes>, Changed<Skills>)>),
     >,
     items: Items,
-    worn: Query<&Wearable>,
-    content: If<Res<Catalogs>>,
     mut news: MessageWriter<ItemNews>,
     mut commands: Commands,
 ) {
     for (member, (calling, birth, identity), attributes, skills) in &members {
-        for slot in EnumSet::<EquipSlot>::all() {
-            let Some(item) = items.worn(member, slot) else { continue };
-            let Ok(wear) = worn.get(item) else { continue };
-            if wear.users.admit((calling, birth), attributes, skills) {
+        for (_, item) in items.wearing(member) {
+            let Some(wear) = items.wearable(item) else { continue };
+            if wear.admits((calling, birth), attributes, skills) {
                 continue;
             }
-            if let (Some(id), Some(known)) = (items.id(item), items.known(item)) {
+            if let Some(known) = items.known(item) {
                 news.write(ItemNews::Unusable {
                     member: identity.name.clone(),
                     gender: birth.gender,
-                    item: content.items[id].known_name(known.identified).to_owned(),
-                    lacks: wear.users.lack(attributes, skills),
+                    item: wear.known_name(known.identified).to_owned(),
+                    lacks: wear.lack(attributes, skills),
                 });
             }
             commands.trigger(Give::to_member(item, member));
@@ -106,11 +96,6 @@ pub enum Lack {
     Attribute(Attribute),
     Skill(Skill),
 }
-
-/// What kind of thing it is, which a few rules single out: what loads a
-/// gun, what a launcher shoots.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Kind(pub ItemKind);
 
 /// How many alike this one entity stands for, and the most that go
 /// together. Only what stacks has a count; anything else is one.
@@ -158,29 +143,6 @@ pub struct Cursed {
     pub released: bool,
 }
 
-/// Who may wear or wield it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Users {
-    pub professions: EnumSet<Profession>,
-    pub races: EnumSet<Race>,
-    pub genders: EnumSet<Gender>,
-    pub attributes: EnumMap<Attribute, u8>,
-    pub skills: EnumMap<Skill, u8>,
-}
-
-/// It can be worn or wielded: where, and what it rules out beside it.
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Wearable {
-    pub class: EquipClass,
-    pub two_handed: bool,
-    /// May be wielded in the off hand.
-    pub off_hand: bool,
-    pub reach: Reach,
-    /// It is fought with by a skill; a weapon without one fits no hand.
-    pub skilled: bool,
-    pub users: Users,
-}
-
 /// How much a wielder's strength helps a weapon's blows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strength {
@@ -208,19 +170,6 @@ pub(crate) fn weapon_skill(item: &ItemDefinition) -> Option<(Skill, bool)> {
 
 pub(crate) fn missile(item: &ItemDefinition) -> bool {
     matches!(item.class, EquipClass::Ammunition | EquipClass::ThrownWeapon)
-}
-
-/// It guards rather than strikes.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Shield;
-
-/// What wearing it in use gives: armour, resistance by realm, and health,
-/// stamina and spell points given back.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Protection {
-    pub armour: i32,
-    pub resistance: EnumMap<Realm, i8>,
-    pub regeneration: [i8; 3],
 }
 
 /// The one relationship from an item to the member carrying it.
@@ -313,18 +262,6 @@ impl Place {
     }
 }
 
-/// What using an item does: it casts a spell at its own power.
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Casts {
-    pub spell: crate::content::spells::SpellId,
-    pub power: u32,
-    /// How it is used: read, drunk, played, thrown.
-    pub by: crate::content::items::UseType,
-    /// It works only worn where it is in use.
-    pub worn: bool,
-    pub users: Users,
-}
-
 /// Make an item from its definition: `amount` of it, or that many charges,
 /// as its kind counts them. A count of nothing means one (retail's legacy
 /// zero counts); no charges is a valid state. It is nowhere until it is
@@ -340,7 +277,6 @@ pub fn make(
         Item(definition.id),
         Known { identified: identified || definition.auto_identify, ..default() },
         Weight(definition.weight),
-        Kind(definition.kind),
     ));
     if counted {
         item.insert(Count { of: amount.max(1), limit: u16::from(definition.stack_limit) });
@@ -363,63 +299,7 @@ pub fn make(
     if definition.cursed {
         item.insert(Cursed { released: false });
     }
-    shape(&mut item, definition);
     item.id()
-}
-
-/// What an item of this definition is to a hand, a body and a wearer: the
-/// components a rule reads in its place. Written as it is made, and again
-/// when it grows into another definition.
-pub fn shape(item: &mut EntityCommands, definition: &ItemDefinition) {
-    if let Some(wearable) = wearable(definition) {
-        item.insert(wearable);
-    }
-    if definition.class == EquipClass::Shield {
-        item.insert(Shield);
-    }
-    if let Some(cast) = definition.spell {
-        item.insert(Casts {
-            spell: cast.spell,
-            power: cast.power,
-            by: definition.use_type,
-            worn: definition.requires_worn(),
-            users: users(definition),
-        });
-    }
-    let protection = Protection {
-        armour: definition.armor_class_bonus,
-        resistance: definition.resistance_bonus,
-        regeneration: definition.regeneration,
-    };
-    if protection.armour != 0
-        || protection.resistance.values().any(|&value| value != 0)
-        || protection.regeneration.iter().any(|&value| value != 0)
-    {
-        item.insert(protection);
-    }
-}
-
-/// Where an item of this definition may be worn, if it is worn at all.
-fn wearable(definition: &ItemDefinition) -> Option<Wearable> {
-    definition.requires_worn().then(|| Wearable {
-        class: definition.class,
-        two_handed: definition.two_handed,
-        off_hand: definition.off_hand,
-        reach: definition.reach,
-        skilled: definition.weapon_skill.is_some(),
-        users: users(definition),
-    })
-}
-
-/// Who may wear or use an item of this definition.
-pub fn users(definition: &ItemDefinition) -> Users {
-    Users {
-        professions: definition.professions,
-        races: definition.races,
-        genders: definition.genders,
-        attributes: definition.attribute_minimums,
-        skills: definition.skill_minimums,
-    }
 }
 
 /// How many an item of this definition is made with when it is found or
@@ -446,7 +326,7 @@ pub struct Redressed<'w, 's> {
         'w,
         's,
         &'static CarriedBy,
-        Or<(Changed<CarriedBy>, Changed<Item>, Changed<Charges>, Changed<Protection>)>,
+        Or<(Changed<CarriedBy>, Changed<Item>, Changed<Charges>)>,
     >,
 }
 
@@ -477,7 +357,6 @@ pub struct Items<'w, 's> {
             &'static Weight,
         ),
     >,
-    uses: Query<'w, 's, &'static Casts>,
     catalog: Option<Res<'w, Catalogs>>,
     carried: Query<'w, 's, &'static CarriedBy>,
     pooled: Query<'w, 's, &'static Pooled>,
@@ -487,7 +366,6 @@ pub struct Items<'w, 's> {
     hands: Query<'w, 's, &'static Hand>,
     stows: Query<'w, 's, &'static Stows>,
     hidden: Query<'w, 's, (), With<Hidden>>,
-    protections: Query<'w, 's, (&'static Protection, Has<Shield>)>,
 }
 
 impl Items<'_, '_> {
@@ -496,9 +374,12 @@ impl Items<'_, '_> {
         self.wearing(member).find(|&(worn, _)| worn == slot).map(|(_, item)| item)
     }
 
-    /// What protects, worn in a slot, and whether it is a shield.
-    pub fn protection(&self, member: Entity, slot: EquipSlot) -> Option<(&Protection, bool)> {
-        self.protections.get(self.worn(member, slot)?).ok()
+    pub fn worn_definition(&self, member: Entity, slot: EquipSlot) -> Option<&ItemDefinition> {
+        self.definition(self.worn(member, slot)?)
+    }
+
+    fn wearable(&self, item: Entity) -> Option<&ItemDefinition> {
+        self.definition(item).filter(|definition| definition.requires_worn())
     }
 
     /// Everything a member wears, with its slot.
@@ -594,8 +475,8 @@ impl Items<'_, '_> {
     }
 
     /// The spell using an item casts, if it casts one.
-    pub fn casts(&self, item: Entity) -> Option<&Casts> {
-        self.uses.get(item).ok()
+    pub fn casts(&self, item: Entity) -> Option<&ItemDefinition> {
+        self.definition(item).filter(|item| item.spell.is_some())
     }
 
     pub fn definition(&self, item: Entity) -> Option<&ItemDefinition> {
@@ -709,8 +590,8 @@ impl Items<'_, '_> {
 /// hold but for the slots being emptied for it (retail
 /// `GetItemEquipSlotMask`). `worn` says what is worn in a slot.
 pub fn fits<'a>(
-    item: &Wearable,
-    worn: impl Fn(EquipSlot) -> Option<&'a Wearable>,
+    item: &ItemDefinition,
+    worn: impl Fn(EquipSlot) -> Option<&'a ItemDefinition>,
     vacating: &[EquipSlot],
 ) -> Vec<EquipSlot> {
     use EquipClass::*;
@@ -729,7 +610,11 @@ pub fn fits<'a>(
         .map(|(_, off)| off)
     };
     match item.class {
-        ShortWeapon | ExtendedWeapon | ThrownWeapon | RangedWeapon if !item.skilled => vec![],
+        ShortWeapon | ExtendedWeapon | ThrownWeapon | RangedWeapon
+            if item.weapon_skill.is_none() =>
+        {
+            vec![]
+        }
         ShortWeapon | ExtendedWeapon | ThrownWeapon | RangedWeapon if item.two_handed => [
             (EquipSlot::Primary, EquipSlot::Secondary),
             (EquipSlot::AlternatePrimary, EquipSlot::AlternateSecondary),
@@ -757,18 +642,10 @@ pub fn fits<'a>(
     }
 }
 
-/// What the rules of holding things together read of an item.
-#[derive(QueryData)]
-pub struct Fit {
-    pub item: &'static Item,
-    pub kind: &'static Kind,
-    pub wear: &'static Wearable,
-}
-
 /// Whether `other` may be held with the ranged weapon `ranged` as what it
 /// shoots (retail `CompatiblePartnerItems`): one of the kinds it takes.
-pub fn partners(ranged: &FitItem, other: &FitItem) -> bool {
-    takes(ranged.item.0, ranged.kind.0, other.kind.0, other.wear.class)
+pub fn partners(ranged: &ItemDefinition, other: &ItemDefinition) -> bool {
+    takes(ranged.id, ranged.kind, other.kind, other.class)
 }
 
 pub(crate) fn takes(id: ItemId, kind: ItemKind, ammo: ItemKind, class: EquipClass) -> bool {
@@ -781,20 +658,20 @@ pub(crate) fn takes(id: ItemId, kind: ItemKind, ammo: ItemKind, class: EquipClas
 /// Whether two items can share a weapon set (retail `CanHoldItemsTogether`):
 /// nothing pairs with a two-handed item, a ranged weapon or ammunition by
 /// what each takes, and two weapons by their reach.
-pub fn hold_together(a: &FitItem, b: &FitItem) -> bool {
+pub fn hold_together(a: &ItemDefinition, b: &ItemDefinition) -> bool {
     use EquipClass::*;
-    if a.wear.two_handed || b.wear.two_handed {
+    if a.two_handed || b.two_handed {
         return false;
     }
-    if a.wear.class == RangedWeapon || b.wear.class == Ammunition {
+    if a.class == RangedWeapon || b.class == Ammunition {
         return partners(a, b);
     }
-    if b.wear.class == RangedWeapon || a.wear.class == Ammunition {
+    if b.class == RangedWeapon || a.class == Ammunition {
         return partners(b, a);
     }
-    u8::from(a.wear.class) >= u8::from(Ammunition)
-        || u8::from(b.wear.class) >= u8::from(Ammunition)
-        || a.wear.reach == b.wear.reach
+    u8::from(a.class) >= u8::from(Ammunition)
+        || u8::from(b.class) >= u8::from(Ammunition)
+        || a.reach == b.reach
 }
 
 /// Put some of one stack onto another alike: as many as it has room for.
@@ -1135,8 +1012,7 @@ fn swap(
     event: On<Swap>,
     party: Single<Entity, With<Party>>,
     items: Items,
-    fit: Query<Fit>,
-    things: Query<(&Kind, Option<&Cursed>, Has<Charges>)>,
+    curses: Query<&Cursed>,
     members: Query<((&Calling, &Birth), &Attributes, &Skills, &Vitals), With<PartyMember>>,
     mut refused: MessageWriter<Refused>,
     mut commands: Commands,
@@ -1152,7 +1028,7 @@ fn swap(
                     commands.trigger(Put { item: there, at: Place::Hand });
                     Ok(())
                 }
-                (Some(held), there) if there.is_some_and(|gun| loads(&things, gun, held)) => {
+                (Some(held), there) if there.is_some_and(|gun| loads(&items, gun, held)) => {
                     commands.trigger(Load { into: there.unwrap(), from: held });
                     Ok(())
                 }
@@ -1179,7 +1055,7 @@ fn swap(
             }
         }
         Place::Carried { member, .. } => {
-            carry(member, party, at, held, &items, &fit, &things, &members, &mut commands)
+            carry(member, party, at, held, &items, &curses, &members, &mut commands)
         }
         Place::Hand | Place::Container(_) | Place::Ground { .. } => Err(Refusal::Nothing),
     };
@@ -1189,14 +1065,11 @@ fn swap(
 }
 
 /// Whether `ammunition` is what loads `gun`.
-fn loads(
-    things: &Query<(&Kind, Option<&Cursed>, Has<Charges>)>,
-    gun: Entity,
-    ammunition: Entity,
-) -> bool {
-    let (kind, _, charged) = things.get(gun).expect("an item");
-    let (ammunition, ..) = things.get(ammunition).expect("an item");
-    charged && WEAPONS.kind(kind.0).and_then(|row| row.loaded_by) == Some(ammunition.0)
+fn loads(items: &Items, gun: Entity, ammo: Entity) -> bool {
+    items.charges(gun).is_some()
+        && items.definition(gun).zip(items.definition(ammo)).is_some_and(|(gun, ammo)| {
+            WEAPONS.kind(gun.kind).and_then(|row| row.loaded_by) == Some(ammo.kind)
+        })
 }
 
 /// The hand meets something a member carries: a slot they wear in, or one
@@ -1208,14 +1081,13 @@ fn carry(
     at: Place,
     held: Option<Entity>,
     items: &Items,
-    fit: &Query<Fit>,
-    things: &Query<(&Kind, Option<&Cursed>, Has<Charges>)>,
+    curses: &Query<&Cursed>,
     members: &Query<((&Calling, &Birth), &Attributes, &Skills, &Vitals), With<PartyMember>>,
     commands: &mut Commands,
 ) -> Result<(), Refusal> {
     let (character, attributes, skills, vitals) =
         members.get(member).map_err(|_| Refusal::Nothing)?;
-    let admits = |users: &Users| users.admit(character, attributes, skills);
+    let admits = |item: &ItemDefinition| item.admits(character, attributes, skills);
     let (slot, there) = match at {
         Place::Carried { at: CarriedAt::Worn(slot), .. } => (Some(slot), items.worn(member, slot)),
         Place::Carried { at: CarriedAt::Packed(slot), .. } => (None, items.pack(member)[slot]),
@@ -1225,8 +1097,7 @@ fn carry(
         return Err(Refusal::Nothing);
     }
     // Only what its wearer may use goes on, or onto what is worn.
-    let usable =
-        |item: Entity| slot.is_none() || fit.get(item).is_ok_and(|item| admits(&item.wear.users));
+    let usable = |item: Entity| slot.is_none() || items.wearable(item).is_some_and(admits);
     if let (Some(held), Some(there)) = (held, there)
         && items.alike(there, held)
     {
@@ -1240,8 +1111,7 @@ fn carry(
     // A cursed thing worn in use holds on while its wearer lives, and the
     // party learns of it by trying.
     let held_fast = |worn: Entity, slot: EquipSlot, commands: &mut Commands| {
-        let cursed =
-            things.get(worn).is_ok_and(|(_, curse, ..)| curse.is_some_and(|c| !c.released));
+        let cursed = curses.get(worn).is_ok_and(|curse| !curse.released);
         if cursed && slot.is_active() && !vitals.is_dead() {
             commands.entity(worn).entry::<Known>().and_modify(|mut known| known.curse = true);
             return Err(Refusal::Cursed);
@@ -1255,7 +1125,7 @@ fn carry(
         commands.trigger(Put { item: there.unwrap(), at: Place::Hand });
         return Ok(());
     };
-    if let Some(gun) = there.filter(|&gun| loads(things, gun, held)) {
+    if let Some(gun) = there.filter(|&gun| loads(items, gun, held)) {
         if !usable(held) {
             return Err(Refusal::DoesNotFit);
         }
@@ -1263,20 +1133,20 @@ fn carry(
         return Ok(());
     }
     let displaced = if let Some(slot) = slot {
-        let coming = fit.get(held).ok().filter(|coming| admits(&coming.wear.users));
+        let coming = items.wearable(held).filter(|coming| admits(coming));
         let coming = coming.ok_or(Refusal::DoesNotFit)?;
-        let worn = |slot| items.worn(member, slot).and_then(|worn| fit.get(worn).ok());
+        let worn = |slot| items.worn_definition(member, slot);
         // What the other hand holds may have to go.
         let partner = slot.partner().and_then(|other| Some((other, items.worn(member, other)?)));
         let displaced = partner.filter(|&(_, other)| {
-            fit.get(other).is_ok_and(|other| !hold_together(&coming, &other))
+            items.wearable(other).is_some_and(|other| !hold_together(coming, other))
         });
         let vacating: Vec<EquipSlot> =
             std::iter::once(slot).chain(displaced.map(|(other, _)| other)).collect();
         if let Some((other, leaving)) = displaced {
             held_fast(leaving, other, commands)?;
         }
-        if !fits(coming.wear, |slot| worn(slot).map(|worn| worn.wear), &vacating).contains(&slot) {
+        if !fits(coming, worn, &vacating).contains(&slot) {
             return Err(Refusal::DoesNotFit);
         }
         if let Some((_, leaving)) = displaced {
@@ -1459,7 +1329,6 @@ fn merge(
     event: On<Merge>,
     party: Single<Entity, With<Party>>,
     items: Items,
-    fit: Query<Fit>,
     characters: Query<
         ((&Calling, &Birth), &Identity, &Attributes, &Skills, &Vitals),
         With<PartyMember>,
@@ -1519,11 +1388,10 @@ fn merge(
     };
     let held_survives = held_count.is_some_and(|count| count > units);
     if !into_hand && let Place::Carried { at: CarriedAt::Worn(slot), .. } = place {
-        let worn = |slot| items.worn(member, slot).and_then(|worn| fit.get(worn).ok());
-        let fits = wearable(product).is_some_and(|wear| {
-            wear.users.admit(character, attributes, skills)
-                && fits(&wear, |slot| worn(slot).map(|worn| worn.wear), &[slot]).contains(&slot)
-        });
+        let worn = |slot| items.worn_definition(member, slot);
+        let fits = product.requires_worn()
+            && product.admits(character, attributes, skills)
+            && fits(product, worn, &[slot]).contains(&slot);
         if !fits && held_survives {
             refused.write(Refused(Refusal::DoesNotFit));
             return;
@@ -1626,19 +1494,16 @@ pub struct Outfit {
 fn outfit(
     event: On<Outfit>,
     items: Items,
-    fit: Query<Option<Fit>>,
     characters: Query<((&Calling, &Birth), &Training, &Attributes, &Skills)>,
     mut commands: Commands,
 ) -> Result {
     let Outfit { member, item } = *event;
     let (character, training, attributes, skills) = characters.get(member)?;
     // What cannot be worn is not put on.
-    let Some(coming) = fit.get(item)? else { return Ok(()) };
-    let worn =
-        |slot| items.worn(member, slot).and_then(|worn| fit.get(worn).expect("an item worn"));
-    let slot = creation_slot(&coming, &worn, training).filter(|slot| {
-        coming.wear.users.admit(character, attributes, skills)
-            && fits(coming.wear, |slot| worn(slot).map(|worn| worn.wear), &[]).contains(slot)
+    let Some(coming) = items.wearable(item) else { return Ok(()) };
+    let worn = |slot| items.worn_definition(member, slot);
+    let slot = creation_slot(coming, &worn, training).filter(|slot| {
+        coming.admits(character, attributes, skills) && fits(coming, worn, &[]).contains(slot)
     });
     let mut left = items.units(item) as u16;
     if let Some(slot) = slot {
@@ -1656,7 +1521,7 @@ fn outfit(
         }
     }
     if !receive_in_pack(&items, &mut commands, item, member, &mut left, 0) {
-        warn!("no room for {:?} in their pack", coming.item.0);
+        warn!("no room for {:?} in their pack", coming.id);
     }
     Ok(())
 }
@@ -1665,17 +1530,16 @@ fn outfit(
 /// creation adjustments of `ChooseCharacterEquipSlot`). Moving a worn
 /// weapon to the off hand to make room is not modelled.
 fn creation_slot<'a>(
-    coming: &FitItem,
-    worn: &impl Fn(EquipSlot) -> Option<FitItem<'a, 'a>>,
+    coming: &ItemDefinition,
+    worn: &impl Fn(EquipSlot) -> Option<&'a ItemDefinition>,
     training: &Training,
 ) -> Option<EquipSlot> {
     use EquipClass::*;
     let empty = |slot| worn(slot).is_none();
     let ranged_in = |slot| {
-        worn(slot)
-            .is_some_and(|worn| worn.wear.class == RangedWeapon && hold_together(&worn, coming))
+        worn(slot).is_some_and(|worn| worn.class == RangedWeapon && hold_together(worn, coming))
     };
-    Some(match coming.wear.class {
+    Some(match coming.class {
         ShortWeapon | ExtendedWeapon if empty(EquipSlot::Primary) => EquipSlot::Primary,
         ShortWeapon | ExtendedWeapon
             if training.0[Skill::DualWeapons] > 0 && empty(EquipSlot::Secondary) =>
@@ -1859,6 +1723,7 @@ mod tests {
         assert!(world.get_entity(more).is_err(), "an emptied stack is gone");
     }
 
+    use crate::content::characters::Profession;
     use crate::content::items::ItemCatalog;
     use crate::game::characters::born;
 

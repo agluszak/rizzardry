@@ -1049,9 +1049,7 @@ fn draw_cells(
                 CellPart::Picture => definition.is_some(),
                 CellPart::Count => count.is_some(),
                 CellPart::Unusable => {
-                    grid && definition.is_some_and(|(_, d)| {
-                        !crate::game::items::users(d).admit(users, attributes, skills)
-                    })
+                    grid && definition.is_some_and(|(_, d)| !d.admits(users, attributes, skills))
                 }
                 CellPart::Unidentified => definition
                     .is_some_and(|(i, _)| held.known(i).is_some_and(|known| !known.identified)),

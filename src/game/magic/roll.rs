@@ -7,7 +7,6 @@ use crate::content::items::UseType;
 use crate::content::spells::{SpellDefinition, min_caster_level};
 use crate::game::characters::{Calling, Profession};
 use crate::game::difficulty::Difficulty;
-use crate::game::items::Casts;
 use crate::game::magic::Outcome;
 use crate::game::rng::GameRng;
 
@@ -93,15 +92,15 @@ pub fn learned(
 pub fn item(
     calling: &Calling,
     skills: &crate::game::actors::Skills,
-    (casts, identified): (&Casts, bool),
+    (by, identified): (UseType, bool),
     spell: &SpellDefinition,
     power: u32,
     pace: Pace,
 ) -> (u32, bool) {
-    let Some(skill) = casts.by.skill() else { return (0, false) };
+    let Some(skill) = by.skill() else { return (0, false) };
     let level = skills[skill];
     let mut chance = spell_failure(level, spell, power);
-    match casts.by {
+    match by {
         UseType::Thrown => chance = chance * 8 / 10,
         UseType::Charged | UseType::Scroll => chance = chance * 9 / 10,
         UseType::Instrument | UseType::Gadget => {
@@ -109,11 +108,8 @@ pub fn item(
             if level < need {
                 chance += (need - level) / 3;
             }
-            let player = if casts.by == UseType::Instrument {
-                Profession::Bard
-            } else {
-                Profession::Gadgeteer
-            };
+            let player =
+                if by == UseType::Instrument { Profession::Bard } else { Profession::Gadgeteer };
             let levels = i32::from(calling.levels[player]);
             let lacks = min_caster_level(spell.level) - levels - 1 + power as i32;
             if lacks > 0 {
@@ -126,7 +122,7 @@ pub fn item(
     if !identified {
         chance += 30;
     }
-    let quiet = casts.by == UseType::Thrown;
+    let quiet = by == UseType::Thrown;
     if quiet {
         chance /= 2;
     }

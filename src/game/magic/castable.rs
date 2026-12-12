@@ -1,5 +1,5 @@
 //! What one may cast with (`docs/rules/casting.md`, "The rebuild under
-//! way"): learned spells and monster slots keep their spell definitions.
+//! way"): learned spells and monster slots identify their catalog definitions.
 //! Costs, strength and failure odds are calculated from the caster when needed.
 //!
 //! A member's learned spell is a castable of theirs ([`Learned`]).
@@ -27,7 +27,7 @@ pub struct CastableOf(pub Entity);
 #[relationship_target(relationship = CastableOf, linked_spawn)]
 pub struct Castables(Vec<Entity>);
 
-/// The spell a learned or natural castable casts. Items use their own Casts.
+/// The spell a learned or natural castable casts. Items use their catalog definition.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct CastableSpell(pub SpellId);
 
@@ -43,7 +43,7 @@ pub struct SpellSources<'w, 's> {
     sources: Query<
         'w,
         's,
-        (Has<Learned>, AnyOf<(&'static CastableSpell, &'static crate::game::items::Casts)>),
+        (Has<Learned>, AnyOf<(&'static CastableSpell, &'static crate::game::items::Item)>),
     >,
     content: Option<Res<'w, Catalogs>>,
 }
@@ -51,8 +51,11 @@ pub struct SpellSources<'w, 's> {
 impl SpellSources<'_, '_> {
     pub fn get(&self, source: Entity) -> Option<(bool, &SpellDefinition)> {
         let (learned, (spell, item)) = self.sources.get(source).ok()?;
-        let id = spell.map(|spell| spell.0).or_else(|| item.map(|item| item.spell))?;
-        Some((learned, self.content.as_ref()?.spells.get(id)?))
+        let content = self.content.as_ref()?;
+        let id = spell
+            .map(|spell| spell.0)
+            .or_else(|| Some(content.items.get(item?.0)?.spell?.spell))?;
+        Some((learned, content.spells.get(id)?))
     }
 
     pub fn spell(&self, source: Entity) -> Option<&SpellDefinition> {

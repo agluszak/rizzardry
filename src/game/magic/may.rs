@@ -4,7 +4,6 @@
 
 use crate::content::items::UseType;
 use crate::content::spells::{SpellDefinition, Usable, Working};
-use crate::game::items::Casts;
 
 /// Why nothing was spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,16 +70,16 @@ pub fn silence_stops(spell: &SpellDefinition, keeps_alchemy: bool) -> bool {
 /// it is worn where it is in use if it must be, and they are among those who
 /// may use it, or it is a potion or food, which anyone takes.
 pub fn activates(
-    casts: &Casts,
+    definition: &crate::content::items::ItemDefinition,
     worn: bool,
     (calling, birth): (&crate::game::characters::Calling, &crate::game::characters::Birth),
     attributes: &crate::game::actors::Attributes,
     skills: &crate::game::actors::Skills,
 ) -> bool {
-    !matches!(casts.by, UseType::None | UseType::Spellbook)
-        && (!casts.worn || worn)
-        && (casts.users.admit((calling, birth), attributes, skills)
-            || matches!(casts.by, UseType::Potion | UseType::Food))
+    !matches!(definition.use_type, UseType::None | UseType::Spellbook)
+        && (!definition.requires_worn() || worn)
+        && (definition.admits((calling, birth), attributes, skills)
+            || matches!(definition.use_type, UseType::Potion | UseType::Food))
 }
 
 /// Whether a utility spell waits for another moment: some are not cast in a
