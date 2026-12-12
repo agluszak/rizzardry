@@ -36,19 +36,6 @@ fn first_phase(monster: &Monster) -> f32 {
 #[derive(Component, Debug)]
 pub struct MonsterVisual(pub Handle<MonsterModel>);
 
-/// A durable NPC keeps its rules, but its map-owned visual embodiment ends.
-pub fn remove_monster_visuals(
-    removed: On<Remove<crate::game::world::level::LevelOwned>>,
-    actors: Query<(), With<Monster>>,
-    mut commands: Commands,
-) {
-    if actors.contains(removed.entity) {
-        commands
-            .entity(removed.entity)
-            .try_remove::<(MonsterVisual, MonsterPlayback, LightingSample, ActorLight)>();
-    }
-}
-
 pub fn request_monster_visuals(
     mut commands: Commands,
     actors: Query<(Entity, &Monster), Without<MonsterVisual>>,
@@ -103,7 +90,6 @@ pub fn build_monster_instances(
         for (name, cycle) in &model.cycles {
             let cycle_root = commands
                 .spawn((
-                    Name::new(name.clone()),
                     ModelCycle(name.clone()),
                     MorphWeights::new(
                         vec![0.0; cycle.frame_count],

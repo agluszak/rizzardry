@@ -99,7 +99,6 @@ impl Plugin for PresentationPlugin {
         .add_observer(retail_controls::primary_buttons_only)
         .add_observer(retail_controls::give_focus_back)
         .add_observer(party_view::attach_camera)
-        .add_observer(monsters::remove_monster_visuals)
         .add_observer(world_items::hide_taken_items)
         .add_observer(sky::request_skies)
         .add_observer(dialog::open_travel_question)
@@ -107,7 +106,6 @@ impl Plugin for PresentationPlugin {
         .add_observer(ambience::silence_set_aside)
         .add_systems(Startup, controls::spawn_exploration_controls)
         .add_systems(PreUpdate, controls::read_controls.after(EnhancedInputSystems::Apply))
-        .add_message::<voice::SpeechFinished>()
         .add_message::<party_voice::SpokenRemark>()
         .add_message::<automap::OpenAutomap>()
         .init_resource::<effects::CameraShake>()
@@ -249,7 +247,6 @@ impl Plugin for PresentationPlugin {
                     .after(GameplaySet::LevelActivation),
                 effects::shake_camera.after(party_view::aim_camera),
                 sky::orbit_sun_and_moon,
-                voice::finish_speech,
                 (
                     monsters::request_monster_visuals,
                     monsters::build_monster_instances,

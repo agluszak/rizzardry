@@ -12,7 +12,6 @@ use super::story::{
 use super::{CompanionOf, People, story};
 use crate::content::items::ItemId;
 use crate::game::characters::{Birth, Calling, Condition, Gender, Lasting, Vitals};
-use crate::game::combat::Battle;
 use crate::game::data::Catalogs;
 use crate::game::factions::Factions;
 use crate::game::items::Items;
@@ -150,58 +149,38 @@ pub(super) fn pine(
 }
 
 /// Story continuations wait on simulation time, a fight or a conversation.
-#[derive(Component, Debug)]
-pub(super) struct Waiting {
-    gate: Gate,
-    rows: super::story::Rows,
-}
-
 #[derive(Debug)]
-enum Gate {
+pub(super) enum Gate {
     Battle { reading: Reading, begun: bool },
     Talk { begun: bool },
     Repeat { timer: Timer, reading: Reading },
 }
 
-pub(super) fn resume(
-    mut waiting: Query<(Entity, &mut Waiting)>,
-    battle: Option<Res<Battle>>,
-    talks: Query<(), With<super::conversation::Conversation>>,
-    time: Res<Time>,
-    readings: Readings,
-    (story, factions): (Res<StoryFacts>, Res<Factions>),
-    mut commands: Commands,
-) {
-    let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
-    for (entity, mut wait) in &mut waiting {
-        let wait = &mut *wait;
-        let repeat = matches!(wait.gate, Gate::Repeat { .. });
-        let ready = match &mut wait.gate {
-            Gate::Battle { reading, begun } => {
-                *begun |= battle.is_some();
-                *begun && battle.is_none() && holds(reading)
+impl Gate {
+    pub(super) fn ready(
+        &mut self,
+        talking: bool,
+        fighting: bool,
+        delta: std::time::Duration,
+        holds: impl Fn(&Reading) -> bool,
+    ) -> (bool, bool) {
+        match self {
+            Self::Battle { reading, begun } => {
+                *begun |= fighting;
+                let done = *begun && !fighting && holds(reading);
+                (done, done)
             }
-            Gate::Talk { begun } => {
-                *begun |= !talks.is_empty();
-                *begun && talks.is_empty()
+            Self::Talk { begun } => {
+                *begun |= talking;
+                let done = *begun && !talking;
+                (done, done)
             }
-            Gate::Repeat { timer, reading } => {
-                if !timer.tick(time.delta()).just_finished() {
-                    continue;
+            Self::Repeat { timer, reading } => {
+                if !timer.tick(delta).just_finished() {
+                    return (false, false);
                 }
-                if !holds(reading) {
-                    commands.entity(entity).despawn();
-                    continue;
-                }
-                true
-            }
-        };
-        if ready {
-            for row in wait.rows.iter() {
-                row.clone().apply(&mut commands);
-            }
-            if !repeat {
-                commands.entity(entity).despawn();
+                let keep = holds(reading);
+                (keep, !keep)
             }
         }
     }
@@ -359,13 +338,13 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::Every(seconds, reading, rows) => {
-            commands.spawn(Waiting {
-                gate: Gate::Repeat {
+            commands.spawn(story::Due::gated(
+                Gate::Repeat {
                     timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
                     reading: reading.clone(),
                 },
-                rows: rows.clone(),
-            });
+                rows.clone(),
+            ));
         }
         // One living member at random, for so many rounds and up to so
         // many more.
@@ -402,13 +381,13 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::AfterTalk(rows) => {
-            commands.spawn(Waiting { gate: Gate::Talk { begun: false }, rows: rows.clone() });
+            commands.spawn(story::Due::gated(Gate::Talk { begun: false }, rows.clone()));
         }
         PartyAct::AfterBattle(reading, rows) => {
-            commands.spawn(Waiting {
-                gate: Gate::Battle { reading: reading.clone(), begun: false },
-                rows: rows.clone(),
-            });
+            commands.spawn(story::Due::gated(
+                Gate::Battle { reading: reading.clone(), begun: false },
+                rows.clone(),
+            ));
         }
     }
 }

@@ -98,28 +98,23 @@ fn swap(
     };
     let keeps_primary = stored_primary.is_none() && pairs(primary, stored_secondary);
     let keeps_secondary = stored_secondary.is_none() && pairs(secondary, stored_primary);
-    let exchange =
-        |slot: EquipSlot, stored: EquipSlot, (now, there): (Option<Entity>, Option<Entity>)| {
-            let mut moves = Vec::new();
-            if let Some(item) = now {
-                moves.push(Put { item, at: Place::worn(member, stored) });
+    for (kept, moves) in [
+        (
+            keeps_primary,
+            [(primary, EquipSlot::AlternatePrimary), (stored_primary, EquipSlot::Primary)],
+        ),
+        (
+            keeps_secondary,
+            [(secondary, EquipSlot::AlternateSecondary), (stored_secondary, EquipSlot::Secondary)],
+        ),
+    ] {
+        if !kept {
+            for (item, slot) in moves {
+                if let Some(item) = item {
+                    commands.trigger(Put { item, at: Place::worn(member, slot) });
+                }
             }
-            if let Some(item) = there {
-                moves.push(Put { item, at: Place::worn(member, slot) });
-            }
-            moves
-        };
-    let mut moves = Vec::new();
-    if !keeps_primary {
-        let primaries = (primary, stored_primary);
-        moves.extend(exchange(EquipSlot::Primary, EquipSlot::AlternatePrimary, primaries));
-    }
-    if !keeps_secondary {
-        let secondaries = (secondary, stored_secondary);
-        moves.extend(exchange(EquipSlot::Secondary, EquipSlot::AlternateSecondary, secondaries));
-    }
-    for put in moves {
-        commands.trigger(put);
+        }
     }
     if told {
         news.write(tell(SwapNews::Swapped));
@@ -151,9 +146,9 @@ fn swap_as_asked(
     mut news: MessageWriter<ItemNews>,
     mut commands: Commands,
 ) -> Result {
-    let asked: Vec<Entity> = one.read().map(|&SwapWeapons(member)| member).collect();
+    let mut asked = one.read().map(|&SwapWeapons(member)| member).peekable();
     let everyone = all.read().count() > 0;
-    if asked.is_empty() && !everyone {
+    if asked.peek().is_none() && !everyone {
         return Ok(());
     }
     let between_rounds = fight.is_some_and(|fight| {
@@ -161,6 +156,7 @@ fn swap_as_asked(
         !round.executing() && !matches!(party_move, crate::game::combat::PartyMove::Moving { .. })
     });
     if between_rounds {
+        asked.for_each(drop);
         news.write(ItemNews::SwapsBlocked);
         return Ok(());
     }
@@ -174,7 +170,7 @@ fn swap_as_asked(
         commands.trigger(SwapsWeaponSets { member, told });
         Ok(())
     };
-    for member in asked.into_iter().filter(|member| roster.contains(member)) {
+    for member in asked.filter(|member| roster.contains(member)) {
         swap(member, true)?;
     }
     if everyone {

@@ -10,9 +10,7 @@ use serde::Deserialize;
 
 use super::NpcSpeaker;
 use super::conversation::Begin;
-use super::story::{
-    Crush, DeviceAct, Due, Reading, Readings, Shooting, StoryFacts, StoryTold, Watch,
-};
+use super::story::{DeviceAct, Due, Reading, Readings, StoryFacts, StoryTold};
 use crate::content::items::AttackMode;
 use crate::content::items::{Dice, ItemId};
 use crate::content::level::LevelDefinition;
@@ -290,6 +288,7 @@ pub(super) fn befalls_at_a_device(
             let item = make(&mut commands, definition, amount, true);
             commands.trigger(Put { item, at: Place::Hand });
         }
+        _ => unreachable!("a continuing device action goes through its own rule"),
     }
 }
 
@@ -304,7 +303,7 @@ const MISSILE_REACH: f32 = 30.0;
 /// armour there is under 10 (`ResolveSpellMissileHit`), unless a Missile
 /// Shield turns it aside.
 pub(super) fn shoots(
-    In(row): In<Shooting>,
+    In((from, dice)): In<(Vec<String>, (i32, i32, i32))>,
     mut magic: ParamSet<(Laid, Laying)>,
     level: Single<&Level, With<InPlay>>,
     definitions: Res<Assets<LevelDefinition>>,
@@ -314,12 +313,12 @@ pub(super) fn shoots(
     mut rng: ResMut<GameRng>,
     (mut effects, mut damage): (MessageWriter<TriggerEffect>, MessageWriter<Damaged>),
 ) {
-    let Shooting::Shoots { from, dice } = &row;
     let Some(definition) = definitions.get(&level.definition) else { return };
     let (at, roster) = *party;
     let dice = Dice { count: dice.0, sides: dice.1, base: dice.2 };
     for launcher in from {
-        let (Some(start), Some(aim)) = (definition.spot(launcher), definition.aim(launcher)) else {
+        let (Some(start), Some(aim)) = (definition.spot(&launcher), definition.aim(&launcher))
+        else {
             continue;
         };
         let path = "data/sound/combat/blow_gun_attack_01.wav".to_owned();
@@ -373,9 +372,10 @@ pub struct Crushing {
     moved: bool,
 }
 
-pub(super) fn crush_begins(In(row): In<Crush>, mut commands: Commands) {
-    let Crush::Crushes { low, high, spared, prize } = row;
-    commands.spawn(Crushing { low, high, spared, prize, moved: false });
+impl Crushing {
+    pub(super) fn new(low: String, high: String, spared: u32, prize: (u32, u32)) -> Self {
+        Self { low, high, spared, prize, moved: false }
+    }
 }
 
 /// While the plates move, a monster in their way is pushed by the one that
@@ -474,9 +474,10 @@ pub(super) fn still(
 }
 
 /// A watch on a device begins.
-pub(super) fn watch(In(row): In<Watch>, mut commands: Commands) {
-    let Watch::WhenStill(device, rows) = row;
-    commands.spawn(Stilled { device, rows, moved: false });
+impl Stilled {
+    pub(super) fn new(device: String, rows: super::story::Rows) -> Self {
+        Self { device, rows, moved: false }
+    }
 }
 
 #[cfg(test)]
@@ -512,17 +513,17 @@ mod tests {
                     _ => {}
                 },
                 Consequence::Person(PersonAct::Moved(_, spot)) => spots.push(spot),
-                Consequence::Shooting(Shooting::Shoots { from, .. }) => {
+                Consequence::Device(DeviceAct::Shoots { from, .. }) => {
                     spots.extend(from.iter().map(String::as_str))
                 }
                 Consequence::Flow(Flow::If(_, rows))
                 | Consequence::Party(PartyAct::AfterTalk(rows) | PartyAct::Every(_, _, rows)) => {
                     named(rows, spots, devices)
                 }
-                Consequence::Crush(Crush::Crushes { low, high, .. }) => {
+                Consequence::Device(DeviceAct::Crushes { low, high, .. }) => {
                     devices.extend([low.as_str(), high.as_str()])
                 }
-                Consequence::Watch(Watch::WhenStill(device, rows)) => {
+                Consequence::Device(DeviceAct::WhenStill(device, rows)) => {
                     devices.push(device);
                     named(rows, spots, devices);
                 }

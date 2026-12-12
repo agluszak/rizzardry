@@ -1,7 +1,7 @@
 //! Device remarks are presentation-only, actor-bound, and never draw gameplay RNG.
 use super::{
     PresentationRng,
-    voice::{Speech, pc_voice_path, pc_voice_stem},
+    voice::{pc_voice_path, pc_voice_stem},
 };
 use crate::game::world::level::InPlay;
 use crate::{
@@ -31,80 +31,29 @@ pub struct SpokenRemark {
 pub(super) struct PendingRemark {
     actor: Entity,
     requested: u16,
-    voice: Voice,
     delay: Timer,
     audio: Option<(u16, Handle<AudioSource>)>,
+    quotes: Option<Handle<TextTable>>,
     /// Asked for by the conversation, which it does not wait out.
     dialogue: bool,
 }
 #[derive(Component)]
 pub(super) struct PlayingRemark;
 
-/// Where a party member's remarks come from (retail `PlayEventSound` and
-/// `QuoteText`): a made character has the voice it was created with and
-/// the quote table of the same stem; a recruited NPC has its own
-/// `rpc_<name>` sound set and speaks the lines of its dialogue script.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Voice {
-    Character { stem: String, quotes: Option<Handle<TextTable>> },
-    Recruit { stem: String, script: Handle<DialogueScript> },
-}
-impl Voice {
-    fn stem(&self) -> &str {
-        match self {
-            Voice::Character { stem, .. } | Voice::Recruit { stem, .. } => stem,
-        }
-    }
-}
-
 /// The party members who can speak a remark, in roster order: everyone
 /// awake enough to fight, recruited NPCs included.
 #[derive(SystemParam)]
 pub(super) struct Speakers<'w, 's> {
     roster: Single<'w, 's, &'static PartyRoster>,
-    members: Query<
-        'w,
-        's,
-        (
-            &'static crate::game::characters::Identity,
-            &'static crate::game::characters::Birth,
-            Has<crate::game::actors::CanFight>,
-        ),
-    >,
-    people: crate::game::npcs::People<'w, 's>,
-    catalogs: Res<'w, crate::game::data::Catalogs>,
-    scripts: Res<'w, NpcAssets>,
+    fit: Query<'w, 's, (), With<crate::game::actors::CanFight>>,
 }
 impl Speakers<'_, '_> {
-    fn eligible(&self, excluded: Option<Entity>) -> Vec<(Entity, Voice)> {
-        self.roster
-            .iter()
-            .filter(|&actor| excluded != Some(actor))
-            .filter_map(|actor| {
-                let (identity, birth, can_fight) = self.members.get(actor).ok()?;
-                let sheet = (birth.gender, identity.personality, identity.voice);
-                can_fight.then(|| (actor, self.voice(sheet, self.people.id(actor))))
-            })
-            .collect()
+    fn eligible(&self, excluded: Option<Entity>) -> impl Iterator<Item = Entity> + '_ {
+        self.roster.iter().filter(move |&actor| excluded != Some(actor) && self.fit.contains(actor))
     }
-    fn voice(
-        &self,
-        (gender, personality, voice): (
-            crate::content::characters::Gender,
-            crate::content::characters::Personality,
-            crate::content::characters::Voice,
-        ),
-        npc: Option<crate::content::npcs::NpcId>,
-    ) -> Voice {
-        match npc {
-            Some(id) => Voice::Recruit {
-                stem: self.catalogs.npcs[id].party_voice_stem(),
-                script: self.scripts.scripts[&id].clone(),
-            },
-            None => {
-                Voice::Character { stem: pc_voice_stem(gender, personality, voice), quotes: None }
-            }
-        }
+
+    fn includes(&self, actor: Entity) -> bool {
+        self.roster.contains(&actor) && self.fit.contains(actor)
     }
 }
 
@@ -128,23 +77,13 @@ pub(super) fn queue_device_remarks(
             LockNews::Disarmed { .. } if rng.0.random_range(0..100) < 40 => 516,
             _ => continue,
         };
-        let mut candidates = speakers.eligible(None);
+        let candidates: Vec<_> = speakers.eligible(None).collect();
         if candidates.is_empty() {
             continue;
         }
         // Retail's cyclic skip over eligible party slots, not a global Character query.
-        let (actor, voice) = candidates.swap_remove(rng.0.random_range(0..8) % candidates.len());
-        commands.spawn((
-            PendingRemark {
-                actor,
-                requested: event,
-                voice,
-                delay: Timer::from_seconds(0.6, TimerMode::Once),
-                audio: None,
-                dialogue: false,
-            },
-            ChildOf(*level),
-        ));
+        let actor = candidates[rng.0.random_range(0..8) % candidates.len()];
+        say(&mut commands, *level, actor, event, 0.6, false);
     }
 }
 
@@ -162,34 +101,20 @@ pub(super) fn queue_dialogue_remarks(
     for remark in remarks.read() {
         // The member named says it; otherwise someone fit other than the
         // selected member, who becomes the selected member.
-        let (actor, voice) = match remark.speaker {
-            Some(speaker) => {
-                let named =
-                    speakers.eligible(None).into_iter().find(|(actor, _)| *actor == speaker);
-                let Some(named) = named else { continue };
-                named
-            }
+        let actor = match remark.speaker {
+            Some(actor) if speakers.includes(actor) => actor,
+            Some(_) => continue,
             None => {
-                let mut candidates = speakers.eligible(selected.0);
+                let candidates: Vec<_> = speakers.eligible(selected.0).collect();
                 if candidates.is_empty() {
                     continue;
                 }
-                let chosen = candidates.swap_remove(rng.0.random_range(0..candidates.len()));
-                selected.0 = Some(chosen.0);
-                chosen
+                let actor = candidates[rng.0.random_range(0..candidates.len())];
+                selected.0 = Some(actor);
+                actor
             }
         };
-        commands.spawn((
-            PendingRemark {
-                actor,
-                requested: remark.event,
-                voice,
-                delay: Timer::from_seconds(remark.after, TimerMode::Once),
-                audio: None,
-                dialogue: true,
-            },
-            ChildOf(*level),
-        ));
+        say(&mut commands, *level, actor, remark.event, remark.after, true);
     }
 }
 
@@ -219,18 +144,19 @@ pub(super) struct Fallen(u32);
 fn say(
     commands: &mut Commands,
     level: Entity,
-    (actor, voice): (Entity, Voice),
+    actor: Entity,
     event: u16,
     after: f32,
+    dialogue: bool,
 ) {
     commands.spawn((
         PendingRemark {
             actor,
             requested: event,
-            voice,
             delay: Timer::from_seconds(after, TimerMode::Once),
             audio: None,
-            dialogue: false,
+            quotes: None,
+            dialogue,
         },
         ChildOf(level),
     ));
@@ -248,9 +174,8 @@ pub(super) fn react_to_feats(
 ) {
     for news in news.read() {
         let crate::game::combat::CombatNews::Feat { member } = news else { continue };
-        let voice = speakers.eligible(None).into_iter().find(|(actor, _)| actor == member);
-        if let Some(voice) = voice {
-            say(&mut commands, *level, voice, NOTABLE_KILL, 0.0);
+        if speakers.includes(*member) {
+            say(&mut commands, *level, *member, NOTABLE_KILL, 0.0, false);
         }
     }
 }
@@ -292,16 +217,13 @@ pub(super) fn react_to_wounds(
             } else {
                 MOURNS[1]
             };
-            let mut others: Vec<(Entity, Voice)> = speakers
+            let others: Vec<_> = speakers
                 .eligible(Some(hurt.body))
-                .into_iter()
-                .filter(|(other, _)| {
-                    !first_two || order.get_index_of(other).is_some_and(|s| s >= 2)
-                })
+                .filter(|other| !first_two || order.get_index_of(other).is_some_and(|s| s >= 2))
                 .collect();
             if !others.is_empty() {
-                let mourner = others.swap_remove(rng.0.random_range(0..others.len()));
-                say(&mut commands, *level, mourner, event, 3.0);
+                let mourner = others[rng.0.random_range(0..others.len())];
+                say(&mut commands, *level, mourner, event, 3.0, false);
             }
             continue;
         }
@@ -319,14 +241,14 @@ pub(super) fn react_to_wounds(
         } else {
             Some(CRIES_OUT[rng.0.random_range(0..2)])
         };
-        let voice = speakers.eligible(None).into_iter().find(|(actor, _)| *actor == hurt.body);
-        if let (Some(event), Some(voice)) = (event, voice.clone()) {
-            say(&mut commands, *level, voice, event, 1.5);
+        let can_speak = speakers.includes(hurt.body);
+        if let Some(event) = event.filter(|_| can_speak) {
+            say(&mut commands, *level, hurt.body, event, 1.5, false);
         }
         let after = AFTER_A_WOUND[rng.0.random_range(0..AFTER_A_WOUND.len())];
         let already = waiting.iter().any(|w| w.actor == hurt.body && w.requested == after);
-        if !already && let Some(voice) = voice {
-            say(&mut commands, *level, voice, after, 0.0);
+        if !already && can_speak {
+            say(&mut commands, *level, hurt.body, after, 0.0, false);
         }
     }
 }
@@ -346,13 +268,13 @@ pub(super) fn react_to_losses(
     if fell == 0 {
         return;
     }
-    let mut standing = speakers.eligible(None);
+    let standing: Vec<_> = speakers.eligible(None).collect();
     match standing.len() {
         0 => {}
-        1 => say(&mut commands, *level, standing.remove(0), LAST_STANDING, 0.0),
+        1 => say(&mut commands, *level, standing[0], LAST_STANDING, 0.0, false),
         _ if fell > 1 => {
-            let one = standing.swap_remove(rng.0.random_range(0..standing.len()));
-            say(&mut commands, *level, one, AFTER_LOSSES, 0.0);
+            let one = standing[rng.0.random_range(0..standing.len())];
+            say(&mut commands, *level, one, AFTER_LOSSES, 0.0, false);
         }
         _ => {}
     }
@@ -415,17 +337,16 @@ pub(super) fn react_to_conditions(
         let Some((before, was_alive)) = known.0.insert(member, (now.clone(), alive)) else {
             continue;
         };
-        let voice = |who: Entity| speakers.eligible(None).into_iter().find(|(a, _)| *a == who);
         let worst = conditions.worst();
         let mut said = None;
         if alive && !was_alive {
             said = Some((member, RAISED));
         } else if let Some(worst) = worst.filter(|w| !before.contains(w)) {
             if worst == Condition::Missing {
-                let others = speakers.eligible(Some(member));
+                let others: Vec<_> = speakers.eligible(Some(member)).collect();
                 if !others.is_empty() {
-                    let one = &others[rng.0.random_range(0..others.len())];
-                    said = Some((one.0, ONE_MISSING));
+                    let one = others[rng.0.random_range(0..others.len())];
+                    said = Some((one, ONE_MISSING));
                 }
             } else {
                 let lines = on_taking(worst);
@@ -443,9 +364,9 @@ pub(super) fn react_to_conditions(
             said = line.map(|line| (member, line));
         }
         if let Some((speaker, event)) = said
-            && let Some(voice) = voice(speaker)
+            && speakers.includes(speaker)
         {
-            say(&mut commands, *level, voice, event, 0.0);
+            say(&mut commands, *level, speaker, event, 0.0, false);
         }
     }
 }
@@ -461,8 +382,21 @@ pub(super) fn play_device_remarks(
     scripts: Res<Assets<DialogueScript>>,
     mut pending: Query<(Entity, &mut PendingRemark)>,
     roster: Option<Single<&PartyRoster>>,
-    members: Query<&crate::game::characters::Conditions, With<crate::game::actors::CanFight>>,
-    speaking: Query<(), Or<(With<Speech>, With<PlayingRemark>)>>,
+    members: Query<
+        (
+            &crate::game::characters::Conditions,
+            &crate::game::characters::Identity,
+            &crate::game::characters::Birth,
+        ),
+        With<crate::game::actors::CanFight>,
+    >,
+    (people, catalogs, npc_scripts): (
+        crate::game::npcs::People,
+        Res<crate::game::data::Catalogs>,
+        Res<NpcAssets>,
+    ),
+    speaking: Query<(), With<PlayingRemark>>,
+    #[cfg(feature = "dev")] clips: Query<(), With<crate::dev::TestSpeech>>,
     conversations: Query<
         (),
         (
@@ -474,16 +408,21 @@ pub(super) fn play_device_remarks(
     mut text: MessageWriter<SpokenRemark>,
 ) {
     let mut busy = !speaking.is_empty();
+    #[cfg(feature = "dev")]
+    {
+        busy |= !clips.is_empty();
+    }
     let talking = !conversations.is_empty();
     for (entity, mut remark) in &mut pending {
-        let conditions = members.get(remark.actor).ok();
-        if !entering.is_empty()
-            || !roster.as_ref().is_some_and(|r| r.contains(&remark.actor))
-            || conditions.is_none()
-        {
+        let actor = remark.actor;
+        let member = members
+            .get(actor)
+            .ok()
+            .filter(|_| entering.is_empty() && roster.as_ref().is_some_and(|r| r.contains(&actor)));
+        let Some((conditions, identity, birth)) = member else {
             commands.entity(entity).despawn();
             continue;
-        }
+        };
         if !remark.delay.tick(time.delta()).is_finished() {
             continue;
         }
@@ -491,7 +430,6 @@ pub(super) fn play_device_remarks(
             commands.entity(entity).despawn();
             continue;
         }
-        let conditions = conditions.unwrap();
         let event = if conditions.has(Condition::Silenced) {
             510
         } else if conditions.has(Condition::Insane) {
@@ -499,12 +437,15 @@ pub(super) fn play_device_remarks(
         } else {
             remark.requested
         };
+        let npc = people.id(actor);
+        let stem = npc.map_or_else(
+            || pc_voice_stem(birth.gender, identity.personality, identity.voice),
+            |id| catalogs.npcs[id].party_voice_stem(),
+        );
         if remark.audio.as_ref().is_none_or(|(loaded, _)| *loaded != event) {
-            remark.audio = Some((event, assets.load(pc_voice_path(remark.voice.stem(), event))));
-            if let Voice::Character { stem, quotes } = &mut remark.voice {
-                *quotes = (event == 25)
-                    .then(|| assets.load(format!("retail://data/quotes/pcs/{stem}.msg")));
-            }
+            remark.audio = Some((event, assets.load(pc_voice_path(&stem, event))));
+            remark.quotes = (npc.is_none() && event == NOTABLE_KILL)
+                .then(|| assets.load(format!("retail://data/quotes/pcs/{stem}.msg")));
         }
         let sound = &remark.audio.as_ref().unwrap().1;
         if matches!(assets.get_load_state(sound.id()), Some(LoadState::Failed(_))) {
@@ -514,34 +455,26 @@ pub(super) fn play_device_remarks(
         if !audio.contains(sound) {
             continue;
         }
-        match &remark.voice {
-            Voice::Character { quotes: Some(quotes), .. } => {
-                if let Some(table) = tables.get(quotes) {
-                    if let Some(line) = table.get(25).filter(|line| !line.trim().is_empty()) {
-                        text.write(SpokenRemark {
-                            actor: remark.actor,
-                            text: line.trim().to_owned(),
-                        });
-                    }
-                } else if !matches!(assets.get_load_state(quotes.id()), Some(LoadState::Failed(_)))
-                {
-                    continue;
-                }
+        let quote = if let Some(npc) = npc {
+            npc_scripts
+                .scripts
+                .get(&npc)
+                .and_then(|script| scripts.get(script))
+                .and_then(|script| script.quotes.get(usize::from(event)))
+                .and_then(|quote| quote.text.first().map(String::as_str))
+        } else if let Some(quotes) = &remark.quotes {
+            let table = tables.get(quotes);
+            if table.is_none()
+                && !matches!(assets.get_load_state(quotes), Some(LoadState::Failed(_)))
+            {
+                continue;
             }
-            Voice::Character { quotes: None, .. } => {}
-            // The script was loaded before its level was entered; its line
-            // for the event is the first text of the quote of that number.
-            Voice::Recruit { script, .. } => {
-                let line = scripts
-                    .get(script)
-                    .and_then(|script| script.quotes.get(usize::from(event)))
-                    .and_then(|quote| quote.text.first())
-                    .map(|line| line.trim())
-                    .filter(|line| !line.is_empty());
-                if let Some(line) = line {
-                    text.write(SpokenRemark { actor: remark.actor, text: line.to_owned() });
-                }
-            }
+            table.and_then(|table| table.get(NOTABLE_KILL as usize))
+        } else {
+            None
+        };
+        if let Some(line) = quote.map(str::trim).filter(|line| !line.is_empty()) {
+            text.write(SpokenRemark { actor, text: line.to_owned() });
         }
         commands.entity(entity).remove::<PendingRemark>().insert((
             PlayingRemark,
@@ -555,7 +488,7 @@ pub(super) fn play_device_remarks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::npcs::{NpcCatalog, NpcDefinition, NpcId};
+    use crate::content::npcs::NpcId;
     use crate::game::characters::{Gender, Profession, Race};
     use bevy::ecs::system::RunSystemOnce;
 
@@ -573,33 +506,19 @@ mod tests {
     /// Retail `PickRandomPartySpeaker` picks over every party place, the
     /// NPC places included; a recruited NPC speaks with its own sound set.
     #[test]
-    fn a_recruited_npc_is_an_eligible_speaker_with_its_own_voice() {
+    fn a_recruited_npc_is_an_eligible_speaker() {
         let mut world = World::new();
         let pc = member(&mut world, "Made");
         let recruit = member(&mut world, "Drazic");
         let person = world.spawn(crate::game::npcs::ActorId(NpcId(0))).id();
         world.entity_mut(recruit).insert(crate::game::npcs::CompanionOf(person));
         crate::game::party::roster::test_party(&mut world, &[pc, recruit]);
-        world.insert_resource(crate::game::data::Catalogs {
-            npcs: NpcCatalog(vec![NpcDefinition { source_name: "Drazic".into(), ..default() }]),
-            ..default()
-        });
-        let script = Handle::<DialogueScript>::default();
-        world.insert_resource(NpcAssets {
-            scripts: [(NpcId(0), script.clone())].into(),
-            ..default()
-        });
-
-        let eligible = world.run_system_once(|s: Speakers| s.eligible(None)).unwrap();
-        assert_eq!(
-            eligible,
-            vec![
-                (pc, Voice::Character { stem: "m_aggr10".into(), quotes: None }),
-                (recruit, Voice::Recruit { stem: "rpc_drazic".into(), script })
-            ]
-        );
-        let others = world.run_system_once(move |s: Speakers| s.eligible(Some(pc))).unwrap();
-        assert_eq!(others.len(), 1, "the excluded member does not answer itself");
-        assert_eq!(others[0].0, recruit);
+        let eligible =
+            world.run_system_once(|s: Speakers| s.eligible(None).collect::<Vec<_>>()).unwrap();
+        assert_eq!(eligible, [pc, recruit]);
+        let others = world
+            .run_system_once(move |s: Speakers| s.eligible(Some(pc)).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(others, [recruit], "the excluded member does not answer itself");
     }
 }

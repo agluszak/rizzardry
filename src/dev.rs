@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use bevy::ecs::schedule::SystemCondition;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::time::Stopwatch;
@@ -119,32 +120,21 @@ pub fn overhead_view(
     }
 }
 
-/// Speak a voice line once the party is in the world, and log when it ends.
-#[derive(Resource, Debug, Clone)]
-pub struct SayLine {
-    pub line: String,
-    /// The speech playing, and for how long.
-    pub started: Option<(Entity, Stopwatch)>,
-}
+/// A diagnostic clip whose completion is logged from its own audio sink.
+#[derive(Component)]
+pub(crate) struct TestSpeech(Stopwatch);
 
-pub fn say_line(
+fn say_line(
     mut commands: Commands,
     time: Res<Time>,
-    assets: Res<AssetServer>,
-    mut say: ResMut<SayLine>,
-    party: Query<(), With<PartyBody>>,
-    mut finished: MessageReader<crate::presentation::voice::SpeechFinished>,
+    mut clips: Query<(Entity, &mut TestSpeech, Option<&bevy::audio::AudioSink>)>,
 ) {
-    if say.started.is_none() && !party.is_empty() {
-        let speech = crate::presentation::voice::speak(&mut commands, &assets, &say.line);
-        say.started = Some((speech, Stopwatch::new()));
-        info!("speaking {}", say.line);
-    }
-    let Some((speech, played)) = &mut say.started else { return };
-    played.tick(time.delta());
-    for done in finished.read() {
-        if *speech == done.speech {
-            info!("finished {} after {:.2} s", done.line, played.elapsed_secs());
+    use bevy::audio::AudioSinkPlayback;
+    for (entity, mut clip, sink) in &mut clips {
+        clip.0.tick(time.delta());
+        if sink.is_some_and(|sink| sink.empty()) {
+            info!("finished voice playback after {:.2} s", clip.0.elapsed_secs());
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -330,7 +320,17 @@ pub fn install(app: &mut App, options: &Options, headless: bool) {
             .add_systems(Update, talk_to_npc.after(crate::game::GameplaySet::LevelActivation));
     }
     if let Some(line) = options.say.clone() {
-        app.insert_resource(SayLine { line, started: None }).add_systems(Update, say_line);
+        let start = move |mut commands: Commands, assets: Res<AssetServer>| {
+            info!("speaking {line}");
+            commands.spawn((
+                TestSpeech(Stopwatch::new()),
+                bevy::audio::AudioPlayer::new(
+                    assets.load(crate::presentation::voice::voice_path(&line)),
+                ),
+                bevy::audio::PlaybackSettings::ONCE,
+            ));
+        };
+        app.add_systems(Update, (start.run_if(party_in.and_then(run_once)), say_line));
     }
     if let Some(seed) = options.seed {
         app.insert_resource(crate::game::rng::GameRng::seeded(seed));

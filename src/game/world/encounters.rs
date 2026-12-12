@@ -509,7 +509,7 @@ fn spawn_encounter(
     mut levels: Query<(&EncounterBudget, &LevelNavigation, &mut Unborn, &MonsterBodies)>,
     (population, ids): (Population, PopulationIds),
     party: Single<(&Position, &crate::game::party::roster::PartyRoster), With<PartyBody>>,
-    characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::Npc>)>,
+    characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::CompanionOf>)>,
     obstacles: WorldObstacles,
     definitions: Res<Assets<MonsterBody>>,
     level_data: super::level::PlayedLevel,

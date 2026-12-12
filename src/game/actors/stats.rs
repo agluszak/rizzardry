@@ -86,13 +86,6 @@ impl Attributes {
             (base.0[a] as i32 + spells.attributes[a] as i32 + ailing[a]).clamp(1, 125) as u32
         }))
     }
-    /// These with a point of one lost for good, as disease takes it.
-    pub fn weakened(&self, attribute: Attribute) -> Self {
-        let mut less = *self;
-        less.0[attribute] = (less.0[attribute] - 1).max(1);
-        less
-    }
-
     /// Senses + speed + dexterity + intelligence, which weighs for an
     /// actor's blows and against those at it (retail SSDI).
     pub fn agility(&self) -> i32 {

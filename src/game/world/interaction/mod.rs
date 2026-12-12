@@ -159,14 +159,13 @@ impl Tumbler {
 /// keeps working. A different member's first pick drops them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picking {
-    pub difficulty: u8,
     pub tumblers: Vec<Tumbler>,
 }
 
 impl Picking {
     fn new(difficulty: u8) -> Self {
         let tumblers = usize::from(difficulty).clamp(2, 8);
-        Picking { difficulty, tumblers: vec![Tumbler::Down; tumblers] }
+        Picking { tumblers: vec![Tumbler::Down; tumblers] }
     }
 }
 

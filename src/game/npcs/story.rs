@@ -177,9 +177,6 @@ pub enum Consequence {
     Fit(FitAct),
     Ending(EndAct),
     Device(DeviceAct),
-    Shooting(Shooting),
-    Crush(Crush),
-    Watch(Watch),
 }
 
 /// Rows that hold more rows, or mark how the rest are read.
@@ -352,26 +349,8 @@ pub enum DeviceAct {
     CastHere(u8, u32),
     LoseHeld,
     HandItem(u16),
-}
-
-/// Something shoots at the party.
-#[derive(Clone, Debug, Deserialize)]
-pub enum Shooting {
     Shoots { from: Vec<String>, dice: (i32, i32, i32) },
-}
-
-/// Two devices close on what stands between them.
-#[derive(Clone, Debug, Deserialize)]
-pub enum Crush {
-    /// While two named devices close on each other, what stands between
-    /// them is pushed along or crushed; crushing one of a species is worth
-    /// experience.
     Crushes { low: String, high: String, spared: u32, prize: (u32, u32) },
-}
-
-/// Something waits for a device to come to rest.
-#[derive(Clone, Debug, Deserialize)]
-pub enum Watch {
     WhenStill(String, Rows),
 }
 
@@ -443,10 +422,18 @@ impl Consequence {
             Self::Party(row) => commands.run_system_cached_with(scenes::befalls_the_party, row),
             Self::Fit(row) => commands.run_system_cached_with(scenes::befalls_the_fit, row),
             Self::Ending(_) => commands.run_system_cached(scenes::ends),
-            Self::Device(row) => commands.run_system_cached_with(devices::befalls_at_a_device, row),
-            Self::Shooting(row) => commands.run_system_cached_with(devices::shoots, row),
-            Self::Crush(row) => commands.run_system_cached_with(devices::crush_begins, row),
-            Self::Watch(row) => commands.run_system_cached_with(devices::watch, row),
+            Self::Device(row) => match row {
+                DeviceAct::Shoots { from, dice } => {
+                    commands.run_system_cached_with(devices::shoots, (from, dice))
+                }
+                DeviceAct::Crushes { low, high, spared, prize } => {
+                    commands.spawn(devices::Crushing::new(low, high, spared, prize));
+                }
+                DeviceAct::WhenStill(device, rows) => {
+                    commands.spawn(devices::Stilled::new(device, rows));
+                }
+                row => commands.run_system_cached_with(devices::befalls_at_a_device, row),
+            },
             Self::Body(_) | Self::Flow(Flow::Stays) => {}
         }
     }
@@ -667,6 +654,7 @@ enum When {
     Next,
     At(u64),
     After(Timer),
+    Scene(super::scenes::Gate),
 }
 
 #[derive(Component, Debug)]
@@ -679,25 +667,46 @@ impl Due {
     pub(super) fn now(rows: Rows) -> Self {
         Self { when: When::Next, rows }
     }
+
+    pub(super) fn gated(gate: super::scenes::Gate, rows: Rows) -> Self {
+        Self { when: When::Scene(gate), rows }
+    }
 }
 
 /// Apply due game-clock rows before relative timers, as before.
 pub(super) fn come_due(
     mut due: Query<(Entity, &mut Due)>,
     (time, clock): (Res<Time>, Res<GameClock>),
+    battle: Option<Res<crate::game::combat::Battle>>,
+    talks: Query<(), With<Conversation>>,
+    readings: Readings,
+    (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
+    let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
     for game_clock in [true, false] {
         for (entity, mut due) in &mut due {
-            let ready = match &mut due.when {
-                When::At(ms) => game_clock && clock.ms >= *ms,
-                When::Next => !game_clock,
-                When::After(timer) => !game_clock && timer.tick(time.delta()).is_finished(),
+            let (ready, done) = match &mut due.when {
+                When::At(ms) => {
+                    let ready = game_clock && clock.ms >= *ms;
+                    (ready, ready)
+                }
+                _ if game_clock => continue,
+                When::Next => (true, true),
+                When::After(timer) => {
+                    let ready = timer.tick(time.delta()).is_finished();
+                    (ready, ready)
+                }
+                When::Scene(gate) => {
+                    gate.ready(!talks.is_empty(), battle.is_some(), time.delta(), holds)
+                }
             };
             if ready {
                 for row in due.rows.iter() {
                     row.clone().apply(&mut commands);
                 }
+            }
+            if done {
                 commands.entity(entity).despawn();
             }
         }

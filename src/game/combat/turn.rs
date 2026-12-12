@@ -36,6 +36,7 @@ pub struct NextMoment(pub u32);
 pub struct AttacksLeft {
     pub left: EnumMap<WeaponSlot, u32>,
     pub due: WeaponSlot,
+    accepted: EnumMap<WeaponSlot, Option<Entity>>,
 }
 
 impl AttacksLeft {
@@ -44,10 +45,6 @@ impl AttacksLeft {
         self.left[slot] = 0;
     }
 }
-
-/// The weapons each hand accepted its attacks with this round.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct AcceptedWith(pub EnumMap<WeaponSlot, Option<Entity>>);
 
 /// A Samurai's Lightning Strike, readied for the main hand's next attack
 /// (retail `extra_swings`), by their Samurai level.
@@ -136,7 +133,6 @@ pub struct SpecialCooldown(pub u8);
 type RoundsFacts = (
     NextMoment,
     AttacksLeft,
-    AcceptedWith,
     Lightning,
     Moved,
     MadeSpecial,
@@ -269,8 +265,7 @@ pub(super) fn take_up_attacks(
         Arms::Natural(_) => EnumMap::default(),
     };
     commands.entity(actor).insert((
-        AttacksLeft { left: tempo.attacks, due: slot },
-        AcceptedWith(accepted),
+        AttacksLeft { left: tempo.attacks, due: slot, accepted },
         NextMoment(phase(&mut rng, own.0 + tempo.initiative[slot])),
     ));
     Ok(())
@@ -319,7 +314,7 @@ pub struct Moment {
 fn revalidate(
     moment: On<Moment>,
     mut commands: Commands,
-    actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AcceptedWith>)>,
+    actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AttacksLeft>)>,
     orders: Query<&Ordered>,
 ) -> Result {
     let actor = moment.actor;
@@ -327,7 +322,9 @@ fn revalidate(
     // The weapons accepted, or nothing where one was used up.
     let weapons_hold = accepted.is_none_or(|accepted| {
         arms.into_iter().flat_map(Arms::all).all(|arm| {
-            arm.grip.and_then(Grip::weapon).is_none_or(|now| Some(now) == accepted.0[arm.hand])
+            arm.grip
+                .and_then(Grip::weapon)
+                .is_none_or(|now| Some(now) == accepted.accepted[arm.hand])
         })
     });
     if !can_fight || !weapons_hold {

@@ -109,11 +109,6 @@ impl PartyBody {
         eye - Vec3::Y * EYE_HEIGHT
     }
 
-    /// The party's eye over feet at `feet`: [`Self::feet_below`]'s inverse.
-    pub fn eye_above(feet: Vec3) -> Vec3 {
-        feet + Vec3::Y * EYE_HEIGHT
-    }
-
     /// Put the party's eye at `eye`, facing `yaw`: its physics position, its
     /// transform and its heading together. Pitch, velocity, path flights and
     /// what arriving means stay each caller's.

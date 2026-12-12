@@ -235,9 +235,15 @@ pub fn may_follow(
     if profession.row().only_gender.is_some_and(|only| only != birth.gender) {
         return false;
     }
-    let deficits = profession.row().minimums.iter().map(|(a, &n)| n - n.min(abilities.0[a]));
-    let deficits: Vec<u32> = deficits.collect();
-    deficits.iter().all(|&n| n <= 3) && deficits.iter().sum::<u32>() <= 6
+    profession
+        .row()
+        .minimums
+        .iter()
+        .try_fold(0, |sum, (a, &n)| {
+            let debt = n - n.min(abilities.0[a]);
+            (debt <= 3 && sum + debt <= 6).then_some(sum + debt)
+        })
+        .is_some()
 }
 
 /// A member gains a level: what they are to become is a draft of them, the
