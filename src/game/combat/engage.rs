@@ -11,7 +11,7 @@
 //! their roles.
 
 use super::monster::aim;
-use super::monster::slot::{Breath, Slots};
+use super::monster::slot::{self, Slots};
 use super::monster::special;
 use super::*;
 use crate::game::world::navigation::walking_distance;
@@ -142,8 +142,7 @@ pub(super) fn look_to_open(
         &crate::game::characters::Conditions,
         Has<crate::game::actors::KeepsAlchemy>,
     )>,
-    slots: Query<(), With<Breath>>,
-    spells: crate::game::magic::castable::SpellSources,
+    content: Res<crate::game::data::Catalogs>,
     roster: Single<&PartyRoster, With<Party>>,
     members_alive: Query<&Vitals>,
     level: PlayedLevel,
@@ -186,21 +185,22 @@ pub(super) fn look_to_open(
                 || casters.get(fighter).is_ok_and(|(chance, owned, ready, conditions, keeps)| {
                     let bodies = std::iter::once(fighter).chain(living.iter().copied());
                     let views = perception.view(fighter, bodies);
-                    owned.iter().any(|slot| {
-                        let Some(spell) = spells.spell(slot) else {
-                            return false;
-                        };
-                        let eligible = chance.0 != 0
+                    owned.0.iter().any(|&(id, _)| {
+                        let Some(spell) = content.spells.get(id) else { return false };
+                        chance.0 != 0
                             && spell.aimed_at_enemies()
-                            && !crate::game::magic::castable::silenced(spell, conditions, keeps);
-                        let weighed = if slots.contains(slot) {
-                            ready.is_some_and(|(attack, cooldown)| {
-                                special::ready(attack, cooldown, vitals, conditions)
-                            })
-                        } else {
-                            eligible
-                        };
-                        weighed && !aiming.aims(slot, fighter, &views).is_empty()
+                            && !crate::game::magic::castable::silenced(spell, conditions, keeps)
+                            && !aiming.aims(spell, false, fighter, &views).is_empty()
+                    }) || ready.is_some_and(|(attack, cooldown)| {
+                        special::ready(attack, cooldown, vitals, conditions)
+                            && !special::summons(&attack.0)
+                            && content
+                                .spells
+                                .get(crate::content::spells::SpellId::SPECIAL_ATTACK_CONE)
+                                .is_some_and(|spell| {
+                                    slot::aimed(spell)
+                                        && !aiming.aims(spell, true, fighter, &views).is_empty()
+                                })
                     })
                 }))
         };

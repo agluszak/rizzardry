@@ -234,17 +234,10 @@ fn land_row(
                     if cures.contains(&Condition::Poisoned) {
                         conditions.weaken_poison(defences::cure_rounds(strength), &mut rng);
                     }
-                    let cured = defences::cure(&mut rng, &conditions, cures, strength, outright);
-                    for &(condition, left) in &cured.shortened {
-                        conditions.shorten(condition, left);
-                    }
-                    for &condition in &cured.lifted {
-                        conditions.lift(condition);
-                    }
-                    match cured.lifted.first() {
-                        Some(&condition) => Effect::Cured { victim, condition },
-                        None => Effect::Nothing { victim },
-                    }
+                    defences::cure(&mut rng, &mut conditions, cures, strength, outright).map_or(
+                        Effect::Nothing { victim },
+                        |condition| Effect::Cured { victim, condition },
+                    )
                 }
                 K::Cleanse => {
                     let condition = conditions

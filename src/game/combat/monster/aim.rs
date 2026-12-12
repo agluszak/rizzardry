@@ -6,10 +6,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::sight::MakesOutParty;
-use super::slot::Breath;
-use crate::content::spells::Targeting;
+use crate::content::spells::{SpellDefinition, Targeting};
 use crate::game::characters::{Conditions, Vitals};
-use crate::game::magic::castable::SpellSources;
 use crate::game::magic::reach::{Aim, blast_radius, in_cone};
 use crate::game::party::roster::PartyMember;
 use crate::game::world::hostility::{self, Allegiances, Side, Stance};
@@ -62,8 +60,6 @@ impl Perception<'_, '_> {
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct Aiming<'w, 's> {
-    breath: Query<'w, 's, (), With<Breath>>,
-    spells: SpellSources<'w, 's>,
     bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,
     neutrals: Query<'w, 's, (&'static Side, &'static Vitals), With<Monster>>,
     laid: crate::game::actors::Laid<'w, 's>,
@@ -79,12 +75,10 @@ impl Aiming<'_, '_> {
     fn propose(
         &self,
         aims: &mut Vec<Aim>,
-        (slot, caster): (Entity, Entity),
+        (spell, breath, caster): (&SpellDefinition, bool, Entity),
         at: Aim,
         bodies: impl Iterator<Item = Entity>,
     ) {
-        let Some(spell) = self.spells.spell(slot) else { return };
-        let breath = self.breath.contains(slot);
         let works = (!breath).then(|| crate::game::hits::definitions::row(spell)).flatten();
         let (mut total, mut felt) = (0usize, 0usize);
         for body in bodies {
@@ -112,12 +106,17 @@ impl Aiming<'_, '_> {
 }
 
 impl Aiming<'_, '_> {
-    pub(crate) fn aims(&self, slot: Entity, monster: Entity, viewed: &Views) -> Vec<Aim> {
-        let Some(spell) = self.spells.spell(slot) else { return Vec::new() };
+    pub(crate) fn aims(
+        &self,
+        spell: &SpellDefinition,
+        breath: bool,
+        monster: Entity,
+        viewed: &Views,
+    ) -> Vec<Aim> {
         let mut aims = Vec::new();
         let range = spell.reach.metres();
         let mut propose = |aim, body| {
-            self.propose(&mut aims, (slot, monster), aim, std::iter::once(body));
+            self.propose(&mut aims, (spell, breath, monster), aim, std::iter::once(body));
         };
         match spell.targeting {
             Targeting::Caster => propose(Aim::Body(monster), monster),
@@ -134,16 +133,16 @@ impl Aiming<'_, '_> {
                 }
             }
             Targeting::Cone | Targeting::Radius => {
-                self.areas(&mut aims, (slot, monster), spell, viewed);
+                self.areas(&mut aims, (spell, breath, monster), viewed);
             }
             Targeting::EnemyGroup => {
-                self.groups(&mut aims, (slot, monster), viewed, range);
+                self.groups(&mut aims, (spell, breath, monster), viewed, range);
             }
             Targeting::AllEnemies => {
                 let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile);
                 if foes().any(|view| view.seen && self.places.gap(monster, view.body) <= range) {
                     let taken = foes().map(|view| view.body);
-                    self.propose(&mut aims, (slot, monster), Aim::Ahead, taken);
+                    self.propose(&mut aims, (spell, breath, monster), Aim::Ahead, taken);
                 }
             }
             _ => {}
@@ -154,8 +153,7 @@ impl Aiming<'_, '_> {
     fn areas(
         &self,
         aims: &mut Vec<Aim>,
-        (slot, monster): (Entity, Entity),
-        spell: &crate::content::spells::SpellDefinition,
+        (spell, breath, monster): (&SpellDefinition, bool, Entity),
         viewed: &Views,
     ) {
         let range = spell.reach.metres();
@@ -182,14 +180,14 @@ impl Aiming<'_, '_> {
                     }
                 }
             });
-            self.propose(aims, (slot, monster), Aim::Body(foe), taken);
+            self.propose(aims, (spell, breath, monster), Aim::Body(foe), taken);
         }
     }
 
     fn groups(
         &self,
         aims: &mut Vec<Aim>,
-        (slot, monster): (Entity, Entity),
+        (spell, breath, monster): (&SpellDefinition, bool, Entity),
         viewed: &Views,
         range: f32,
     ) {
@@ -217,7 +215,7 @@ impl Aiming<'_, '_> {
                 .then(|| members().find(|&body| self.places.gap(monster, body) <= range))
                 .flatten();
             if let Some(first) = reached {
-                self.propose(aims, (slot, monster), Aim::Body(first), members());
+                self.propose(aims, (spell, breath, monster), Aim::Body(first), members());
             }
         }
     }

@@ -84,13 +84,10 @@ pub fn companion(
             Vitals::born(&calling, &crate::game::actors::Abilities(t.attributes)),
             (calling, crate::game::actors::Abilities(t.attributes), training, experience),
             SpellPoints::default(),
+            crate::game::magic::castable::Learned(learnable),
             Disabled,
         ))
         .id();
-    for spell in learnable {
-        let learned = crate::game::magic::castable::learned(spell);
-        commands.spawn((crate::game::magic::castable::CastableOf(member), learned));
-    }
     let mut made = |item: &ItemId, at: Place, rng: &mut GameRng| {
         let definition = &content.items[*item];
         let item = make(commands, definition, roll_amount(definition, rng, true), true);

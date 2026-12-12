@@ -13,8 +13,8 @@ use crate::game::characters::{Gender, Profession, Race};
 use crate::game::data::Catalogs;
 use crate::game::hits;
 use crate::game::magic;
-use crate::game::magic::castable::{test_castable, test_learn};
-use crate::game::magic::casting::{Cast, MagicChoice, MagicNews};
+use crate::game::magic::castable::{Learned, test_learn};
+use crate::game::magic::casting::{Cast, MagicChoice, MagicNews, Source};
 use crate::game::magic::may::Refusal;
 use crate::game::magic::reach::Aim;
 use crate::game::party::body::PartyBody;
@@ -271,7 +271,7 @@ fn a_members_blast_provokes_its_foe_pays_its_points_and_flies_to_it() {
     refresh(world);
     let points = magic::test_points(world, member, Realm::Fire);
     assert!(points >= 1);
-    let castable = test_castable(world, member, SpellId::ENERGY_BLAST);
+    let castable = Source::Learned(SpellId::ENERGY_BLAST);
     let choice = MagicChoice { castable, power: 1, aim: Aim::Body(foe) };
     world.trigger(Cast { caster: member, choice, again: false });
     world.flush();
@@ -386,24 +386,11 @@ fn teach(world: &mut World, member: Entity, skill: u32, spells: &[SpellId]) {
     character.0 = default();
     character.0[Skill::Divinity] = skill;
     character.0[Realm::Divine.skill()] = skill;
-    let known: Vec<Entity> =
-        world.get::<magic::castable::Castables>(member).map_or(vec![], |c| c.iter().collect());
-    for castable in known {
-        world.despawn(castable);
-    }
+    world.get_mut::<Learned>(member).unwrap().0.clear();
     test_learn(world, member, spells);
     world.entity_mut(member).insert(magic::SpellPoints::default());
     magic::test_set_points(world, member, Realm::Divine, 100);
     refresh(world);
-}
-
-/// A slot of the monster's, casting this spell.
-fn slot(world: &mut World, monster: Entity, id: SpellId) -> Entity {
-    let castable = crate::game::magic::castable::CastableSpell(id);
-    use crate::game::combat::monster::slot::SlotOf;
-    let slot = world.spawn((SlotOf(monster), castable)).id();
-    refresh(world);
-    slot
 }
 
 /// A cast, resolved in one pass; what it reported.
@@ -413,12 +400,8 @@ fn cast_in(world: &mut World, member: Entity, choice: MagicChoice) -> Vec<MagicN
     world.resource_mut::<Messages<MagicNews>>().drain().collect()
 }
 
-fn spell_choice(
-    world: &World,
-    member: Entity,
-    (spell, power, aim): (SpellId, u32, Aim),
-) -> MagicChoice {
-    let castable = test_castable(world, member, spell);
+fn spell_choice((spell, power, aim): (SpellId, u32, Aim)) -> MagicChoice {
+    let castable = Source::Learned(spell);
     MagicChoice { castable, power, aim }
 }
 
@@ -443,7 +426,7 @@ fn a_late_cast_backfires_and_a_backfired_stamina_tires() {
     for _ in 0..10 {
         world.get_mut::<Vitals>(member).unwrap().stamina = crate::game::characters::Pool::full(100);
         magic::test_set_points(world, member, Realm::Divine, 100);
-        let choice = spell_choice(world, member, (SpellId::STAMINA, 7, Aim::Body(member)));
+        let choice = spell_choice((SpellId::STAMINA, 7, Aim::Body(member)));
         let news = cast_in(world, member, choice);
         assert!(
             matches!(news.first(), Some(MagicNews::Done(report)) if report.outcome == magic::Outcome::Backfired),
@@ -478,7 +461,7 @@ fn silence_stops_all_but_alchemy_in_the_hands_of_an_alchemist() {
         .afflict(Condition::Silenced, Lasting::Rounds(9));
     refresh(world);
     let casts = |world: &mut World, spell| {
-        let choice = spell_choice(world, member, (spell, 1, Aim::Body(member)));
+        let choice = spell_choice((spell, 1, Aim::Body(member)));
         let news = cast_in(world, member, choice);
         matches!(news.as_slice(), [MagicNews::Refused { refusal: Refusal::Silenced, .. }])
     };
@@ -495,9 +478,14 @@ fn silence_stops_all_but_alchemy_in_the_hands_of_an_alchemist() {
 fn a_pooled_item_cannot_be_used_in_a_fight() {
     let (mut app, party, member) = app();
     let world = app.world_mut();
-    let castable = crate::game::magic::castable::CastableSpell(SpellId::HEAL_WOUNDS);
-    let item = world.spawn((crate::game::items::Pooled(party), castable)).id();
-    let choice = MagicChoice { castable: item, power: 1, aim: Aim::Body(member) };
+    use crate::content::items::{ItemDefinition, ItemId, UseType};
+    use crate::content::spells::ItemSpell;
+    use crate::game::items::{Item, Pooled};
+    let mut definition = ItemDefinition { id: ItemId(0), use_type: UseType::Potion, ..default() };
+    definition.spell = Some(ItemSpell { spell: SpellId::HEAL_WOUNDS, power: 1 });
+    world.resource_mut::<Catalogs>().items.0 = vec![definition];
+    let item = world.spawn((Pooled(party), Item(ItemId(0)))).id();
+    let choice = MagicChoice { castable: Source::Item(item), power: 1, aim: Aim::Body(member) };
     refresh(world);
     world.spawn(Battle::default());
     let news = cast_in(world, member, choice);
@@ -527,7 +515,7 @@ fn a_group_spell_reaches_the_whole_group_however_far() {
     let near = monster_in(world, fight, 3.0, group);
     let far = monster_in(world, fight, 40.0, group);
     refresh(world);
-    let choice = spell_choice(world, member, (SpellId::ENERGY_BLAST, 1, Aim::Body(near)));
+    let choice = spell_choice((SpellId::ENERGY_BLAST, 1, Aim::Body(near)));
     cast_in(world, member, choice);
     assert_eq!(world.get::<Vitals>(near).unwrap().health.current, 15);
     assert_eq!(world.get::<Vitals>(far).unwrap().health.current, 15, "forty metres away");
@@ -554,7 +542,7 @@ fn a_drain_gives_back_what_a_guardian_angel_took() {
     refresh(world);
     lay(world, foe, SpellId::GUARDIAN_ANGEL, 10, 100);
     world.get_mut::<Vitals>(member).unwrap().health.current = 1;
-    let choice = spell_choice(world, member, (SpellId::LIFESTEAL, 1, Aim::Body(foe)));
+    let choice = spell_choice((SpellId::LIFESTEAL, 1, Aim::Body(foe)));
     cast_in(world, member, choice);
     assert_eq!(world.get::<Vitals>(foe).unwrap().health.current, 20, "the angel took it");
     assert_eq!(world.get::<Vitals>(member).unwrap().health.current, 1 + 7);
@@ -599,7 +587,7 @@ fn an_instruments_toll_is_scaled_like_other_fatigue() {
         .get_mut::<crate::game::characters::Conditions>(member)
         .unwrap()
         .afflict(Condition::Slowed, Lasting::Rounds(9));
-    let choice = MagicChoice { castable: item, power: 1, aim: Aim::Body(member) };
+    let choice = MagicChoice { castable: Source::Item(item), power: 1, aim: Aim::Body(member) };
     // A virtuoso plays it, a beginner (with no skill) cannot.
     for (music, played) in [(125, true), (0, false)] {
         world.get_mut::<crate::game::characters::Training>(member).unwrap().0[Skill::Music] = music;
@@ -704,11 +692,7 @@ fn a_foe_boiling_blood_kills_bursts_and_harms_the_foe_beside_it() {
     let beside = monster(world, fight, 4.0);
     let far = monster(world, fight, 30.0);
     refresh(world);
-    cast_in(
-        world,
-        member,
-        spell_choice(world, member, (SpellId::BOILING_BLOOD, 1, Aim::Body(boiled))),
-    );
+    cast_in(world, member, spell_choice((SpellId::BOILING_BLOOD, 1, Aim::Body(boiled))));
     assert!(world.get::<Vitals>(boiled).unwrap().is_dead());
     assert_eq!(world.get::<Vitals>(beside).unwrap().health.current, 15, "the burst");
     assert_eq!(world.get::<Vitals>(far).unwrap().health.current, 20, "out of its radius");
@@ -735,7 +719,10 @@ fn eye_for_an_eye_turns_a_monsters_spell_back_on_it() {
     refresh(world);
     lay(world, member, SpellId::EYE_FOR_AN_EYE, 10, 0);
     assert!(is_laid(world, member, SpellId::EYE_FOR_AN_EYE));
-    let castable = slot(world, caster, SpellId::ENERGY_BLAST);
+    world
+        .entity_mut(caster)
+        .insert(crate::game::combat::monster::slot::Slots(vec![(SpellId::ENERGY_BLAST, 5)]));
+    let castable = Source::Monster(SpellId::ENERGY_BLAST);
     let choice = MagicChoice { castable, power: 1, aim: Aim::Body(member) };
     let news = cast_in(world, caster, choice);
     assert_eq!(world.get::<Vitals>(caster).unwrap().health.current, 15, "it came back");
@@ -767,7 +754,7 @@ fn knows_spot_spell(world: &mut World, member: Entity, id: SpellId) {
 
 /// Cast a spell of the member's at a spot, at power 1.
 fn cast_at_spot(world: &mut World, member: Entity, spell: SpellId, at: Vec3) -> Vec<MagicNews> {
-    let castable = test_castable(world, member, spell);
+    let castable = Source::Learned(spell);
     let choice = MagicChoice { castable, power: 1, aim: Aim::Point(at) };
     world.trigger(Cast { caster: member, choice, again: false });
     world.flush();

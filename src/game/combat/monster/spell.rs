@@ -9,12 +9,12 @@
 use bevy::prelude::*;
 
 use super::aim::{Aiming, Views};
-use super::slot::{Breath, Slots, Weight};
+use super::slot::Slots;
 use crate::content::spells::{MAX_POWER, SpellDefinition};
 use crate::game::actors::{KeepsAlchemy, arm::Arms};
 use crate::game::characters::Conditions;
 use crate::game::combat::action::Attempt;
-use crate::game::magic::castable::{SpellSources, silenced};
+use crate::game::magic::castable::{Source, silenced};
 use crate::game::magic::casting::MagicChoice;
 use crate::game::magic::roll::spell_failure;
 use crate::game::rng::{GameRng, weighted};
@@ -35,8 +35,7 @@ pub(super) struct Spells<'w, 's> {
             Has<KeepsAlchemy>,
         ),
     >,
-    slots: Query<'w, 's, &'static Weight, Without<Breath>>,
-    spells: SpellSources<'w, 's>,
+    content: Res<'w, crate::game::data::Catalogs>,
 }
 
 impl Spells<'_, '_> {
@@ -54,28 +53,27 @@ impl Spells<'_, '_> {
             return None;
         }
         let usable: Vec<_> = owned
+            .0
             .iter()
-            .filter_map(|slot| {
-                let weight = self.slots.get(slot).ok()?;
-                let spell = self.spells.spell(slot)?;
+            .filter_map(|&(id, weight)| {
+                let spell = self.content.spells.get(id)?;
                 if silenced(spell, conditions, keeps) {
                     return None;
                 }
-                let aims = aiming.aims(slot, monster, views);
-                (!aims.is_empty()).then_some((slot, weight.0, spell, aims))
+                let aims = aiming.aims(spell, false, monster, views);
+                (!aims.is_empty()).then_some((weight, spell, aims))
             })
             .collect();
         let chance = if reach.reaches(gap) { u32::from(chance.0) } else { 100 };
         if usable.is_empty() || rng.below(100) >= chance {
             return None;
         }
-        let weights = || usable.iter().map(|(_, weight, ..)| *weight);
+        let weights = || usable.iter().map(|(weight, ..)| *weight);
         let which = weighted(rng.below(weights().sum()), weights()).unwrap_or(usable.len() - 1);
-        let (slot, _, spell, aims) = &usable[which];
-        let slot = *slot;
+        let (_, spell, aims) = &usable[which];
         let aim = aims[rng.below(aims.len() as u32) as usize];
         let power = power(rng, budget, spell);
-        let choice = MagicChoice { castable: slot, power, aim };
+        let choice = MagicChoice { castable: Source::Monster(spell.id), power, aim };
         Some(Attempt::Cast { choice, at_foes: spell.aimed_at_enemies() })
     }
 }

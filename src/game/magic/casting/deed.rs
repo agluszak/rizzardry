@@ -181,8 +181,8 @@ pub fn cast(
     // Section 7: it is paid for, whatever the roll.
     let stamina = means.toll(caster, choice, spell, power, &mut rng);
     commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
-    let learned = means.learned(choice.castable);
-    let item = means.item(choice.castable).map(|_| choice.castable);
+    let learned = matches!(choice.castable, super::Source::Learned(_));
+    let item = choice.castable.item();
     news.write(MagicNews::Done(Report {
         caster,
         spell: spell.id,

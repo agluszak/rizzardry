@@ -128,19 +128,18 @@ impl SpellPoints {
     /// `RestoreCharacterSpellPointsEvenly`). Ties keep the initial deficit order
     /// (initial ties use realm order). Excess is wasted; recovery fractions stay.
     pub fn restore_evenly(&mut self, amount: u32) -> u32 {
-        let mut deficits: Vec<_> =
-            self.spent.iter().map(|(realm, &spent)| (realm, spent.max(0))).collect();
-        deficits.sort_by_key(|&(_, missing)| std::cmp::Reverse(missing));
+        let mut realms: [_; 6] = std::array::from_fn(|i| Realm::try_from(i as u8).unwrap());
+        realms.sort_by_key(|&realm| std::cmp::Reverse(self.spent[realm].max(0)));
         let mut restored = 0;
         for _ in 0..amount {
-            let largest = deficits.iter().map(|&(_, missing)| missing).max().unwrap_or(0);
-            if largest == 0 {
+            let Some(realm) = realms.into_iter().rev().max_by_key(|&realm| self.spent[realm])
+            else {
+                break;
+            };
+            if self.spent[realm] <= 0 {
                 break;
             }
-            let (realm, missing) =
-                deficits.iter_mut().find(|(_, missing)| *missing == largest).unwrap();
-            self.spent[*realm] -= 1;
-            *missing -= 1;
+            self.spent[realm] -= 1;
             restored += 1;
         }
         restored
@@ -355,7 +354,7 @@ pub struct MagicPlugin;
 
 impl Plugin for MagicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((castable::plugin, casting::plugin))
+        app.add_plugins(casting::plugin)
             .add_message::<MagicRequest>()
             .add_message::<casting::MagicNews>()
             .add_observer(pointcasts::answer)
@@ -542,7 +541,11 @@ pub(crate) mod tests {
         ));
         let mut news = Vec::new();
         let mut request = |app: &mut App, castable| {
-            let choice = MagicChoice { castable, power: 1, aim: Aim::Body(member) };
+            let choice = MagicChoice {
+                castable: castable::Source::Item(castable),
+                power: 1,
+                aim: Aim::Body(member),
+            };
             app.world_mut().write_message(MagicRequest { caster: member, choice });
             app.update();
             let told: Vec<_> =
@@ -650,7 +653,7 @@ pub(crate) mod tests {
         let before = test_points(world, member, Realm::Divine);
         let stamina = world.get::<Vitals>(member).unwrap().stamina.current;
         assert!(!world.get::<Known>(item).unwrap().identified);
-        let castable = castable::test_castable(world, member, SpellId::IDENTIFY_ITEM);
+        let castable = castable::Source::Learned(SpellId::IDENTIFY_ITEM);
         world.write_message(MagicRequest {
             caster: member,
             choice: MagicChoice { castable, power: 1, aim: Aim::Item(item) },
@@ -684,7 +687,7 @@ pub(crate) mod tests {
         assert_eq!(test_points(world, member, Realm::Divine), after);
         // Set Portal is cast at nothing, and its caster carries the portal.
         assert!(world.get::<portals::Portal>(member).is_none());
-        let castable = castable::test_castable(world, member, SpellId::SET_PORTAL);
+        let castable = castable::Source::Learned(SpellId::SET_PORTAL);
         world.write_message(MagicRequest {
             caster: member,
             choice: MagicChoice { castable, power: 1, aim: Aim::Body(member) },
@@ -815,7 +818,11 @@ pub(crate) mod tests {
                 world.get::<crate::game::characters::Conditions>(user).unwrap().clone();
             world.write_message(MagicRequest {
                 caster: user,
-                choice: MagicChoice { castable: stack_id, power: 1, aim: Aim::Body(ally) },
+                choice: MagicChoice {
+                    castable: castable::Source::Item(stack_id),
+                    power: 1,
+                    aim: Aim::Body(ally),
+                },
             });
             app.update();
             let world = app.world_mut();

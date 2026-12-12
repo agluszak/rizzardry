@@ -29,7 +29,9 @@ use crate::game::actors::Skills;
 use crate::game::characters::{Birth, Calling, Condition, Conditions};
 use crate::game::data::Catalogs;
 use crate::game::items::Items;
-use crate::game::magic::castable::{Castables, LearnedCaster, SpellSources, affordable, silenced};
+use crate::game::magic::castable::{
+    Learned, LearnedCaster, Source, SpellSources, affordable, silenced,
+};
 use crate::game::magic::casting::{MagicChoice, resolvable, usable_item};
 use crate::game::magic::may::{UseContext, usable_now};
 use crate::game::magic::occasion::Occasion;
@@ -107,7 +109,7 @@ pub struct MagicView {
     pub items: bool,
     pool: bool,
     realm: Option<Realm>,
-    source: Option<Entity>,
+    source: Option<Source>,
     /// A chosen pip: power 1..=7, or [`AUTO_POWER`].
     power: Option<u32>,
     /// The party member a one-victim spell is aimed at, from a portrait.
@@ -170,7 +172,7 @@ pub(super) struct RealmIcon(Realm);
 /// A list row: its place, and the offer it shows, which a click chooses
 /// (a row's place can hold another offer by the time the click lands).
 #[derive(Component, Clone, Copy)]
-pub(super) struct Row(usize, Option<Entity>);
+pub(super) struct Row(usize, Option<Source>);
 
 #[derive(Component, Clone, Copy)]
 pub(super) struct RowText(usize);
@@ -501,7 +503,7 @@ fn spawn_view(
 /// A row's offer: the source, its spell, its label and cost, and whether
 /// it can be chosen now.
 struct Offer<'a> {
-    source: Entity,
+    source: Source,
     spell: &'a SpellDefinition,
     available: bool,
     /// Barred by silence: shown orange, not red.
@@ -542,7 +544,7 @@ pub(super) struct Sources<'w, 's> {
             &'static Attributes,
             &'static Skills,
             &'static SpellPoints,
-            Option<&'static Castables>,
+            &'static Learned,
         ),
     >,
     spells: SpellSources<'w, 's>,
@@ -551,7 +553,7 @@ pub(super) struct Sources<'w, 's> {
 }
 
 impl Sources<'_, '_> {
-    fn candidates(&self, view: &MagicView) -> impl Iterator<Item = Entity> + '_ {
+    fn candidates(&self, view: &MagicView) -> impl Iterator<Item = Source> + '_ {
         let member = view.caster;
         let (carried, pooled, learned) =
             (view.items && !view.pool, view.items && view.pool, !view.items);
@@ -562,23 +564,24 @@ impl Sources<'_, '_> {
             .chain(
                 pooled.then(|| self.held.pool(*self.party).iter().copied()).into_iter().flatten(),
             )
+            .map(Source::Item)
             .chain(
                 learned
-                    .then(|| self.members.get(member).ok().and_then(|row| row.5))
+                    .then(|| self.members.get(member).ok().map(|row| row.5))
                     .flatten()
                     .into_iter()
-                    .flat_map(Castables::iter),
+                    .flat_map(|known| known.0.iter().copied().map(Source::Learned)),
             )
     }
 
-    fn offer(&self, view: &MagicView, source: Entity, context: UseContext) -> Option<Offer<'_>> {
+    fn offer(&self, view: &MagicView, source: Source, context: UseContext) -> Option<Offer<'_>> {
         let (user, conditions, attributes, skills, points, _) =
             self.members.get(view.caster).ok()?;
-        let (learned, spell) = self.spells.get(source)?;
+        let spell = self.spells.spell(source)?;
         let suits = usable_now(spell, context);
         let restricted =
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
-        let (available, silenced) = if view.items {
+        let (available, silenced) = if let Source::Item(source) = source {
             let there = if view.pool {
                 self.held.pooled(source)
             } else {
@@ -595,7 +598,7 @@ impl Sources<'_, '_> {
             }
             (available, silenced)
         } else {
-            if !learned
+            if !matches!(source, Source::Learned(_))
                 || view.realm.is_none()
                 || view.realm != spell.realm
                 || (restricted && !suits)
@@ -610,8 +613,9 @@ impl Sources<'_, '_> {
     }
 
     fn label(&self, offer: &Offer, items: &crate::content::items::ItemCatalog) -> String {
-        let source = offer.source;
-        if let Some(known) = self.held.known(source) {
+        if let Some(source) = offer.source.item()
+            && let Some(known) = self.held.known(source)
+        {
             if let Some(uses) = self.held.charges(source) {
                 let name = self.held.name(source, items, false).unwrap_or_default();
                 if known.identified { format!("{name} ({uses})") } else { format!("{name} (?)") }
@@ -864,7 +868,11 @@ pub(super) fn draw_magic_view(
             }
         }
     } else {
-        let icon = view.source.and_then(|s| sources.held.id(s)).map(|id| &items[id]);
+        let icon = view
+            .source
+            .and_then(Source::item)
+            .and_then(|s| sources.held.id(s))
+            .map(|id| &items[id]);
         for (mut picture, mut visibility) in &mut parts.p7() {
             visibility.set_if_neq(visible_if(icon.is_some()));
             if let Some(definition) = icon {

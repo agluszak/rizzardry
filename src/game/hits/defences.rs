@@ -77,43 +77,35 @@ pub fn cure_rounds(strength: Strength) -> u32 {
 }
 
 /// What a cure did to what ails a victim.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cured {
-    /// The conditions it lifted.
-    pub lifted: Vec<Condition>,
-    /// The timed conditions it shortened without lifting, and what they have left.
-    pub shortened: Vec<(Condition, u32)>,
-}
-
 /// Retail `TryCureConditionOnTargets`: for each condition the spell names that
 /// the victim bears, a timed one loses `power²` rounds (raised by the boost)
 /// and goes if that is all of them; one without end goes with chance
 /// `power·15`%. An outright cure lifts them all.
 pub fn cure(
     rng: &mut GameRng,
-    conditions: &Conditions,
+    conditions: &mut Conditions,
     cured: &[Condition],
     strength: Strength,
     outright: bool,
-) -> Cured {
+) -> Option<Condition> {
     let per = cure_rounds(strength);
-    let mut done = Cured::default();
+    let mut first = None;
     for &condition in cured {
         let Some(lasting) = conditions.lasting(condition) else { continue };
-        let gone = match lasting {
-            _ if outright => true,
-            Lasting::Rounds(left) if left <= per => true,
+        match lasting {
+            _ if outright => {}
+            Lasting::Rounds(left) if left <= per => {}
             Lasting::Rounds(left) => {
-                done.shortened.push((condition, left - per));
-                false
+                conditions.shorten(condition, left - per);
+                continue;
             }
-            Lasting::Indefinite => rng.below(100) < strength.power * 15,
-        };
-        if gone {
-            done.lifted.push(condition);
+            Lasting::Indefinite if rng.below(100) < strength.power * 15 => {}
+            Lasting::Indefinite => continue,
         }
+        conditions.lift(condition);
+        first.get_or_insert(condition);
     }
-    done
+    first
 }
 
 /// Whether an effect needs a living body to act on: harm, drain, afflict, slay,
@@ -351,23 +343,20 @@ mod tests {
         Conditions::from([(Condition::Poisoned, Lasting::Rounds(left))])
     }
 
-    fn cured(conditions: &Conditions, power: u32, boost: u32, outright: bool) -> Cured {
-        let strength = Strength { power, against: 0, boost };
-        cure(&mut GameRng::seeded(1), conditions, &[Condition::Poisoned], strength, outright)
-    }
-
-    /// Power 2 takes 2 * 2 = 4 rounds off: 20 left 16; 4 or fewer is lifted. A
-    /// boost of 50 percent makes it 4 + 4 * 50 / 100 = 6.
+    /// Power 2 takes 4 rounds off; a 50 percent boost makes it 6.
     #[test]
     fn a_cure_takes_power_squared_rounds_boosted_off_a_timed_condition() {
-        assert_eq!(
-            cured(&rounds(20), 2, 0, false),
-            Cured { lifted: vec![], shortened: vec![(Condition::Poisoned, 16)] }
-        );
-        assert_eq!(cured(&rounds(4), 2, 0, false).lifted, [Condition::Poisoned]);
-        assert_eq!(cured(&rounds(5), 2, 0, false).shortened, [(Condition::Poisoned, 1)]);
-        assert_eq!(cure_rounds(Strength { power: 2, against: 0, boost: 50 }), 6);
-        assert_eq!(cured(&rounds(6), 2, 50, false).lifted, [Condition::Poisoned]);
-        assert_eq!(cured(&rounds(7), 2, 50, false).shortened, [(Condition::Poisoned, 1)]);
+        let poison = Condition::Poisoned;
+        for (left, boost, expected) in
+            [(20, 0, Some(16)), (4, 0, None), (5, 0, Some(1)), (6, 50, None), (7, 50, Some(1))]
+        {
+            let mut conditions = rounds(left);
+            let strength = Strength { power: 2, against: 0, boost };
+            assert_eq!(
+                cure(&mut GameRng::seeded(1), &mut conditions, &[poison], strength, false),
+                expected.is_none().then_some(poison)
+            );
+            assert_eq!(conditions.lasting(poison), expected.map(Lasting::Rounds));
+        }
     }
 }

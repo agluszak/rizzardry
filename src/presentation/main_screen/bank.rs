@@ -315,15 +315,18 @@ pub fn draw_caption(
                         let verb = if order == Order::Berserk { "Berserk" } else { "Attack" };
                         format!("{verb} - {weapon}")
                     }
-                    Order::Magic(choice) => match held.id(choice.castable) {
+                    Order::Magic(choice) => match choice.castable.item() {
                         None => {
                             let castable = learned.spell(choice.castable);
                             let name = castable.map_or("", |spell| spell.name.as_str());
                             format!("Cast {name} ({})", choice.power)
                         }
-                        Some(id) => {
-                            let name = catalog[id].name.as_str();
-                            if held.pooled(choice.castable) {
+                        Some(item) => {
+                            let name = held
+                                .id(item)
+                                .and_then(|id| catalog.get(id))
+                                .map_or("", |item| item.name.as_str());
+                            if held.pooled(item) {
                                 format!("Use {name} from party pool")
                             } else {
                                 format!("Use {name}")

@@ -15,7 +15,7 @@ use crate::content::spells::SpellId;
 use crate::game::actors::{Abilities, Skills, UsableSkills};
 use crate::game::data::Catalogs;
 use crate::game::magic;
-use crate::game::magic::castable::{CastableOf, CastableSpell, Castables, Learned, learned};
+use crate::game::magic::castable::Learned;
 
 /// One being made, or what a member is to become: no one yet, and taken in
 /// by nothing of play.
@@ -73,8 +73,12 @@ impl Picked {
     }
 
     fn learn(&self, actor: Entity, commands: &mut Commands) {
-        for id in self.spells() {
-            commands.spawn((CastableOf(actor), learned(id)));
+        if !self.0.is_empty() {
+            let spells: Vec<_> = self.spells().collect();
+            commands
+                .entity(actor)
+                .entry::<Learned>()
+                .and_modify(move |mut known| known.0.extend(spells));
         }
     }
 }
@@ -467,8 +471,7 @@ pub struct Learning {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Study<'w, 's> {
-    members: Query<'w, 's, (Option<&'static Castables>, &'static Skills), Without<Becomes>>,
-    known: Query<'w, 's, &'static CastableSpell, With<Learned>>,
+    members: Query<'w, 's, (&'static Learned, &'static Skills), Without<Becomes>>,
     content: Res<'w, Catalogs>,
 }
 
@@ -488,8 +491,7 @@ impl Study<'_, '_> {
         let id = pick_key(id);
         let Some(spell) = self.content.spells.get(id) else { return false };
         let Ok((owned, standing)) = self.members.get(plan.member.0) else { return false };
-        let owned = owned.into_iter().flat_map(Castables::iter);
-        if self.known.iter_many(owned).flatten().any(|known| known.0 == id) {
+        if owned.0.contains(&id) {
             return false;
         }
         magic::can_learn(
@@ -601,7 +603,7 @@ fn let_go_stale(
             Ref<Calling>,
             Ref<Abilities>,
             Ref<Training>,
-            Option<Ref<Castables>>,
+            Ref<Learned>,
             Ref<Experience>,
             Ref<SpellPicks>,
         ),
@@ -621,13 +623,9 @@ fn let_go_stale(
             training.last_changed(),
             experience.last_changed(),
             picks.last_changed(),
+            learned.last_changed(),
         ];
-        let learned = learned.map(|learned| learned.last_changed());
-        if changed
-            .iter()
-            .chain(learned.iter())
-            .any(|tick| tick.is_newer_than(made.added(), ticks.this_run()))
-        {
+        if changed.iter().any(|tick| tick.is_newer_than(made.added(), ticks.this_run())) {
             commands.entity(draft).despawn();
         }
     }
@@ -925,9 +923,7 @@ mod tests {
 
     /// Whether an actor knows a spell: has learned it as a castable.
     fn knows(world: &mut World, actor: Entity, id: SpellId) -> bool {
-        let owned: Vec<Entity> =
-            world.get::<Castables>(actor).map_or(vec![], |c| c.iter().collect());
-        owned.into_iter().any(|c| world.get::<CastableSpell>(c).is_some_and(|s| s.0 == id))
+        world.get::<Learned>(actor).is_some_and(|known| known.0.contains(&id))
     }
 
     /// Three first-level Divinity spells, as the game's catalogue has them.

@@ -427,7 +427,7 @@ pub struct Birth {
     crate::game::items::Carries,
     crate::game::actors::arm::Arms,
     crate::game::items::Burden,
-    crate::game::magic::castable::Castables,
+    crate::game::magic::castable::Learned,
     crate::game::magic::castable::Repertoire,
     crate::game::magic::SpellPoints
 )]

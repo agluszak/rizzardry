@@ -29,7 +29,7 @@ pub(super) fn mark(
         });
         let whole =
             held.known(item).is_some_and(|known| known.identified && known.spell && known.curse);
-        ours && held.known(item).is_some() && choice.castable != item && !whole
+        ours && held.known(item).is_some() && choice.castable.item() != Some(item) && !whole
     });
     fit.map(Marked::Item).ok_or(Refusal::NoTarget)
 }

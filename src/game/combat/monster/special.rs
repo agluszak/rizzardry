@@ -4,8 +4,8 @@
 use bevy::prelude::*;
 
 use super::aim::{Aiming, Views};
-use super::slot::{Breath, Slots};
 use crate::content::species::{Reach, SpecialAttack};
+use crate::content::spells::SpellId;
 use crate::game::actors::arm::Arms;
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Attempt, Breathes};
@@ -45,7 +45,6 @@ pub(super) struct Specials<'w, 's> {
         (
             &'static Special,
             Allegiances,
-            Option<&'static Slots>,
             &'static Arms,
             &'static Vitals,
             (
@@ -55,7 +54,7 @@ pub(super) struct Specials<'w, 's> {
             ),
         ),
     >,
-    breaths: Query<'w, 's, (), With<Breath>>,
+    content: Res<'w, crate::game::data::Catalogs>,
     places: crate::game::actors::Places<'w, 's>,
 }
 
@@ -68,7 +67,7 @@ impl Specials<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (attack, standing, slots, reach, vitals, (level, cooldown, conditions)) =
+        let (attack, standing, reach, vitals, (level, cooldown, conditions)) =
             self.monsters.get(monster).ok()?;
         if !ready(attack, cooldown, vitals, conditions) {
             return None;
@@ -78,8 +77,12 @@ impl Specials<'_, '_> {
             (gap <= Reach::Long.metres() && standing.stance() != Stance::Friendly)
                 .then_some(monster)?
         } else {
-            let slot = slots?.iter().find(|&slot| self.breaths.contains(slot))?;
-            let aims = aiming.aims(slot, monster, views);
+            let spell = self
+                .content
+                .spells
+                .get(SpellId::SPECIAL_ATTACK_CONE)
+                .filter(|spell| super::slot::aimed(spell))?;
+            let aims = aiming.aims(spell, true, monster, views);
             if aims.is_empty() {
                 return None;
             }

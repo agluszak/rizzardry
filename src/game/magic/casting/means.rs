@@ -7,7 +7,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::MagicChoice;
+use super::{MagicChoice, Source};
 use crate::content::characters::Skill;
 use crate::content::items::UseType;
 use crate::content::spells::{PowerChoice, SpellDefinition, Working};
@@ -15,7 +15,6 @@ use crate::game::actors::{CanFight, KeepsAlchemy, Modifiers, Skills, UsableSkill
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
 };
-use crate::game::combat::monster::slot::SlotOf;
 use crate::game::combat::{Battle, Round};
 use crate::game::difficulty::Difficulty;
 use crate::game::items::{Burden, Items};
@@ -57,7 +56,8 @@ pub struct PlayedBadly {
 /// What an actor casts with, and how.
 #[derive(SystemParam)]
 pub struct Means<'w, 's> {
-    castables: Query<'w, 's, (Has<Learned>, Has<SlotOf>)>,
+    known: Query<'w, 's, &'static Learned>,
+    slots: Query<'w, 's, &'static crate::game::combat::monster::slot::Slots>,
     learned_casters: Query<'w, 's, LearnedCaster>,
     monster_casters: Query<
         'w,
@@ -107,14 +107,9 @@ impl Means<'_, '_> {
         Some((vitals, self.pools.get(caster).ok()?))
     }
 
-    /// Whether it is a learned spell.
-    pub fn learned(&self, castable: Entity) -> bool {
-        self.castables.get(castable).is_ok_and(|(learned, ..)| learned)
-    }
-
     /// The item it is, if it is one.
-    pub fn item(&self, castable: Entity) -> Option<&crate::content::items::ItemDefinition> {
-        self.held.casts(castable)
+    pub fn item(&self, source: Source) -> Option<&crate::content::items::ItemDefinition> {
+        self.held.casts(source.item()?)
     }
 
     /// What may stop it now (section 2, in its order).
@@ -134,8 +129,22 @@ impl Means<'_, '_> {
         choice: MagicChoice,
         spell: &SpellDefinition,
     ) -> Option<Refusal> {
-        let Ok((learned, slot)) = self.castables.get(choice.castable) else {
-            return Some(Refusal::NoItem);
+        let (learned, slot) = match choice.castable {
+            Source::Learned(spell)
+                if self.known.get(caster).is_ok_and(|known| known.0.contains(&spell)) =>
+            {
+                (true, false)
+            }
+            Source::Monster(spell)
+                if self
+                    .slots
+                    .get(caster)
+                    .is_ok_and(|slots| slots.0.iter().any(|&(id, _)| id == spell)) =>
+            {
+                (false, true)
+            }
+            Source::Item(_) => (false, false),
+            _ => return Some(Refusal::NoItem),
         };
         let Ok((can_fight, member, conditions, natural, skills)) = self.casters.get(caster) else {
             return Some(Refusal::CannotAct);
@@ -191,7 +200,7 @@ impl Means<'_, '_> {
         if !can_fight || !member {
             return Some(Refusal::CannotAct);
         }
-        let item = choice.castable;
+        let item = choice.castable.item().expect("an item source");
         let held = &self.held;
         let pooled = held.pooled(item);
         let there = (pooled || held.bearer(item) == Some(caster)) && held.id(item).is_some();
@@ -252,7 +261,8 @@ impl Means<'_, '_> {
     ) -> Result<Powered, PlayedBadly> {
         let pace = self.pace();
         let unavailable = |_| PlayedBadly { stamina: 0, trains: None };
-        let (learned, slot) = self.castables.get(choice.castable).map_err(unavailable)?;
+        let learned = matches!(choice.castable, Source::Learned(_));
+        let slot = matches!(choice.castable, Source::Monster(_));
         if learned || slot {
             let trained = if learned {
                 Some(self.learned_casters.get(caster).map_err(unavailable)?)
@@ -313,7 +323,7 @@ impl Means<'_, '_> {
                 quiet: false,
             });
         }
-        let item = choice.castable;
+        let item = choice.castable.item().expect("an item source");
         let casts = self.held.casts(item).ok_or(PlayedBadly { stamina: 0, trains: None })?;
         let Ok(((calling, _), _, skills)) = self.users.get(caster) else {
             return Err(PlayedBadly { stamina: 0, trains: None });
@@ -370,7 +380,7 @@ impl Means<'_, '_> {
         commands.trigger(super::Refused { caster, refusal: Refusal::PlayedBadly });
     }
 
-    pub(super) fn name(&self, castable: Entity) -> Option<String> {
+    pub(super) fn name(&self, castable: Source) -> Option<String> {
         Some(self.item(castable)?.name.clone())
     }
 
@@ -385,7 +395,7 @@ impl Means<'_, '_> {
         power: u32,
         rng: &mut GameRng,
     ) -> u32 {
-        let used = self.held.casts(choice.castable).map(|casts| casts.use_type);
+        let used = self.item(choice.castable).map(|casts| casts.use_type);
         let diseased =
             self.casters.get(caster).is_ok_and(|(_, _, c, ..)| c.has(Condition::Diseased));
         let toll = cost::stamina(rng, used, spell, power, diseased);
@@ -408,7 +418,7 @@ impl Means<'_, '_> {
         spell: &SpellDefinition,
         power: u32,
     ) -> Vec<(Skill, u32)> {
-        let used = self.held.casts(choice.castable).map(|casts| casts.use_type);
+        let used = self.item(choice.castable).map(|casts| casts.use_type);
         self.trained.get(caster).map_or_else(
             |_| Vec::new(),
             |(calling, training, usable)| {

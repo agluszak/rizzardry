@@ -14,6 +14,7 @@ use bevy::prelude::*;
 
 pub use self::means::{goes_again, resolvable, usable_item};
 pub use super::aim::reaches;
+pub use super::castable::Source;
 use super::may::Refusal;
 use super::reach::{Aim, Marked};
 use super::{Outcome, Strength};
@@ -27,7 +28,7 @@ use crate::game::hits::Effect;
 /// an item casts at its own; a monster's slot at the power it chose.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MagicChoice {
-    pub castable: Entity,
+    pub castable: Source,
     pub power: u32,
     pub aim: Aim,
 }
@@ -111,13 +112,14 @@ pub struct Cast {
 }
 
 fn pay(
-    In((caster, castable, power, stamina)): In<(Entity, Entity, u32, u32)>,
+    In((caster, castable, power, stamina)): In<(Entity, Source, u32, u32)>,
     sources: super::castable::SpellSources,
     mut casters: Query<(&mut crate::game::characters::Vitals, Option<&mut super::SpellPoints>)>,
 ) -> Result {
     let (mut vitals, pool) = casters.get_mut(caster)?;
     vitals.tire(stamina);
-    if let (Some((true, spell)), Some(mut pool)) = (sources.get(castable), pool)
+    if let (Some(spell), Some(mut pool)) = (sources.spell(castable), pool)
+        && matches!(castable, Source::Learned(_))
         && let Some(realm) = spell.realm
     {
         pool.spend(realm, spell.cost * power);
@@ -229,7 +231,7 @@ fn work(
     for (skill, usage) in means.practice(caster, choice, spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
-    let item = means.item(choice.castable).map(|_| choice.castable);
+    let item = choice.castable.item();
     let report = Report {
         caster,
         spell: spell.id,
