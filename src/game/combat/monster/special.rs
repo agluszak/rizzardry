@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::aim::{Aiming, Views};
 use super::slot::{Breath, Slots};
 use crate::content::species::{Reach, SpecialAttack};
-use crate::game::actors::arm::Furthest;
+use crate::game::actors::arm::Arms;
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Attempt, Breathes};
 use crate::game::combat::turn::SpecialCooldown;
@@ -73,7 +73,7 @@ pub(super) struct Specials<'w, 's> {
             &'static Special,
             Allegiances,
             Option<&'static Slots>,
-            &'static Furthest,
+            &'static Arms,
             &'static Vitals,
             &'static crate::game::actors::Level,
         ),

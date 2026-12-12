@@ -13,7 +13,7 @@ use super::{Battle, CombatNews, Combatants, Round, summon};
 use crate::content::characters::Attribute;
 use crate::content::species::SpecialAttackKind;
 use crate::content::spells::SpellId;
-use crate::game::actors::arm::Tempo;
+use crate::game::actors::arm::Arms;
 use crate::game::actors::{ActsThoughBlind, Attributes, Nature, Places};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
@@ -124,7 +124,7 @@ fn interrupt(
         Has<PartyMember>,
         Option<&LureInfluence>,
     )>,
-    tempo: Query<&Tempo>,
+    arms: Query<&Arms>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
@@ -187,7 +187,7 @@ fn interrupt(
                     commands.trigger(Exerted { actor, effort: Effort::Wait });
                 }
                 Attempt::Guard(ward) => {
-                    let allowed = tempo.get(actor)?.attacks[WeaponSlot::Primary];
+                    let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
                     super::turn::finish(&mut commands, actor);
                     commands.run_system_cached(super::turn::pause);
                     commands

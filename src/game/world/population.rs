@@ -245,11 +245,9 @@ pub struct CastChance(pub u8);
 pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     use crate::content::characters::{Attribute, Resist};
     use crate::content::species::{MonsterKind, Reach};
-    use crate::game::actors::arm::{Arm, ArmOf, Arms, Rolls, Swings};
+    use crate::game::actors::arm::{Arm, Arms, Rolls, Swings};
     use crate::game::actors::{Abilities, Kind, Level, Nature};
     use crate::game::inventory::WeaponSlot;
-    use bevy::ecs::relationship::RelatedSpawner;
-    use bevy::ecs::spawn::{SpawnRelated, SpawnWith};
     let abilities = Abilities(enum_map::EnumMap::from_fn(|attribute| {
         u32::from(match attribute {
             Attribute::Strength => kind.attributes.strength,
@@ -282,10 +280,10 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     let (attacks, swings) =
         (u32::from(kind.attacks_per_round), u32::from(kind.swings_per_round.max(1)));
     let lands = kind.hits_on_party;
-    let natural: Vec<_> = kind.attacks.clone();
-    let arms = Arms::spawn(SpawnWith(move |arms: &mut RelatedSpawner<ArmOf>| {
-        for swung in natural {
-            arms.spawn(Arm {
+    let arms = Arms::Natural(
+        kind.attacks
+            .iter()
+            .map(|swung| Arm {
                 hand: WeaponSlot::Primary,
                 reach: swung.reach,
                 modes: swung.modes,
@@ -301,9 +299,9 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
                 fatigue_pierces: swung.tires_little(),
                 ambushes: rogue && swung.reach <= Reach::Touch,
                 ..default()
-            });
-        }
-    }));
+            })
+            .collect(),
+    );
     (
         abilities,
         (Level(u32::from(kind.level)), crate::game::actors::Mastery(kind.level)),

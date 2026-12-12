@@ -425,6 +425,7 @@ pub struct Birth {
     Experience,
     progression::SpellPicks,
     crate::game::items::Carries,
+    crate::game::actors::arm::Arms,
     crate::game::items::Burden,
     crate::game::magic::castable::Castables,
     crate::game::magic::castable::Repertoire,

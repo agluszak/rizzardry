@@ -14,7 +14,7 @@ use super::{ACTION_SECONDS, Battle, Combatant, PartyMove, Pause, Round};
 use crate::content::characters::Trait;
 use crate::content::spells::SpellId;
 use crate::game::actors::Initiative;
-use crate::game::actors::arm::{Arm, Arms, Grip, Tempo};
+use crate::game::actors::arm::{Arms, Grip};
 use crate::game::characters::{Calling, Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::inventory::WeaponSlot;
@@ -206,23 +206,20 @@ fn member_takes_up(
     mut commands: Commands,
     members: Query<(
         (&Order, &crate::game::actors::Traits, &Calling, &Conditions),
-        (Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Arms),
+        (Has<crate::game::actors::CanFight>, &Initiative, &Arms),
     )>,
-    arms: Query<&Arm>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let ((order, traits, calling, conditions), (can_fight, own, tempo, held)) =
-        members.get(actor)?;
+    let ((order, traits, calling, conditions), (can_fight, own, held)) = members.get(actor)?;
     let mut close = true;
     let mut sword_in_hand = false;
-    for &arm in held.entities() {
-        let arm = arms.get(arm)?;
+    for arm in held.all() {
         if arm.hand == WeaponSlot::Primary && arm.attacks > 0 {
             close &= arm.reach <= crate::content::species::Reach::Short;
             sword_in_hand |= arm.sword;
         }
     }
-    let striking = tempo.attacks.values().any(|&attacks| attacks > 0);
+    let striking = held.longest().is_some();
     let action = match *order {
         _ if conditions.has(Condition::Turncoat) => Order::Attack,
         Order::Berserk if !(traits.has(Trait::Berserk) && striking && close) => Order::Attack,
@@ -259,18 +256,18 @@ fn member_takes_up(
 pub(super) fn take_up_attacks(
     In(actor): In<Entity>,
     mut commands: Commands,
-    actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Tempo, &Arms)>,
-    hands: Query<&Arm>,
+    actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Arms)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let (can_fight, own, tempo, arms) = actors.get(actor)?;
+    let (can_fight, own, arms) = actors.get(actor)?;
+    let tempo = arms.tempo();
     let Some(slot) = tempo.opening().filter(|_| can_fight) else { return Ok(()) };
-    let mut accepted = EnumMap::default();
-    for arm in hands.iter_many(arms.entities()).flatten() {
-        if let Some(grip) = arm.grip {
-            accepted[arm.hand] = grip.weapon();
+    let accepted = match arms {
+        Arms::Hands(hands) => {
+            EnumMap::from_fn(|slot| hands[slot as usize].grip.and_then(Grip::weapon))
         }
-    }
+        Arms::Natural(_) => EnumMap::default(),
+    };
     commands.entity(actor).insert((
         AttacksLeft { left: tempo.attacks, due: slot },
         AcceptedWith(accepted),
@@ -323,15 +320,13 @@ fn revalidate(
     moment: On<Moment>,
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AcceptedWith>)>,
-    hands: Query<&Arm>,
     orders: Query<&Ordered>,
 ) -> Result {
     let actor = moment.actor;
     let (can_fight, arms, accepted) = actors.get(actor)?;
     // The weapons accepted, or nothing where one was used up.
     let weapons_hold = accepted.is_none_or(|accepted| {
-        let equipped = arms.into_iter().flat_map(|arms| arms.entities());
-        hands.iter_many(equipped).flatten().all(|arm| {
+        arms.into_iter().flat_map(Arms::all).all(|arm| {
             arm.grip.and_then(Grip::weapon).is_none_or(|now| Some(now) == accepted.0[arm.hand])
         })
     });
@@ -414,11 +409,12 @@ fn breathe_as_ordered(
 fn decide_for_itself(
     In(monster): In<Entity>,
     mut commands: Commands,
-    monsters: Query<(&Tempo, Option<&AttacksLeft>, Has<Moved>)>,
+    monsters: Query<(&Arms, Option<&AttacksLeft>, Has<Moved>)>,
 ) -> Result {
-    let (tempo, left, moved) = monsters.get(monster)?;
-    let spent = left
-        .is_some_and(|left| left.left[WeaponSlot::Primary] != tempo.attacks[WeaponSlot::Primary]);
+    let (arms, left, moved) = monsters.get(monster)?;
+    let spent = left.is_some_and(|left| {
+        left.left[WeaponSlot::Primary] != arms.tempo().attacks[WeaponSlot::Primary]
+    });
     if spent || moved {
         let action = Attempt::Strike(Fights { waits: false, berserk: false });
         commands.trigger(Acts { actor: monster, action });

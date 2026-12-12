@@ -150,7 +150,7 @@ pub(super) fn look_to_open(
     aiming: aim::Aiming,
     fighters: Query<(
         &Monster,
-        &crate::game::actors::arm::Furthest,
+        &crate::game::actors::arm::Arms,
         Has<crate::game::actors::CanFight>,
     )>,
     party: Single<Entity, With<Party>>,
@@ -173,7 +173,7 @@ pub(super) fn look_to_open(
         }
         let can_act = |&(fighter, ..): &(Entity, &Allegiance, &Side)| {
             let (monster, reach, fit) = fighters.get(fighter).expect("a fighter is a monster");
-            let close = reach.0.is_some_and(|r| r <= crate::content::species::Reach::Short);
+            let close = reach.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
             fit && (reach.reaches(places.gap(fighter, *party))
                 || (close && monster.body.speed > 0.0)
                 || casters.get(fighter).is_ok_and(|(chance, owned, ready, conditions, keeps)| {
@@ -215,7 +215,7 @@ pub(super) fn join(
         (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
     >,
     leading: Query<(), With<Leads>>,
-    bodies: Query<(&Monster, &crate::game::actors::Nature, &crate::game::actors::arm::Furthest)>,
+    bodies: Query<(&Monster, &crate::game::actors::Nature, &crate::game::actors::arm::Arms)>,
     making_out: Query<(), With<MakesOutParty>>,
     in_view: Query<(), With<InPartyView>>,
     reinforcing: Query<(), With<Reinforces>>,
@@ -234,7 +234,8 @@ pub(super) fn join(
         let leader = fighters.iter().copied().find(|&m| leading.contains(m));
         let Some(leader) = leader.or(fighters.first().copied()) else { return false };
         let (monster, nature, reach) = bodies.get(leader).expect("a fighter is a monster");
-        let reach = reach.0.map_or(0.0, |reach| reach.metres()) + nature.stride.unwrap_or(0.0);
+        let reach =
+            reach.longest().map_or(0.0, |reach| reach.metres()) + nature.stride.unwrap_or(0.0);
         let reach = reach.max(ENGAGEMENT_RANGE + ENGAGEMENT_FLOOR);
         let archipelago = navigation.as_ref().and_then(|navigation| {
             archipelagos.get(navigation.archipelago_for(monster.body.radius)).ok()

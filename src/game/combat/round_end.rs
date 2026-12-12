@@ -254,7 +254,7 @@ fn judge_victory(
     mut fights: Query<(&mut Battle, &Round, &Spoils, &mut Pause, Option<&Combatants>)>,
     mut members: Query<(&mut crate::game::characters::Experience, &Vitals)>,
     monsters: Query<(
-        &crate::game::actors::arm::Furthest,
+        &crate::game::actors::arm::Arms,
         &Vitals,
         crate::game::world::hostility::Allegiances,
         Option<&crate::game::world::navigation::Walker>,
@@ -277,7 +277,7 @@ fn judge_victory(
             let gap = roster.first().map_or(f32::INFINITY, |&member| places.gap(entity, member));
             monster::close::needs_approach(
                 !vitals.is_dead() && walker.is_some_and(|walker| walker.speed > 0.0),
-                arms.0.unwrap_or(crate::content::species::Reach::Touch),
+                arms.longest().unwrap_or(crate::content::species::Reach::Touch),
                 gap,
             )
         })

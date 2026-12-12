@@ -49,12 +49,7 @@ pub fn steer_moves(
     party: Single<(Entity, &Position), With<PartyBody>>,
     mut walkers: Query<(
         Entity,
-        (
-            &Monster,
-            &Vitals,
-            &crate::game::actors::arm::Furthest,
-            Has<crate::game::actors::CanFight>,
-        ),
+        (&Monster, &Vitals, &crate::game::actors::arm::Arms, Has<crate::game::actors::CanFight>),
         ActorPose,
         &Walker,
         &mut AgentTarget3d,
@@ -75,7 +70,7 @@ pub fn steer_moves(
                 (
                     close::needs_approach(
                         !vitals.is_dead() && walker.speed > 0.0,
-                        arms.0.unwrap_or(crate::content::species::Reach::Touch),
+                        arms.longest().unwrap_or(crate::content::species::Reach::Touch),
                         gap,
                     ),
                     AgentTarget3d::Entity(party),
@@ -92,7 +87,7 @@ pub fn steer_moves(
                         );
                         !target_vitals.is_dead()
                             && !close::arrived(
-                                arms.0.unwrap_or(crate::content::species::Reach::Touch),
+                                arms.longest().unwrap_or(crate::content::species::Reach::Touch),
                                 monster.gap(here, target, there),
                             )
                     },

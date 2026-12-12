@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use super::aim::{Aiming, Views};
 use super::slot::{Breath, Slots, Weight};
 use crate::content::spells::{MAX_POWER, SpellDefinition};
-use crate::game::actors::{KeepsAlchemy, arm::Furthest};
+use crate::game::actors::{KeepsAlchemy, arm::Arms};
 use crate::game::characters::Conditions;
 use crate::game::combat::action::Attempt;
 use crate::game::magic::castable::{CastableSpell, silenced};
@@ -28,7 +28,7 @@ pub(super) struct Spells<'w, 's> {
         's,
         (
             &'static CastChance,
-            &'static Furthest,
+            &'static Arms,
             &'static SpellBudget,
             &'static Slots,
             &'static Conditions,

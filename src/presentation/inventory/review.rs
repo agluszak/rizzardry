@@ -477,11 +477,10 @@ pub(super) fn show_pages(
 }
 
 pub(super) fn refresh(
-    (laid, party, held, hands, curses): (
+    (laid, party, held, curses): (
         crate::game::actors::Laid,
         Option<Single<Entity, With<crate::game::party::roster::Party>>>,
         Items,
-        Query<&crate::game::actors::arm::Arm>,
         Query<&Cursed>,
     ),
     bearers: Query<(&crate::game::actors::arm::Arms, &crate::game::actors::Initiative)>,
@@ -512,12 +511,7 @@ pub(super) fn refresh(
     // The sheet shows the primary weapon slot's numbers.
     let primary = crate::game::inventory::WeaponSlot::Primary;
     let (arms, attacks) = bearers.get(member)?;
-    let Some(hand) = arms
-        .entities()
-        .iter()
-        .filter_map(|&arm| hands.get(arm).ok())
-        .find(|hand| hand.hand == primary)
-    else {
+    let Some(hand) = arms.all().iter().find(|hand| hand.hand == primary) else {
         return Ok(());
     };
     let armour_view = info.as_ref().is_some_and(|info| info.armour);

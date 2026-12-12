@@ -44,7 +44,7 @@ fn deliberate(
     monsters: Query<(
         crate::game::world::hostility::Allegiances,
         &Temper,
-        &crate::game::actors::arm::Furthest,
+        &crate::game::actors::arm::Arms,
         Has<super::turn::Fleeing>,
         Has<crate::game::npcs::Embodies>,
     )>,
@@ -81,7 +81,8 @@ fn deliberate(
                 .copied()
                 .filter(|&body| bodies.get(body).is_ok_and(|vitals| !vitals.is_dead()));
             let views = perception.view(monster, living);
-            let closes = !temper.0.prefers_range && reach.0.is_some() && !reach.reaches(gap);
+            let closes =
+                !temper.0.prefers_range && reach.longest().is_some() && !reach.reaches(gap);
             let chosen = if closes {
                 None
             } else {
