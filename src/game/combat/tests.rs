@@ -210,6 +210,49 @@ fn an_ordered_melee_attack_lands_and_costs_stamina() {
 }
 
 #[test]
+fn fallback_swaps_to_the_other_weapons_and_strikes_in_one_step() {
+    use crate::content::items::{EquipClass, ItemDefinition, ItemId};
+    use crate::game::inventory::EquipSlot;
+    use crate::game::items::{CarriedAt, CarriedBy, Item};
+
+    let (mut app, _, member) = app();
+    app.add_plugins((crate::game::items::plugin, crate::game::inventory::weapon_sets::plugin));
+    let world = app.world_mut();
+    let fight = world.spawn(Battle::default()).id();
+    let foe = monster(world, fight, 3.6);
+    world.resource_mut::<CombatSettings>().autoswap_weapons = true;
+    world.resource_mut::<Catalogs>().items.0.push(ItemDefinition {
+        id: ItemId(0),
+        class: EquipClass::ExtendedWeapon,
+        weapon_skill: Some(crate::content::characters::Skill::Polearm),
+        reach: Reach::Long,
+        attack_modes: AttackMode::Thrust.into(),
+        professions: enumset::EnumSet::all(),
+        races: enumset::EnumSet::all(),
+        genders: enumset::EnumSet::all(),
+        ..default()
+    });
+    let weapon = world
+        .spawn((
+            Item(ItemId(0)),
+            CarriedBy { member, at: CarriedAt::Worn(EquipSlot::AlternatePrimary) },
+        ))
+        .id();
+    refresh(world);
+    play(world, fight, 10);
+    world.entity_mut(member).insert((
+        Ordered { action: crate::game::party::Order::Attack, spotting: 0 },
+        Combatant(fight),
+    ));
+    let () = world.run_system_cached_with(turn::take_turn, member).unwrap();
+    world.flush();
+    assert_eq!(world.get::<CarriedBy>(weapon).unwrap().at, CarriedAt::Worn(EquipSlot::Primary));
+    assert!(world.resource_mut::<Messages<CombatNews>>().drain().any(|news| {
+        matches!(news, CombatNews::Attack { attacker, target, .. } if attacker == member && target == foe)
+    }));
+}
+
+#[test]
 fn final_cloud_pulse_settles_and_credits_the_kill_before_victory() {
     let (mut app, _, member) = app();
     let world = app.world_mut();

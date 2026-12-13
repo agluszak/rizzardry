@@ -125,7 +125,6 @@ impl Plugin for WorldPlugin {
             .add_systems(FixedUpdate, search::search_pulse.run_if(level::level_active))
             .add_observer(bidden::begin)
             .add_observer(bidden::jump)
-            .add_observer(bidden::played)
             .add_observer(noise::hear)
             .add_observer(noise::spells_are_heard)
             .add_observer(noise::fights_are_heard)

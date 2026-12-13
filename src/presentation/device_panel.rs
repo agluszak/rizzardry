@@ -391,10 +391,15 @@ fn draw_device_panel(
     let name =
         member.as_ref().map_or(String::new(), |(_, ((identity, ..), ..))| identity.name.clone());
     let skill = able.and_then(|(_, ((_, calling, abilities), _, _, skills))| {
-        use crate::content::characters::Skill::LocksAndTraps;
-        let may_use = crate::game::characters::skill_available(calling, abilities, LocksAndTraps);
-        interaction::lock_skill(may_use, skills[LocksAndTraps])
+        interaction::lock_skill(calling, abilities, skills, true)
     });
+    let force = match &interaction.work {
+        Work::Picking(picking) => able.and_then(|(_, (_, v, a, _))| {
+            let strength = a[crate::content::characters::Attribute::Strength];
+            interaction::force_chance(strength, v, picking.tumblers.len(), *difficulty)
+        }),
+        _ => None,
+    };
     let trap_name = |trap: usize| {
         let name = strings.get(crate::content::ui::TRAP_NAMES + trap);
         if name.is_empty() { "Trap" } else { name }.to_owned()
@@ -411,11 +416,7 @@ fn draw_device_panel(
             }
             (Caption::Title, Work::Disarming(_)) => "Trapped".to_owned(),
             (Caption::Title, Work::Looting) => "Contents".to_owned(),
-            (Caption::Status, Work::Picking(picking)) => {
-                let force = able.and_then(|(_, (_, v, a, _))| {
-                    let strength = a[crate::content::characters::Attribute::Strength];
-                    interaction::force_chance(strength, v, picking.tumblers.len(), *difficulty)
-                });
+            (Caption::Status, Work::Picking(_)) => {
                 format!("{name}: Locks & Traps {}, Force {}", percent(skill), percent(force))
             }
             (Caption::Status, Work::Disarming(disarming)) => format!(
@@ -498,11 +499,7 @@ fn draw_device_panel(
             (Control::Tumbler(index), Work::Picking(picking)) => {
                 skill.is_some() && picking.tumblers.get(index).is_some_and(|pin| !pin.raised())
             }
-            (Control::Force, Work::Picking(picking)) => able.is_some_and(|(_, (_, v, a, _))| {
-                let strength = a[crate::content::characters::Attribute::Strength];
-                interaction::force_chance(strength, v, picking.tumblers.len(), *difficulty)
-                    .is_some()
-            }),
+            (Control::Force, Work::Picking(_)) => force.is_some(),
             (Control::Component(index), Work::Disarming(disarming)) => {
                 skill.is_some()
                     && interaction::trap_kind(panel.guess as u8).has(index)

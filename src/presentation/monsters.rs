@@ -162,7 +162,7 @@ pub fn animate_monsters(
         let Some(model) = models.get(&visual.0) else { continue };
         // What the game asked for, unless the actor has died or its model
         // has no such cycle, which is over as soon as asked.
-        let asked = asked.filter(|_| !vitals.is_dead()).map(|cycle| cycle.0.as_str());
+        let asked = asked.filter(|_| !vitals.is_dead()).map(|cycle| cycle.name.as_str());
         if asked.is_some_and(|asked| !model.cycles.contains_key(asked)) {
             commands.trigger(Played { body: actor });
         }

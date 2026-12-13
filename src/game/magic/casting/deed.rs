@@ -70,7 +70,8 @@ pub fn cast(
     let refuse = |commands: &mut Commands, refusal| commands.trigger(Refused { caster, refusal });
 
     // Section 2: whether it may be cast.
-    if let Some(refusal) = means.refusal(caster, choice, spell) {
+    let item_def = means.item(choice.castable);
+    if let Some(refusal) = means.refusal(caster, choice, spell, item_def) {
         return refuse(&mut commands, refusal);
     }
     if let Some(working) = spell.facts.working {
@@ -82,7 +83,7 @@ pub fn cast(
         return;
     }
     // In a fight a potion or food is taken by its user: it is at them.
-    let by_user = means.item(choice.castable).is_some_and(|casts| {
+    let by_user = item_def.is_some_and(|casts| {
         matches!(casts.use_type, UseType::Potion | UseType::Food)
             && means.context() == UseContext::Combat
     });
@@ -107,7 +108,7 @@ pub fn cast(
     let Some(mut about) = about else { return refuse(&mut commands, Refusal::NoTarget) };
 
     // Section 3: its power.
-    let powered = match means.power(caster, choice, spell, &mut rng) {
+    let powered = match means.power(caster, choice, (spell, item_def), &mut rng) {
         Ok(powered) => powered,
         Err(bad) => return means.bad_performance(caster, bad, &mut commands),
     };
@@ -176,13 +177,13 @@ pub fn cast(
     let spot = about.spot;
 
     // Section 7: it is paid for, whatever the roll.
+    let learned = matches!(choice.castable, super::Source::Learned(_));
     news.write(MagicNews::Done(means.pay_and_report(
-        (caster, choice, spell),
+        (caster, choice.castable, item_def, spell),
         (power, came),
         &mut rng,
         &mut commands,
     )));
-    let learned = matches!(choice.castable, super::Source::Learned(_));
     let item = choice.castable.item();
     let spend = |commands: &mut Commands| {
         if let Some(item) = item {
@@ -233,7 +234,7 @@ pub fn cast(
         (victim, flies.then(|| flight(here.eye, to)))
     });
     let strike = Strike::new(rows, strength, Some(caster));
-    let practice = means.practice(caster, choice, spell, power);
+    let practice = means.practice(caster, item_def, spell, power);
     let recasts =
         learned && choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
     let owner_side = standings.get(owner).ok().map(|standing| standing.stance(&sides));

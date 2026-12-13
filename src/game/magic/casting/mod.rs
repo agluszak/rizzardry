@@ -219,7 +219,8 @@ fn work(
     mut commands: Commands,
 ) -> Option<(Report, Strength)> {
     let spell = content.spells.get(spell)?;
-    let powered = match means.power(caster, choice, spell, &mut rng) {
+    let item = means.item(choice.castable);
+    let powered = match means.power(caster, choice, (spell, item), &mut rng) {
         Ok(powered) => powered,
         Err(bad) => {
             means.bad_performance(caster, bad, &mut commands);
@@ -228,9 +229,13 @@ fn work(
     };
     let power = powered.power;
     let came = powered.roll(&mut rng, spell, underwater.is_some_and(|state| state.camera_sway));
-    let report =
-        means.pay_and_report((caster, choice, spell), (power, came), &mut rng, &mut commands);
-    for (skill, usage) in means.practice(caster, choice, spell, power) {
+    let report = means.pay_and_report(
+        (caster, choice.castable, item, spell),
+        (power, came),
+        &mut rng,
+        &mut commands,
+    );
+    for (skill, usage) in means.practice(caster, item, spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
     Some((report, powered.strength))

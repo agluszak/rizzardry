@@ -146,7 +146,6 @@ type RoundsFacts = (
 /// with it.
 pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
     commands.entity(left.entity).try_remove::<RoundsFacts>().try_remove::<(
-        super::other_set::OtherSet,
         Ordered,
         Fleeing,
         SpecialCooldown,

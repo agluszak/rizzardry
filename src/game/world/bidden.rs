@@ -43,19 +43,17 @@ pub struct Orders(pub std::sync::Arc<StandingOrders>);
 
 /// A body plays an animation once, by its name among the body's cycles.
 /// The screen plays it and says when it is over ([`Played`]).
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Cycle(pub String);
+#[derive(Component, Clone, Debug)]
+pub struct Cycle {
+    pub name: String,
+    pub(crate) then: Option<crate::game::npcs::story::Rows>,
+}
 
 /// An animation a body was playing has been played out.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Played {
     #[event_target]
     pub body: Entity,
-}
-
-/// An animation played out is over.
-pub(super) fn played(played: On<Played>, mut commands: Commands) {
-    commands.entity(played.body).try_remove::<Cycle>();
 }
 
 /// What a script waits for before it goes on.
@@ -298,7 +296,7 @@ pub(super) fn run(
                     break;
                 }
                 ScriptStep::Cycle { name, waits } => {
-                    commands.entity(body).insert(Cycle(name.clone()));
+                    commands.entity(body).insert(Cycle { name: name.clone(), then: None });
                     if *waits {
                         running.wait = Some(Wait::Cycle);
                     }

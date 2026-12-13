@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::{MagicChoice, Outcome, Report, Source, pay};
 use crate::content::characters::{Realm, Skill};
-use crate::content::items::UseType;
+use crate::content::items::{ItemDefinition, UseType};
 use crate::content::spells::{PowerChoice, SpellDefinition, Working};
 use crate::game::actors::{CanFight, KeepsAlchemy, Laid, Skills, UsableSkills};
 use crate::game::characters::{
@@ -104,22 +104,22 @@ pub struct Means<'w, 's> {
 impl Means<'_, '_> {
     pub(super) fn pay_and_report(
         &self,
-        (caster, choice, spell): (Entity, MagicChoice, &SpellDefinition),
+        (caster, source, item, spell): (Entity, Source, Option<&ItemDefinition>, &SpellDefinition),
         (power, outcome): (u32, Outcome),
         rng: &mut GameRng,
         commands: &mut Commands,
     ) -> Report {
-        let stamina = self.toll(caster, choice, spell, power, rng);
-        let points = match choice.castable {
-            Source::Learned(_) => spell.realm.map(|realm| (realm, spell.cost * power)),
-            _ => None,
-        };
+        let stamina = self.toll(caster, item, spell, power, rng);
+        let points = spell
+            .realm
+            .filter(|_| matches!(source, Source::Learned(_)))
+            .map(|realm| (realm, spell.cost * power));
         commands.run_system_cached_with(pay, (caster, stamina, points));
         Report {
             caster,
             spell: spell.id,
             power,
-            item: self.name(choice.castable),
+            item: item.map(|item| item.name.clone()),
             outcome,
             effect: None,
         }
@@ -142,7 +142,7 @@ impl Means<'_, '_> {
     }
 
     /// The item it is, if it is one.
-    pub fn item(&self, source: Source) -> Option<&crate::content::items::ItemDefinition> {
+    pub(super) fn item(&self, source: Source) -> Option<&ItemDefinition> {
         self.held.casts(source.item()?)
     }
 
@@ -162,6 +162,7 @@ impl Means<'_, '_> {
         caster: Entity,
         choice: MagicChoice,
         spell: &SpellDefinition,
+        item: Option<&ItemDefinition>,
     ) -> Option<Refusal> {
         let source = choice.castable;
         let known = match source {
@@ -198,8 +199,8 @@ impl Means<'_, '_> {
                 }
             }
             Source::Monster(_) if silenced => return Some(Refusal::Silenced),
-            Source::Item(item) => {
-                if let Err(why) = self.item_refusal(caster, item, context, silenced) {
+            Source::Item(entity) => {
+                if let Err(why) = self.item_refusal(caster, (entity, item), context, silenced) {
                     return Some(why);
                 }
             }
@@ -230,14 +231,14 @@ impl Means<'_, '_> {
     fn item_refusal(
         &self,
         caster: Entity,
-        item: Entity,
+        (item, casts): (Entity, Option<&ItemDefinition>),
         context: UseContext,
         silenced: bool,
     ) -> Result<(), Refusal> {
         let held = &self.held;
         let pooled = held.pooled(item);
         let there = (pooled || held.bearer(item) == Some(caster)) && held.id(item).is_some();
-        let casts = held.casts(item).filter(|_| there);
+        let casts = casts.filter(|_| there);
         if pooled && context == UseContext::Combat {
             return Err(Refusal::CannotUse);
         }
@@ -277,7 +278,7 @@ impl Means<'_, '_> {
         &self,
         caster: Entity,
         choice: MagicChoice,
-        spell: &SpellDefinition,
+        (spell, item_def): (&SpellDefinition, Option<&ItemDefinition>),
         rng: &mut GameRng,
     ) -> Result<Powered, PlayedBadly> {
         let pace = self.pace();
@@ -345,7 +346,7 @@ impl Means<'_, '_> {
             });
         }
         let item = choice.castable.item().expect("an item source");
-        let casts = self.held.casts(item).ok_or(PlayedBadly { stamina: 0, trains: None })?;
+        let casts = item_def.ok_or(PlayedBadly { stamina: 0, trains: None })?;
         let Ok(((calling, _), _, skills)) = self.users.get(caster) else {
             return Err(PlayedBadly { stamina: 0, trains: None });
         };
@@ -369,7 +370,7 @@ impl Means<'_, '_> {
             _ => casts.spell.expect("item casts a spell").power,
         };
         if power == 0 {
-            let stamina = self.toll(caster, choice, spell, 0, rng);
+            let stamina = self.toll(caster, item_def, spell, 0, rng);
             return Err(PlayedBadly { stamina, trains: casts.use_type.skill() });
         }
         let figure = match casts.use_type {
@@ -400,27 +401,28 @@ impl Means<'_, '_> {
         commands.trigger(super::Refused { caster, refusal: Refusal::PlayedBadly });
     }
 
-    pub(super) fn name(&self, castable: Source) -> Option<String> {
-        Some(self.item(castable)?.name.clone())
-    }
-
     /// What a cast tires its caster by (section 7): a member's toll scaled by
     /// what they carry, a quarter less slowed, otherwise a quarter more
     /// hasted; a monster's unscaled.
     pub fn toll(
         &self,
         caster: Entity,
-        choice: MagicChoice,
+        item: Option<&ItemDefinition>,
         spell: &SpellDefinition,
         power: u32,
         rng: &mut GameRng,
     ) -> u32 {
-        let used = self.item(choice.castable).map(|casts| casts.use_type);
-        let diseased =
-            self.casters.get(caster).is_ok_and(|(_, _, c, ..)| c.has(Condition::Diseased));
-        let toll = cost::stamina(rng, used, spell, power, diseased);
-        match (self.burdens.get(caster), self.casters.get(caster)) {
-            (Ok(burden), Ok((_, _, conditions, ..))) => {
+        let used = item.map(|casts| casts.use_type);
+        let conditions = self.casters.get(caster).ok().map(|(_, _, conditions, ..)| conditions);
+        let toll = cost::stamina(
+            rng,
+            used,
+            spell,
+            power,
+            conditions.is_some_and(|c| c.has(Condition::Diseased)),
+        );
+        match (self.burdens.get(caster), conditions) {
+            (Ok(burden), Some(conditions)) => {
                 let slowed = conditions.has(Condition::Slowed);
                 burden.load.scale_fatigue(toll, slowed, self.laid.for_actor(caster).stride > 0.0)
             }
@@ -434,11 +436,11 @@ impl Means<'_, '_> {
     pub fn practice(
         &self,
         caster: Entity,
-        choice: MagicChoice,
+        item: Option<&ItemDefinition>,
         spell: &SpellDefinition,
         power: u32,
     ) -> Vec<(Skill, u32)> {
-        let used = self.item(choice.castable).map(|casts| casts.use_type);
+        let used = item.map(|casts| casts.use_type);
         self.trained.get(caster).map_or_else(
             |_| Vec::new(),
             |(calling, training, usable)| {

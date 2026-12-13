@@ -258,8 +258,15 @@ pub enum Unable {
 /// The Locks & Traps level of a member who can act, if they have the skill
 /// to use: one whose calling opens it to them, or who has a level in it
 /// (retail `GetPartySlotLocksTrapsLevel`).
-pub fn lock_skill(may_use: bool, level: u32) -> Option<u32> {
-    (may_use || level > 0).then_some(level)
+pub fn lock_skill(
+    calling: &Calling,
+    abilities: &Abilities,
+    skills: &Skills,
+    can_act: bool,
+) -> Option<u32> {
+    let skill = Skill::LocksAndTraps;
+    let level = skills[skill];
+    (can_act && (skill_available(calling, abilities, skill) || level > 0)).then_some(level)
 }
 
 /// A member's chance in 100 to inspect a trap, or to disarm one of its
@@ -398,10 +405,7 @@ fn work(
     let busy = !entering.is_empty() || battle.is_some();
     let skill = |actor| {
         let (calling, abilities, skills, _, _, can_act) = members.get(actor).ok()?;
-        lock_skill(
-            can_act && skill_available(calling, abilities, Skill::LocksAndTraps),
-            skills[Skill::LocksAndTraps],
-        )
+        lock_skill(calling, abilities, skills, can_act)
     };
     match (action, &mut interaction.work) {
         (Action::Pick { actor, tumbler }, Work::Picking(picking)) if !busy => {
@@ -435,7 +439,7 @@ fn work(
             news.write(LockNews::Tumbler { dropped });
             if picking.tumblers.iter().all(|pin| pin.raised()) {
                 news.write(LockNews::Picked);
-                commands.run_system_cached_with(overcome, attempt);
+                overcome(attempt, device, &mut commands);
             }
         }
         (Action::Force(member), Work::Picking(picking)) if !busy => {
@@ -449,7 +453,7 @@ fn work(
             vitals.tire(FORCE_STAMINA);
             if rng.below(100) < chance {
                 news.write(LockNews::Forced { member });
-                commands.run_system_cached_with(overcome, attempt);
+                overcome(attempt, device, &mut commands);
             } else {
                 news.write(LockNews::NotForced { member });
             }
@@ -478,7 +482,7 @@ fn work(
                 news.write(LockNews::ComponentDisarmed { member: actor, component });
                 if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
                     news.write(LockNews::Disarmed { trap: kind_id });
-                    commands.run_system_cached_with(overcome, attempt);
+                    overcome(attempt, device, &mut commands);
                 }
             } else {
                 let chance = trap.inspection_chance(Some(skill), grade, *setting);
@@ -568,7 +572,7 @@ pub(crate) fn cast_at(
     let caster = report.caster;
     let (outcome, level) = (report.outcome, workings::level(strength));
     told.write(MagicNews::Done(report));
-    let (mut interaction, device) = attempts.get_mut(attempt)?;
+    let (mut interaction, &AttemptOn(device)) = attempts.get_mut(attempt)?;
     if outcome == Outcome::Fizzled {
         return Ok(());
     }
@@ -588,14 +592,14 @@ pub(crate) fn cast_at(
             news.write(LockNews::Tumbler { dropped });
             if picking.tumblers.iter().all(|pin| pin.raised()) {
                 news.write(LockNews::Picked);
-                commands.run_system_cached_with(overcome, attempt);
+                overcome(attempt, device, &mut commands);
             }
         }
         Work::Disarming(_) => {
-            let Some((trap, grade)) = guards.get(device.0)?.trap() else { return Ok(()) };
+            let Some((trap, grade)) = guards.get(device)?.trap() else { return Ok(()) };
             if workings::disarms(&mut rng, level, grade, outcome) {
                 news.write(LockNews::Disarmed { trap });
-                commands.run_system_cached_with(overcome, attempt);
+                overcome(attempt, device, &mut commands);
             } else {
                 commands.run_system_cached_with(sprung, (attempt, Some(caster)));
             }
@@ -619,10 +623,12 @@ fn sprung(
     mut commands: Commands,
 ) -> Result {
     // Only a trap being disarmed is sprung by the attempt.
-    let (DeviceInteraction { work: Work::Disarming(_) }, device) = attempts.get(attempt)? else {
+    let (DeviceInteraction { work: Work::Disarming(_) }, &AttemptOn(device)) =
+        attempts.get(attempt)?
+    else {
         return Ok(());
     };
-    let Some((trap, grade)) = guards.get(device.0)?.trap() else { return Ok(()) };
+    let Some((trap, grade)) = guards.get(device)?.trap() else { return Ok(()) };
     let living =
         roster.iter().filter(|&member| vitals.get(member).is_ok_and(|v| !v.is_dead())).collect();
     let (destroyed, strike, victims) =
@@ -630,7 +636,7 @@ fn sprung(
     crate::game::magic::landed::instant(&mut commands, strike, victims);
     news.write(LockNews::Sprung { trap, destroyed });
     if destroyed {
-        commands.run_system_cached_with(overcome, attempt);
+        overcome(attempt, device, &mut commands);
     } else {
         commands.entity(attempt).despawn();
     }
@@ -638,20 +644,19 @@ fn sprung(
 }
 
 /// Clear the barrier before running the device again.
-fn overcome(
-    In(attempt): In<Entity>,
-    attempts: Query<&AttemptOn>,
-    mut doors: Query<&mut DoorState>,
-    mut commands: Commands,
-) -> Result {
-    let &AttemptOn(device) = attempts.get(attempt)?;
-    commands.entity(attempt).despawn();
-    commands.entity(device).remove::<Guarded>();
-    if let Ok(mut door) = doors.get_mut(device) {
-        door.locked = false;
-    }
-    commands.trigger(super::triggers::Activate { device, by: super::triggers::By::Level });
-    Ok(())
+fn overcome(attempt: Entity, device: Entity, commands: &mut Commands) {
+    commands.queue(move |world: &mut World| {
+        if let Some(&AttemptOn(on)) = world.get::<AttemptOn>(attempt)
+            && on == device
+        {
+            world.despawn(attempt);
+            world.entity_mut(device).remove::<Guarded>();
+            if let Some(mut door) = world.get_mut::<DoorState>(device) {
+                door.locked = false;
+            }
+            world.trigger(super::triggers::Activate { device, by: super::triggers::By::Level });
+        }
+    });
 }
 
 /// The device attempt magic may be aimed at now: the one under way, unless

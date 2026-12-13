@@ -16,11 +16,6 @@ use crate::game::inventory::EquipSlot;
 use crate::game::inventory::weapon_sets::{SwapNews, SwapsWeaponSets, held};
 use crate::game::items::{Cursed, ItemNews, Items};
 
-/// A member waiting for their arms to follow the weapon set they swapped
-/// to, to strike again as they meant to.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct OtherSet(pub Fights);
-
 /// The fight's own swap left the stored set in use: it swaps back as the
 /// fight ends (retail `weapon_swap_pending`).
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -59,7 +54,7 @@ pub(super) fn found(
 /// A member's strike found nobody. One whose eye missed someone it could
 /// have struck is done. With the set swapped to, the sets swap back. One
 /// Turncoat holds, or with the fight's swap on, who has weapons to swap and
-/// no curse holding one in use, swaps and waits for their arms. One
+/// no curse holding one in use, swaps and retries with the new arms. One
 /// Turncoat holds who can strike nobody loses the action (interrupt 10).
 pub(super) fn nobody(
     In((actor, fights, evaded, with_other)): In<(Entity, Fights, bool, bool)>,
@@ -87,7 +82,23 @@ pub(super) fn nobody(
         && !held(&items, &curses, actor, vitals)
     {
         commands.trigger(SwapsWeaponSets { member: actor, told: false });
-        commands.entity(actor).insert(OtherSet(fights));
+        commands.queue(move |world: &mut World| -> Result {
+            // Let the changed gear settle before attempting the same strike.
+            crate::game::actors::settle(world);
+            if !world.contains_resource::<Battle>()
+                || world.get::<super::Combatant>(actor).is_none()
+            {
+                return Ok(());
+            }
+            if world
+                .get::<Conditions>(actor)
+                .is_some_and(|conditions| conditions.has(Condition::Turncoat))
+            {
+                let () = world.run_system_cached_with(super::turn::take_up_attacks, actor)?;
+            }
+            let () = world.run_system_cached_with(strike_with, (actor, fights, true))?;
+            Ok(())
+        });
         return Ok(());
     }
     if turned {
@@ -96,25 +107,6 @@ pub(super) fn nobody(
     }
     super::turn::finish(&mut commands, actor);
     Ok(())
-}
-
-/// Once a member's arms follow the set swapped to, they strike again. One
-/// Turncoat holds takes up their attacks anew with it (retail
-/// `PrepareCharacterAttacks`, `Combat.cpp:2224`); the fight's own swap
-/// strikes with the attacks taken up (retail only recomputes the hands,
-/// `RefreshAfterItemRecordChange`). Either way the weapons changed, so a
-/// later moment of the round is lost (retail `alternate_hand`, `:2156`).
-pub fn strike_with_other_set(
-    waiting: Query<(Entity, &OtherSet, &Conditions)>,
-    mut commands: Commands,
-) {
-    for (member, &OtherSet(fights), conditions) in &waiting {
-        commands.entity(member).remove::<OtherSet>();
-        if conditions.has(Condition::Turncoat) {
-            commands.run_system_cached_with(super::turn::take_up_attacks, member);
-        }
-        commands.run_system_cached_with(strike_with, (member, fights, true));
-    }
 }
 
 /// As the fight ends, the fight's swap is undone for each living member it

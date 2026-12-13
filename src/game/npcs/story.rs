@@ -159,7 +159,7 @@ pub enum Reading {
 }
 
 /// Authored consequences are immutable, even when held by a running scene.
-pub(super) type Rows = std::sync::Arc<[Consequence]>;
+pub(crate) type Rows = std::sync::Arc<[Consequence]>;
 
 /// Something that setting a fact sets off (retail `HandleFactChange`): a
 /// row of `assets/tables/facts.ron`, where each kind is described. A row is
@@ -497,7 +497,7 @@ fn unfold<'a>(
 pub(super) struct Bodies<'w, 's> {
     conditions: Query<'w, 's, &'static mut crate::game::characters::Conditions, With<Monster>>,
     places: Places<'w, 's>,
-    party: Single<'w, 's, Entity, With<PartyBody>>,
+    party: Option<Single<'w, 's, Entity, With<PartyBody>>>,
     monsters: Query<'w, 's, (Entity, &'static Monster)>,
     commands: Commands<'w, 's>,
 }
@@ -516,7 +516,9 @@ impl Bodies<'_, '_> {
                 }
                 Consequence::Body(BodyAct::BodyFacesParty) => {
                     let from = self.places.of(body).feet;
-                    if let Some(turned) = facing(from, self.places.of(*self.party).feet) {
+                    if let Some(party) = &self.party
+                        && let Some(turned) = facing(from, self.places.of(**party).feet)
+                    {
                         self.commands.entity(body).insert(Rotation(turned));
                     }
                 }
@@ -580,22 +582,13 @@ fn befalls_if(
     }
 }
 
-/// What is to follow an animation a body plays, once it has been played
-/// out.
-#[derive(Component, Clone, Debug)]
-pub struct After(Rows);
-
-/// An animation has been played out: what was to follow it does.
-pub(super) fn follows_cycle(
-    played: On<Played>,
-    after: Query<Option<&After>>,
-    mut bodies: Bodies,
-) -> Result {
-    if let Some(After(rows)) = after.get(played.body)? {
-        bodies.commands.entity(played.body).try_remove::<After>();
+/// Complete the animation and carry out its own continuation.
+pub(super) fn follows_cycle(played: On<Played>, cycles: Query<&Cycle>, mut bodies: Bodies) {
+    let Ok(cycle) = cycles.get(played.body) else { return };
+    bodies.commands.entity(played.body).try_remove::<Cycle>();
+    if let Some(rows) = &cycle.then {
         bodies.befall(played.body, rows);
     }
-    Ok(())
 }
 
 /// The story has something to say of a death (retail `MonsterKilled`,
@@ -836,13 +829,7 @@ fn leave_item(
 /// The body plays one cycle; a scripted continuation is attached to it.
 fn show(commands: &mut Commands, body: Option<Entity>, cycle: String, then: Option<Rows>) {
     if let Some(body) = body {
-        let mut body = commands.entity(body);
-        let cycle = Cycle(cycle);
-        if let Some(rows) = then {
-            body.insert((cycle, After(rows)));
-        } else {
-            body.insert(cycle);
-        }
+        commands.entity(body).insert(Cycle { name: cycle, then });
     }
 }
 

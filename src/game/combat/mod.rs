@@ -93,13 +93,6 @@ impl Plugin for CombatPlugin {
                     .after(crate::game::party::body::turn_party)
                     .before(bevy_tnua::TnuaUserControlsSystems),
             )
-            .add_systems(
-                FixedUpdate,
-                other_set::strike_with_other_set
-                    .after(crate::game::actors::settle)
-                    .run_if(resource_exists::<Battle>)
-                    .run_if(crate::game::world::level::level_active),
-            )
             // The party walks on the fixed step; its move is measured on
             // every step, once physics has moved it, so how frames batch
             // those steps changes neither the ground counted nor where the
@@ -529,7 +522,6 @@ fn next_moment(
     turns: Query<&turn::NextMoment>,
     in_flight: Query<(), With<crate::game::hits::Deed>>,
     moving: Query<(), With<approach::CombatMove>>,
-    swapping: Query<(), With<other_set::OtherSet>>,
     mut news: MessageWriter<CombatNews>,
 ) {
     let Some((fight, mut round, mut party_move, pause, combatants)) = fight.map(Single::into_inner)
@@ -541,7 +533,6 @@ fn next_moment(
         || !pause.0.is_finished()
         || !in_flight.is_empty()
         || !moving.is_empty()
-        || !swapping.is_empty()
         || matches!(*party_move, PartyMove::Moving { .. })
     {
         return;
