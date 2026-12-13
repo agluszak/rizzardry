@@ -15,7 +15,7 @@ pub mod time;
 pub use armour::{
     Against, Armour, ArmourPart, ArmourParts, HitPlace, HitPlaces, VulnerableFromBehind,
 };
-pub use fitness::{CanAct, CanFight, Lucid, Settle, Written, settle};
+pub use fitness::{CanAct, CanFight, Settle, Written, settle};
 pub use place::{Hidden, Place, Places};
 pub use sources::*;
 pub use spells::{Enchantment, Laid, Laying};

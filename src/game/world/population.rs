@@ -416,7 +416,11 @@ pub fn spawn_group(
     navigation: (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
     mut member_added: impl FnMut(&mut EntityCommands),
 ) -> Entity {
-    let group = commands.spawn((MonsterGroup { set, ..default() }, LevelOwned(root))).id();
+    let mut group = commands.spawn((MonsterGroup::default(), LevelOwned(root)));
+    if let Some(set) = set {
+        group.insert(set);
+    }
+    let group = group.id();
     let (navigation, configs) = navigation;
     for member in members {
         member_added(&mut member.spawn(

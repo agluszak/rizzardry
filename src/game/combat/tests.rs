@@ -20,7 +20,7 @@ use crate::game::magic::reach::Aim;
 use crate::game::party::body::{PartyBody, PartyMovement};
 use crate::game::party::roster;
 use crate::game::time::GameClock;
-use crate::game::world::hostility::{Side, Stance};
+use crate::game::world::hostility::{Allegiance, Stance};
 use crate::game::world::identify::{GroupMember, Identified, MonsterGroup};
 use crate::game::world::level::Level;
 use crate::game::world::navigation::{Walker, WalkerMotionConfig};
@@ -94,6 +94,16 @@ fn app() -> (App, Entity, Entity) {
     (app, party, member)
 }
 
+fn own_side(world: &mut World, actor: Entity) -> Stance {
+    use crate::game::world::hostility::{Allegiances, Sides};
+    use bevy::ecs::system::RunSystemOnce;
+    world
+        .run_system_once(move |actors: Query<Allegiances>, sides: Sides| {
+            sides.own(&actors.get(actor).unwrap())
+        })
+        .unwrap()
+}
+
 fn monster(world: &mut World, battle: Entity, distance: f32) -> Entity {
     let group = world.spawn(MonsterGroup::default()).id();
     monster_in(world, battle, distance, group)
@@ -112,7 +122,13 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
             Vitals::full(20, 100),
             crate::game::actors::Frame { health: 20, stamina: 100 },
             Transform::from_xyz(0.0, 0.0, distance),
-            Side::new(Stance::Hostile),
+            Allegiance {
+                faction: crate::game::factions::UNALIGNED,
+                disposition: Disposition::Hostile,
+                npc: false,
+                grudge: 0,
+                offence: None,
+            },
             Walker { speed: 1.0, float_height: 0.0 },
             Combatant(battle),
             GroupMember(group),
@@ -147,13 +163,7 @@ fn engage(world: &mut World) {
     use crate::game::combat::monster::sight;
     world.run_system_cached(sight::look).unwrap();
     world.run_system_cached(sight::reinforce).unwrap();
-    world.run_system_cached(engage::turn_by_radius).unwrap();
-    world.run_system_cached(engage::come_in_provoked).unwrap();
-    match world.query_filtered::<(), With<Battle>>().iter(world).next() {
-        Some(()) => world.run_system_cached(engage::join).unwrap(),
-        None => world.run_system_cached(engage::look_to_open).unwrap(),
-    }
-    world.run_system_cached(engage::open_battle).unwrap();
+    engage::engage(world).unwrap();
 }
 
 fn refresh(world: &mut World) {
@@ -391,7 +401,7 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
         ));
         world.trigger(Stand { group, stance: Some(Stance::Neutral) });
         world.flush();
-        assert_eq!(world.get::<Side>(foe).unwrap().own(), Stance::Neutral);
+        assert_eq!(own_side(world, foe), Stance::Neutral);
         (foe, group)
     };
     // Under Turncoat, or dead, it provokes nobody.
@@ -402,13 +412,13 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
         .afflict(Condition::Turncoat, Lasting::Rounds(5));
     world.trigger(Provocation { monster: turned });
     world.flush();
-    assert_eq!(world.get::<Side>(turned).unwrap().own(), Stance::Neutral);
+    assert_eq!(own_side(world, turned), Stance::Neutral);
     engage(world);
     assert!(world.get::<Combatant>(turned).is_none());
     let (foe, _) = neutral(world);
     world.trigger(Provocation { monster: foe });
     world.flush();
-    assert_eq!(world.get::<Side>(foe).unwrap().own(), Stance::Hostile);
+    assert_eq!(own_side(world, foe), Stance::Hostile);
     // Engagement looks at it the same step: the provoked hostile group
     // enters, far off as it is, which nothing else brings it to do.
     engage(world);
@@ -858,7 +868,7 @@ fn a_lure_holds_a_monster_failing_its_save_and_outside_a_fight_its_group() {
 #[test]
 fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     use crate::game::magic::pointcasts::SummonedBy;
-    use crate::game::world::hostility::Allegiances;
+    use crate::game::world::hostility::{Sides, StandingBody};
     use crate::game::world::population::MonsterBodies;
     let (mut app, _, member) = app();
     let world = app.world_mut();
@@ -887,11 +897,19 @@ fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
         "{news:?}"
     );
     refresh(world);
-    let mut summoned = world.query::<(Entity, &SummonedBy, &Combatant, Allegiances)>();
-    let answered: Vec<_> = summoned
-        .iter(world)
-        .map(|(elemental, by, fighting, standing)| (elemental, by.0, fighting.0, standing.stance()))
-        .collect();
+    use bevy::ecs::system::RunSystemOnce;
+    let answered = world
+        .run_system_once(
+            |summoned: Query<(Entity, &SummonedBy, &Combatant, StandingBody)>, sides: Sides| {
+                summoned
+                    .iter()
+                    .map(|(elemental, by, fighting, standing)| {
+                        (elemental, by.0, fighting.0, standing.stance(&sides))
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
     let [(_, by, fighting, stance)] = answered.as_slice() else { panic!("{answered:?}") };
     assert_eq!((*by, *fighting, *stance), (member, fight, Stance::Friendly));
     let news = cast_at_spot(world, member, SpellId::SUMMON_ELEMENTAL, at);

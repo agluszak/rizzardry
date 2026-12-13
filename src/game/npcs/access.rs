@@ -32,7 +32,8 @@ pub struct NpcActors<'w, 's> {
         ),
         With<Monster>,
     >,
-    sides: Query<'w, 's, &'static hostility::Side>,
+    allegiances: Query<'w, 's, hostility::Allegiances>,
+    groups: Query<'w, 's, &'static hostility::SetStance>,
     members: Query<'w, 's, &'static Vitals, With<PartyMember>>,
     levels: Query<'w, 's, (Entity, &'static Level), With<InPlay>>,
     pub content: If<Res<'w, Catalogs>>,
@@ -79,7 +80,7 @@ impl NpcActors<'_, '_> {
     pub fn in_party(&self, person: Entity) -> bool {
         self.member(person).is_some()
     }
-    pub fn available(&self, person: Entity) -> bool {
+    pub fn available(&self, person: Entity, factions: &crate::game::factions::Factions) -> bool {
         let (_, _, spoken_for) = self.persons.get(person).expect("a person");
         if let Some(member) = self.member(person) {
             return !self.members.get(member).expect("a member").is_dead();
@@ -90,7 +91,8 @@ impl NpcActors<'_, '_> {
             return true;
         }
         let Some(body) = self.active_body(person) else { return false };
-        self.sides.get(body).expect("a body").own() != Stance::Hostile
+        hostility::own(&self.allegiances.get(body).expect("a body"), &self.groups, Some(factions))
+            != Stance::Hostile
     }
     pub fn turned(&self, person: Entity) -> bool {
         self.active_body(person).is_some_and(|body| {

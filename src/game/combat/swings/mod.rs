@@ -35,7 +35,7 @@ use crate::game::npcs::Embodies;
 use crate::game::party::formation::Formation;
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Allegiances, Provocation, Stance};
+use crate::game::world::hostility::{self, Provocation, Sides, Stance, StandingBody};
 use crate::game::world::navigation::Walker;
 use crate::game::world::obstacles::WorldObstacles;
 
@@ -197,8 +197,9 @@ pub(super) fn begin(
 fn seek(
     In((actor, seeks, fellows, fights)): In<(Entity, Stance, bool, Fights)>,
     mut commands: Commands,
-    actors: Query<(Allegiances, Has<Ordered>)>,
-    candidates: Query<(&Vitals, Allegiances, &Skills, &Conditions, Option<&Arms>)>,
+    actors: Query<(StandingBody, Has<Ordered>)>,
+    sides: Sides,
+    candidates: Query<(&Vitals, StandingBody, &Skills, &Conditions, Option<&Arms>)>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     roster: Single<&PartyRoster>,
     mut weapons: Query<(Option<&mut AttacksLeft>, &Arms)>,
@@ -223,7 +224,9 @@ fn seek(
         .filter(|&entity| entity != actor)
     {
         let (their, theirs, skills, ailing, arms) = candidates.get(other)?;
-        if their.is_dead() || hostility::between(standing.standing(), theirs.standing()) != seeks {
+        if their.is_dead()
+            || hostility::between(standing.standing(&sides), theirs.standing(&sides)) != seeks
+        {
             continue;
         }
         let stealth = skills[Skill::Stealth];
@@ -334,11 +337,12 @@ fn wait(In(actor): In<Entity>, mut commands: Commands) {
 #[allow(clippy::type_complexity)]
 fn close_in(
     In((actor, nearest)): In<(Entity, Option<Entity>)>,
+    sides: Sides,
     mut commands: Commands,
     laid: Laid,
     actors: Query<(
         (Has<Moved>, Option<&Walker>, &Nature, &Conditions),
-        (&Arms, Allegiances, &Vitals),
+        (&Arms, StandingBody, &Vitals),
     )>,
     living: Query<(), With<Vitals>>,
     places: Places,
@@ -354,7 +358,7 @@ fn close_in(
     let at = places.of(actor);
     let walks = !vitals.is_dead() && walker.speed > 0.0;
     let reach = furthest.longest().unwrap_or(crate::content::species::Reach::Touch);
-    let goal = match standing.stance() {
+    let goal = match standing.stance(&sides) {
         Stance::Friendly => nearest.filter(|_| walker.speed > 0.0).map(MoveGoal::Attack),
         Stance::Hostile => roster
             .iter()
@@ -565,13 +569,14 @@ fn aim_swing(
 /// share by level for one who fights blind; then the attacker's difficulty.
 #[derive(SystemParam)]
 struct AimSwing<'w, 's> {
+    sides: Sides<'w, 's>,
     attackers: Query<
         'w,
         's,
         (
             &'static Vitals,
             &'static Attributes,
-            Allegiances,
+            StandingBody,
             (&'static Traits, Option<&'static Calling>, &'static Mastery),
             &'static Conditions,
         ),
@@ -630,7 +635,7 @@ impl AimSwing<'_, '_> {
             (calling.is_some() && traits.has(Trait::EffectiveWhileBlind)).then_some(mastery.0);
         let capped = |figure| {
             let blinded = attack::blind_cap(figure, blind, blind_mastery);
-            difficulty.scale(blinded, standing.stance())
+            difficulty.scale(blinded, standing.stance(&self.sides))
         };
         let aim = capped(aim);
         let fumble_odds = capped(base);
@@ -775,8 +780,9 @@ fn aim_bonus(spells: i32, conditions: &Conditions) -> i32 {
 /// A near miss can be blocked; a hit rolls its location and penetration.
 #[derive(SystemParam)]
 struct Contact<'w, 's> {
+    sides: Sides<'w, 's>,
     attackers:
-        Query<'w, 's, (&'static Conditions, &'static Vitals, &'static Attributes, Allegiances)>,
+        Query<'w, 's, (&'static Conditions, &'static Vitals, &'static Attributes, StandingBody)>,
     victims: Query<
         'w,
         's,
@@ -849,7 +855,7 @@ impl Contact<'_, '_> {
                 - tired
                 - 5 * at_place
                 + attack::agility_difference(agility.agility(), their_agility.agility()),
-            standing.stance(),
+            standing.stance(&self.sides),
         );
         let aside =
             attack::turned_aside(with.mode, laid.for_actor(victim).missiles, rng.below(100));

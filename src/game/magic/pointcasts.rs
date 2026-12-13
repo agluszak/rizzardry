@@ -21,7 +21,7 @@ use crate::game::{
     rng::GameRng,
     time::{AGING_TICK_MS, GameClock},
     world::{
-        hostility::{Allegiances, SetStance, Stance},
+        hostility::{SetStance, Sides, Stance, StandingBody},
         identify::{GroupMember, GroupMembers},
         level::{Level, LevelOwned},
         navigation::{LevelNavigation, WalkerMotionConfig},
@@ -143,10 +143,11 @@ pub(super) fn lure(
 #[allow(clippy::type_complexity)]
 pub fn calls(
     set: On<Add<Lure>>,
+    sides: Sides,
     lures: Query<(&Lure, &Transform, &LevelOwned)>,
     others: Query<Entity, With<Lure>>,
     minds: Query<(
-        Allegiances,
+        StandingBody,
         Has<CanFight>,
         &Conditions,
         &crate::game::actors::Level,
@@ -187,7 +188,7 @@ pub fn calls(
         let (standing, can_fight, conditions, level, resistances, species, member) =
             minds.get(monster)?;
         let here = pose.translation();
-        let put_to_test = standing.stance() == Stance::Hostile
+        let put_to_test = standing.stance(&sides) == Stance::Hostile
             && !influence.is_some_and(|held| held.response == Response::Resisted)
             && can_fight
             && !conditions.has(Condition::Blind)
@@ -218,14 +219,22 @@ pub fn calls(
 }
 
 /// Summon Elemental, once paid for and rolled, short of a fizzle: an
-/// elemental answers the summoner at the spot ([`Answers`]), its element
+/// elemental answers the summoner at the spot, its element
 /// weighted by the summoner's realm skills (none of fire under water), its
 /// tier by the power, friendly unless the summoning backfired.
 pub(super) fn summon(
     In((at, report, strength)): In<(Vec3, Report, Strength)>,
     mut commands: Commands,
     realm_skills: Query<&Skills, With<Calling>>,
-    level: Single<&LevelState, With<InPlay>>,
+    level: Single<(Entity, &LevelState, &MonsterBodies, &LevelNavigation), With<InPlay>>,
+    battle: Single<Entity, With<Battle>>,
+    mut laying: crate::game::actors::Laying,
+    (spells, body_assets, mut configs): (
+        Res<Catalogs>,
+        Res<Assets<MonsterBody>>,
+        ResMut<Assets<WalkerMotionConfig>>,
+    ),
+    clock: Res<GameClock>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
@@ -239,41 +248,8 @@ pub(super) fn summon(
         [Skill::FireMagic, Skill::WaterMagic, Skill::AirMagic, Skill::EarthMagic]
             .map(|skill| skills[skill])
     });
-    let summoned = workings::summon(&mut rng, skills, level.camera_sway, outcome, strength);
-    commands.trigger(Answers { caster, at, summoned, strength });
-}
-
-/// An elemental answers a summoner, at a spot, by the strength of the cast.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Answers {
-    #[event_target]
-    pub caster: Entity,
-    pub at: Vec3,
-    pub summoned: workings::Summoned,
-    pub strength: super::Strength,
-}
-
-/// The elemental that answers is made at the spot as a group of one of the
-/// level's, joins the fight and lasts no longer than it; Power Cast may lay
-/// its element's buff on it, by the same rules of slot and duration as the
-/// spell itself.
-#[allow(clippy::type_complexity)]
-pub fn answer(
-    answers: On<Answers>,
-    mut commands: Commands,
-    level: Single<(Entity, &MonsterBodies, &LevelNavigation), With<InPlay>>,
-    battle: Single<Entity, With<Battle>>,
-    mut laying: crate::game::actors::Laying,
-    (spells, body_assets, mut configs): (
-        Res<Catalogs>,
-        Res<Assets<MonsterBody>>,
-        ResMut<Assets<WalkerMotionConfig>>,
-    ),
-    clock: Res<GameClock>,
-    mut rng: ResMut<GameRng>,
-) {
-    let Answers { caster, at, summoned, strength } = *answers;
-    let (root, level_bodies, navigation) = *level;
+    let (root, state, level_bodies, navigation) = *level;
+    let summoned = workings::summon(&mut rng, skills, state.camera_sway, outcome, strength);
     let battle = *battle;
     let kind = &spells.species[summoned.species];
     let body = level_bodies.get(summoned.species, &body_assets).unwrap();

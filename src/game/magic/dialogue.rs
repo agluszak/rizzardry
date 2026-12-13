@@ -17,7 +17,7 @@ use crate::game::npcs::Npc;
 use crate::game::npcs::People;
 use crate::game::npcs::conversation::{Continue, Conversation, Script};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::Allegiances;
+use crate::game::world::hostility::{Sides, StandingBody};
 use crate::game::world::level::{InPlay, LevelOwned};
 use crate::game::world::population::Monster;
 use bevy::prelude::*;
@@ -51,8 +51,9 @@ pub(super) fn cast(
     In((body, mut report, strength, mindread)): In<(Entity, Report, super::Strength, bool)>,
     conversation: Single<(Entity, &mut Conversation, &mut Script)>,
     mut speakers: Query<&mut Npc>,
-    minds: Query<(&Level, &Resistances, &Attributes, Allegiances)>,
+    minds: Query<(&Level, &Resistances, &Attributes, StandingBody)>,
     difficulty: Res<Difficulty>,
+    sides: Sides,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
     mut commands: Commands,
@@ -67,7 +68,7 @@ pub(super) fn cast(
         *difficulty,
         (level.0, resistances.realms[Realm::Mental]),
         (attributes[Attribute::Senses], attributes[Attribute::Intelligence]),
-        standing.stance(),
+        standing.stance(&sides),
         (conversation.charm(), npc.mindread_refusals),
     );
     npc.mindread_refusals = spoken.refusals;

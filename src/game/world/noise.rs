@@ -55,9 +55,10 @@ pub struct Investigating;
 /// mind is passed over (retail `AlertMonsterGroupsToNoise`).
 pub(super) fn hear(
     noise: On<Noise>,
+    sides: super::hostility::Sides,
     groups: Query<Option<&Heard>, With<MonsterGroup>>,
     leaders: Query<(
-        (&Leads, &Monster, &Position, &crate::game::world::hostility::Side),
+        (&Leads, &Monster, &Position, crate::game::world::hostility::Allegiances),
         Option<&Orders>,
         Has<Combatant>,
     )>,
@@ -69,7 +70,7 @@ pub(super) fn hear(
         let Ok(heard) = groups.get(group) else { continue };
         let deaf = orders.is_some_and(|Orders(orders)| orders.deaf);
         let passes = match noise.to {
-            Hearers::Hostile => side.own() != Stance::Hostile,
+            Hearers::Hostile => sides.own(&side) != Stance::Hostile,
             Hearers::All => fighting,
         };
         if deaf || passes {

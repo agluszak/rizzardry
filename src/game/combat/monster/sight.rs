@@ -9,7 +9,7 @@ use crate::content::characters::{Attribute, Trait};
 use crate::game::actors::{Attributes, CanFight, Hidden, Laid, Level, Nature, Places, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::party::roster::{Party, PartyRoster};
-use crate::game::world::hostility::{Side, Stance};
+use crate::game::world::hostility::{Allegiances, Sides, Stance};
 use crate::game::world::level::PlayedLevel;
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::{Monster, Temper};
@@ -143,9 +143,10 @@ pub fn look(
 /// hostiles fighting stand.
 #[allow(clippy::type_complexity)]
 pub fn reinforce(
+    sides: Sides,
     monsters: Query<(Entity, &Temper, Has<InPartyView>, Has<Reinforces>), With<Monster>>,
     fighting: Query<
-        (Entity, &Vitals, &Side),
+        (Entity, &Vitals, Allegiances),
         (With<InPartyView>, With<crate::game::combat::Combatant>),
     >,
     party: Single<Entity, With<Party>>,
@@ -154,7 +155,7 @@ pub fn reinforce(
 ) {
     let hostiles: Vec<Entity> = fighting
         .iter()
-        .filter(|(_, vitals, side)| !vitals.is_dead() && side.own() == Stance::Hostile)
+        .filter(|(_, vitals, side)| !vitals.is_dead() && sides.own(side) == Stance::Hostile)
         .map(|(hostile, ..)| hostile)
         .collect();
     let party_gap = |body| places.gap(body, *party);

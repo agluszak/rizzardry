@@ -22,11 +22,6 @@ pub struct Placed {
     placed: Or<(With<PartyMember>, With<LevelOwned>)>,
 }
 
-/// In its right mind: able to look, keep watch or identify (retail
-/// `highest_condition < INSANE`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Lucid;
-
 /// Able to act outside a combat round, such as to search, trade or rest
 /// (retail `highest_condition < TURNCOAT`).
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -36,11 +31,6 @@ pub struct CanAct;
 /// `highest_condition < ASLEEP`).
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct CanFight;
-
-/// Alive and not taken away (retail `highest_condition < DEAD`): time
-/// passes for it.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Present;
 
 /// The schedule that settles what follows from a body's numbers and what
 /// it is made from, in order. [`settle`] runs it before the frame's rules
@@ -75,7 +65,7 @@ pub(super) fn plugin(app: &mut App) {
             figures::maxima,
             (figures::resistances, figures::reduction, figures::mending),
             figures::initiative,
-            (judge, super::time::tend, super::time::let_go),
+            (judge, super::time::let_go),
         )
             .chain()
             .in_set(Written),
@@ -139,18 +129,16 @@ fn settle_vitals(
 #[allow(clippy::type_complexity)]
 fn judge(
     bodies: Query<
-        (Entity, &Vitals, &Conditions, (Has<Lucid>, Has<CanAct>, Has<CanFight>, Has<Present>)),
+        (Entity, &Vitals, &Conditions, Has<CanAct>, Has<CanFight>),
         (Or<(Changed<Vitals>, Changed<Conditions>)>, Placed),
     >,
     mut commands: Commands,
 ) {
-    for (body, vitals, conditions, (lucid, acts, fights, present)) in &bodies {
+    for (body, vitals, conditions, acts, fights) in &bodies {
         let fit = |below| !vitals.is_dead() && conditions.below(below);
         let mut body = commands.entity(body);
-        mark::<Lucid>(&mut body, lucid, fit(Condition::Insane));
         mark::<CanAct>(&mut body, acts, fit(Condition::Turncoat));
         mark::<CanFight>(&mut body, fights, fit(Condition::Asleep));
-        mark::<Present>(&mut body, present, fit(Condition::Missing));
     }
 }
 

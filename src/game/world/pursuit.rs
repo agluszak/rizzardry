@@ -34,6 +34,7 @@ pub struct Charging;
 /// Each group notes when it sees the party, and its hostile members charge
 /// while the sighting is recent; the rest stop.
 pub(super) fn charge(
+    sides: super::hostility::Sides,
     groups: Query<(Entity, &GroupMembers, Option<&SawParty>), With<MonsterGroup>>,
     mut walkers: Query<(&mut AgentTarget3d, Has<Charging>), (With<Monster>, Without<Combatant>)>,
     eyesight: crate::game::combat::monster::sight::Eyesight,
@@ -44,7 +45,7 @@ pub(super) fn charge(
         &crate::game::characters::Vitals,
         &crate::game::characters::Conditions,
         Has<crate::game::actors::CanFight>,
-        &crate::game::world::hostility::Side,
+        crate::game::world::hostility::Allegiances,
     )>,
     clock: Res<GameClock>,
     conversations: Query<(), With<Conversation>>,
@@ -71,7 +72,7 @@ pub(super) fn charge(
             let pursues = recent
                 && bodies
                     .get(member)
-                    .is_ok_and(|(.., fit, side)| fit && side.own() == Stance::Hostile);
+                    .is_ok_and(|(.., fit, side)| fit && sides.own(&side) == Stance::Hostile);
             let hurt = bodies.get(member).is_ok_and(|(vitals, ..)| {
                 vitals.health.current * 100 <= vitals.health.max * TOO_HURT
             });

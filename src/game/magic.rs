@@ -357,7 +357,6 @@ impl Plugin for MagicPlugin {
         app.add_plugins(casting::plugin)
             .add_message::<MagicRequest>()
             .add_message::<casting::MagicNews>()
-            .add_observer(pointcasts::answer)
             .add_observer(pointcasts::calls)
             .add_systems(
                 Update,

@@ -35,8 +35,8 @@ use crate::game::characters::{Dead, Vitals};
 use crate::game::hits::Effect;
 use crate::game::party::roster::PartyRoster;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Side, Stance};
-use crate::game::world::identify::{GroupMember, GroupMembers, GroupRecognition, MonsterGroup};
+use crate::game::world::hostility::{self, LastSide, Stance};
+use crate::game::world::identify::{GroupMembers, GroupRecognition, MonsterGroup};
 use crate::game::world::population::Monster;
 use bevy::ecs::relationship::RelationshipTarget;
 
@@ -50,7 +50,6 @@ impl Plugin for CombatPlugin {
             action::plugin,
             other_set::plugin,
             monster::plugin,
-            engage::plugin,
         ))
         .add_observer(credit_death)
         .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
@@ -70,17 +69,7 @@ impl Plugin for CombatPlugin {
         .init_resource::<CombatSettings>()
         .add_systems(
             Update,
-            (
-                give_orders.run_if(resource_exists::<Battle>),
-                // alerts and turning, then who comes in, then the opening,
-                engage::alert_factions.run_if(resource_exists::<Battle>),
-                engage::turn_by_radius,
-                engage::come_in_provoked,
-                engage::look_to_open.run_if(not(resource_exists::<Battle>)),
-                engage::join.run_if(resource_exists::<Battle>),
-                engage::open_battle,
-                control_combat,
-            )
+            (give_orders.run_if(resource_exists::<Battle>), engage::engage, control_combat)
                 .chain()
                 .in_set(GameplaySet::Combat)
                 .run_if(crate::game::world::level::level_active),
@@ -110,16 +99,11 @@ impl Plugin for CombatPlugin {
                 .after(crate::game::party::body::turn_party)
                 .before(bevy_tnua::TnuaUserControlsSystems),
         )
-        // What a moment or a round's end did to bodies is settled, and
-        // only then is a closing round judged.
         .add_systems(
             FixedUpdate,
-            (
-                other_set::strike_with_other_set.run_if(resource_exists::<Battle>),
-                round_end::close_round,
-            )
-                .chain()
+            other_set::strike_with_other_set
                 .after(crate::game::actors::settle)
+                .run_if(resource_exists::<Battle>)
                 .run_if(crate::game::world::level::level_active),
         )
         // The party walks on the fixed step; its move is measured on
@@ -442,7 +426,7 @@ fn credit_death(
     killed: Query<
         (
             &Dead,
-            &Side,
+            &LastSide,
             &crate::game::actors::Level,
             Option<&crate::game::world::population::Worth>,
             Has<crate::game::world::population::Notable>,
@@ -462,7 +446,7 @@ fn credit_death(
         return Ok(());
     };
     news.write(CombatNews::Killed { actor });
-    let Some(worth) = worth.filter(|_| side.own() == Stance::Hostile) else { return Ok(()) };
+    let Some(worth) = worth.filter(|_| side.0 == Stance::Hostile) else { return Ok(()) };
     spoils.kills += 1;
     if !summoned {
         spoils.experience += worth.0;
@@ -615,7 +599,7 @@ fn next_moment(
         }
         None => {
             round.moment = LAST_MOMENT + 1;
-            commands.run_system_cached_with(round_end::end_the_round, fight);
+            commands.queue(move |world: &mut World| round_end::end_the_round(world, fight));
         }
     }
 }

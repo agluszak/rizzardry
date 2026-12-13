@@ -104,6 +104,14 @@ impl Conditions {
         self.worst().is_none_or(|worst| worst < condition)
     }
 
+    pub fn lucid(&self, vitals: &Vitals) -> bool {
+        !vitals.is_dead() && self.below(Condition::Insane)
+    }
+
+    pub fn present(&self, vitals: &Vitals) -> bool {
+        !vitals.is_dead() && self.below(Condition::Missing)
+    }
+
     /// Inflict a condition (retail `InflictCharacterCondition`,
     /// `InflictMonsterCondition`): a longer duration replaces a shorter one,
     /// never the reverse.
@@ -689,11 +697,8 @@ impl Pool {
     Conditions,
     Recovering,
     // A body is made fit for everything; what ails it takes that away.
-    crate::game::actors::Lucid,
     crate::game::actors::CanAct,
     crate::game::actors::CanFight,
-    crate::game::actors::fitness::Present,
-    crate::game::world::hostility::Side,
     // What it is made of.
     crate::game::actors::Abilities,
     crate::game::actors::Traits,
@@ -1117,7 +1122,7 @@ pub fn fall(
     mut bodies: Query<(
         &mut Vitals,
         &mut Conditions,
-        &mut crate::game::world::hostility::Side,
+        crate::game::world::hostility::Allegiances,
         (&crate::game::actors::Traits, &crate::game::actors::Mastery),
         Option<&mut Tally>,
         Option<&CheatedDeathIn>,
@@ -1125,8 +1130,9 @@ pub fn fall(
     )>,
     fight: Option<Single<Entity, With<crate::game::combat::Battle>>>,
     mut rng: ResMut<GameRng>,
+    sides: crate::game::world::hostility::Sides,
 ) -> Result {
-    let (mut vitals, mut conditions, mut side, (traits, mastery), tally, cheated, dead) =
+    let (mut vitals, mut conditions, side, (traits, mastery), tally, cheated, dead) =
         bodies.get_mut(fell.body)?;
     // One already dead does not fall again.
     if dead {
@@ -1144,10 +1150,10 @@ pub fn fall(
         if let Some(mut tally) = tally {
             tally.deaths += 1;
         }
-        side.die(&conditions);
+        let last = crate::game::world::hostility::LastSide(sides.stance(&side, &conditions));
         conditions.lift_all();
         vitals.stamina.current = 0;
-        commands.entity(fell.body).insert(Dead { by: vitals.fell_to });
+        commands.entity(fell.body).insert((last, Dead { by: vitals.fell_to }));
     }
     commands.trigger(Settled);
     Ok(())

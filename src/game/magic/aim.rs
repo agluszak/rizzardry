@@ -15,8 +15,8 @@ use crate::game::characters::Vitals;
 use crate::game::combat::{Battle, Combatants};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Allegiances, Stance, Standing};
-use crate::game::world::identify::{GroupMember, Leader};
+use crate::game::world::hostility::{self, Sides, Stance, Standing, StandingBody};
+use crate::game::world::identify::{GroupMember, GroupMembers, Leader};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::{Monster, Untargetable};
 
@@ -129,13 +129,15 @@ pub struct Reaching<'w, 's> {
     bodies: Query<
         'w,
         's,
-        (Entity, &'static Vitals, Allegiances),
+        (Entity, &'static Vitals, StandingBody),
         (Or<(With<Monster>, With<PartyMember>)>, Without<Untargetable>),
     >,
-    stands: Query<'w, 's, (Allegiances, Has<Untargetable>)>,
+    sides: Sides<'w, 's>,
+    stands: Query<'w, 's, (StandingBody, Has<Untargetable>)>,
     roster: Single<'w, 's, &'static PartyRoster>,
     monsters: Query<'w, 's, &'static Monster>,
     members: Query<'w, 's, &'static GroupMember>,
+    groups: Query<'w, 's, &'static GroupMembers>,
     leaders: Query<'w, 's, &'static Leader>,
     fight: Option<Single<'w, 's, &'static Combatants, With<Battle>>>,
     places: Places<'w, 's>,
@@ -162,7 +164,8 @@ impl Reaching<'_, '_> {
         let (theirs, never) = self.stands.get(body).ok()?;
         (!never
             && (body == whose
-                || hostility::between(mine.standing(), theirs.standing()) == Stance::Friendly)
+                || hostility::between(mine.standing(&self.sides), theirs.standing(&self.sides))
+                    == Stance::Friendly)
             && (body == whose
                 || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)))
         .then_some(body)
@@ -266,28 +269,6 @@ impl Reaching<'_, '_> {
         self.roster.iter()
     }
 
-    /// Whether `against`, from `whose`, takes in `body` standing so.
-    fn admits(
-        &self,
-        against: Against,
-        whose: Option<Entity>,
-        body: Entity,
-        theirs: Standing,
-    ) -> bool {
-        let mine = whose.and_then(|whose| self.stands.get(whose).ok());
-        match (against, mine) {
-            (Against::Opponents(side), _) => side.opposes(theirs.stance),
-            (Against::Everyone, _) => true,
-            (Against::FoesOf, Some((mine, false))) => {
-                hostility::between(mine.standing(), theirs) == Stance::Hostile
-            }
-            (Against::FellowsOf, Some((mine, _))) => {
-                Some(body) == whose || mine.stance() == theirs.stance
-            }
-            (Against::FoesOf | Against::FellowsOf, _) => false,
-        }
-    }
-
     /// Those living, takable and `against` would take in, by `within`.
     fn living(
         &self,
@@ -295,14 +276,27 @@ impl Reaching<'_, '_> {
         against: Against,
         within: impl Fn(Entity) -> bool,
     ) -> Vec<Entity> {
-        let mut taken: Vec<Entity> = self
+        let mine = whose
+            .and_then(|whose| self.stands.get(whose).ok())
+            .map(|(mine, never)| (mine.standing(&self.sides), never));
+        let takes = |body, theirs: Standing| match (against, mine) {
+            (Against::Everyone, _) => true,
+            (Against::Opponents(side), _) => side.opposes(theirs.stance),
+            (Against::FoesOf, Some((mine, false))) => {
+                hostility::between(mine, theirs) == Stance::Hostile
+            }
+            (Against::FellowsOf, Some((mine, _))) => {
+                Some(body) == whose || mine.stance == theirs.stance
+            }
+            _ => false,
+        };
+        let mut taken: Vec<_> = self
             .bodies
             .iter()
             .filter(|(body, vitals, theirs)| {
-                !vitals.is_dead() && self.admits(against, whose, *body, theirs.standing())
+                !vitals.is_dead() && within(*body) && takes(*body, theirs.standing(&self.sides))
             })
             .map(|(body, ..)| body)
-            .filter(|&body| within(body))
             .collect();
         taken.sort_by_key(|&body| self.order_of(body));
         taken
@@ -355,20 +349,22 @@ impl Reaching<'_, '_> {
         };
         match area {
             Area::Group(first) => {
-                let side = self.stands.get(first).map(|(standing, _)| standing.stance()).ok();
+                let side = self.stands.get(first).ok().map(|(s, _)| s.stance(&self.sides));
                 let party = self.roster.contains(&first);
-                let group = self.members.get(first).ok().map(|member| member.0);
-                let mut mates = self.living(whose, Against::Everyone, |mate| {
-                    mate != first
-                        && if party {
-                            self.roster.contains(&mate)
-                        } else {
-                            group.is_some_and(|group| {
-                                self.members.get(mate).is_ok_and(|member| member.0 == group)
+                let group = self.members.get(first).and_then(|m| self.groups.get(m.0));
+                let mut mates: Vec<_> = self
+                    .roster
+                    .iter()
+                    .filter(|_| party)
+                    .chain(group.into_iter().filter(|_| !party).flat_map(GroupMembers::iter))
+                    .filter(|&mate| {
+                        mate != first
+                            && self.bodies.get(mate).is_ok_and(|(_, vitals, s)| {
+                                !vitals.is_dead() && Some(s.stance(&self.sides)) == side
                             })
-                        }
-                        && self.stands.get(mate).is_ok_and(|(s, _)| Some(s.stance()) == side)
-                });
+                    })
+                    .collect();
+                mates.sort_by_key(|&mate| self.order_of(mate));
                 mates.insert(0, first);
                 mates
             }

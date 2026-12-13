@@ -10,7 +10,7 @@ use crate::content::spells::{SpellDefinition, Targeting};
 use crate::game::characters::{Conditions, Vitals};
 use crate::game::magic::reach::{Aim, blast_radius, in_cone};
 use crate::game::party::roster::PartyMember;
-use crate::game::world::hostility::{self, Allegiances, Side, Stance};
+use crate::game::world::hostility::{self, Allegiances, Sides, Stance, StandingBody};
 use crate::game::world::identify::GroupMember;
 use crate::game::world::population::{Monster, SpellBudget};
 
@@ -33,7 +33,8 @@ impl Views {
 #[derive(SystemParam)]
 pub(crate) struct Perception<'w, 's> {
     eyesight: super::sight::Eyesight<'w, 's>,
-    standings: Query<'w, 's, Allegiances>,
+    standings: Query<'w, 's, StandingBody>,
+    sides: Sides<'w, 's>,
 }
 
 impl Perception<'_, '_> {
@@ -46,7 +47,7 @@ impl Perception<'_, '_> {
                     let stance = if body == monster {
                         Stance::Friendly
                     } else {
-                        hostility::between(mine.standing(), theirs.standing())
+                        hostility::between(mine.standing(&self.sides), theirs.standing(&self.sides))
                     };
                     Some(View { body, stance, seen: self.eyesight.makes_out(monster, body) })
                 })
@@ -60,8 +61,9 @@ impl Perception<'_, '_> {
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct Aiming<'w, 's> {
+    sides: Sides<'w, 's>,
     bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,
-    neutrals: Query<'w, 's, (&'static Side, &'static Vitals), With<Monster>>,
+    neutrals: Query<'w, 's, (Allegiances, &'static Vitals), With<Monster>>,
     laid: crate::game::actors::Laid<'w, 's>,
     places: crate::game::actors::Places<'w, 's>,
     obstacles: crate::game::world::obstacles::WorldObstacles<'w, 's>,
@@ -84,10 +86,9 @@ impl Aiming<'_, '_> {
         for body in bodies {
             if spell.aimed_at_enemies()
                 && body != caster
-                && self
-                    .neutrals
-                    .get(body)
-                    .is_ok_and(|(side, vitals)| side.own() == Stance::Neutral && !vitals.is_dead())
+                && self.neutrals.get(body).is_ok_and(|(side, vitals)| {
+                    self.sides.own(&side) == Stance::Neutral && !vitals.is_dead()
+                })
             {
                 return;
             }

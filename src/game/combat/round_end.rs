@@ -37,55 +37,39 @@ use crate::game::world::identify::{GroupMembers, GroupRecognition};
 use bevy::ecs::relationship::RelationshipTarget;
 use bevy::ecs::system::InRef;
 
-/// A round of game time passes for everyone, and what the round's end does
-/// to bodies follows, in this order. The round then waits, [`Closing`],
-/// until what that did is settled.
-pub(super) fn end_the_round(
-    In(fight): In<Entity>,
-    mut commands: Commands,
-    mut clock: ResMut<GameClock>,
-) {
-    let ticks = clock.advance(AGING_TICK_MS);
-    commands.trigger(Elapsed { ticks, pace: Pace::Fighting });
-    commands.run_system_cached_with(leave_fight, fight);
-    commands.run_system_cached_with(rest_and_cool, fight);
-    commands.run_system_cached_with(pulse_clouds, fight);
-    commands.trigger(Aged { ticks: ticks.aging });
-}
-
-/// A fight whose round has done all it does to bodies, and waits for what
-/// followed from that (the fallen, the spent) to be settled before it is
-/// judged.
-#[derive(Component, Debug)]
-pub struct Closing(Vec<Entity>);
-
-/// Settle victory and recognition against the round that just played,
-/// then apply the departures decided before its cloud pulses.
-pub(super) fn close_round(fights: Query<Entity, With<Closing>>, mut commands: Commands) {
-    for fight in &fights {
-        commands.queue(move |world: &mut World| -> Result {
-            let Some(Closing(leaving)) =
-                world.get_entity_mut(fight).ok().and_then(|mut fight| fight.take::<Closing>())
-            else {
-                return Ok(());
-            };
-            let over = world.run_system_cached_with(judge_victory, (fight, leaving.as_slice()))?;
-            let () = world.run_system_cached_with(look_again, fight)?;
-            if let Some(mut round) = world.get_mut::<Round>(fight) {
-                round.playing = false;
-                round.moment = 0;
-            }
-            for monster in leaving {
-                if let Ok(mut monster) = world.get_entity_mut(monster) {
-                    monster.remove::<Combatant>();
-                }
-            }
-            if over {
-                world.remove_resource::<Battle>();
-            }
-            Ok(())
-        });
+/// The round's consequences and its verdict are one operation. Keep the
+/// departing actors locally until pulses, aging and body settling are done.
+pub(super) fn end_the_round(world: &mut World, fight: Entity) -> Result {
+    let ticks = world.resource_mut::<GameClock>().advance(AGING_TICK_MS);
+    world.trigger(Elapsed { ticks, pace: Pace::Fighting });
+    world.flush();
+    if world.get::<Battle>(fight).is_none() {
+        return Ok(());
     }
+    let leaving: Vec<Entity> = world.run_system_cached_with(leave_fight, fight)?;
+    let () = world.run_system_cached_with(rest_and_cool, fight)?;
+    let () = world.run_system_cached_with(pulse_clouds, fight)?;
+    world.trigger(Aged { ticks: ticks.aging });
+    world.flush();
+    crate::game::actors::settle(world);
+    if world.get::<Battle>(fight).is_none() {
+        return Ok(());
+    }
+    let over = world.run_system_cached_with(judge_victory, (fight, leaving.as_slice()))?;
+    let () = world.run_system_cached_with(look_again, fight)?;
+    if let Some(mut round) = world.get_mut::<Round>(fight) {
+        round.playing = false;
+        round.moment = 0;
+    }
+    for monster in leaving {
+        if let Ok(mut monster) = world.get_entity_mut(monster) {
+            monster.remove::<Combatant>();
+        }
+    }
+    if over {
+        world.remove_resource::<Battle>();
+    }
+    Ok(())
 }
 
 /// Groups with nothing left to fight leave it (retail
@@ -101,18 +85,18 @@ pub(super) fn close_round(fights: Query<Entity, With<Closing>>, mut commands: Co
 fn leave_fight(
     In(fight): In<Entity>,
     fights: Query<Option<&Combatants>, With<Round>>,
-    mut commands: Commands,
     groups: Query<&GroupMembers>,
+    sides: super::hostility::Sides,
     grouped: Query<&crate::game::world::identify::GroupMember>,
     making_out: Query<(), With<super::monster::sight::MakesOutParty>>,
     reinforcing: Query<(), With<super::monster::sight::Reinforces>>,
     bodies: Query<(
         &Vitals,
-        &crate::game::world::hostility::Side,
         crate::game::world::hostility::Allegiances,
+        crate::game::world::hostility::StandingBody,
     )>,
     eyesight: super::monster::sight::Eyesight,
-) -> Result {
+) -> Result<Vec<Entity>> {
     let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
     let body = |actor: Entity| bodies.get(actor).expect("a combatant has a body");
     let alive = |actor: Entity| !body(actor).0.is_dead();
@@ -121,8 +105,8 @@ fn leave_fight(
         other != m
             && alive(other)
             && crate::game::world::hostility::between(
-                body(m).2.standing(),
-                body(other).2.standing(),
+                body(m).2.standing(&sides),
+                body(other).2.standing(&sides),
             ) == Stance::Hostile
     };
     let sees_foe = |m: Entity| {
@@ -136,7 +120,7 @@ fn leave_fight(
     for group in fought {
         let Ok(group_members) = groups.get(group) else { continue };
         let fellows = || group_members.iter().filter(|&m| combatants.contains(&m) && alive(m));
-        let Some(side) = fellows().next().map(|m| body(m).1.own()) else {
+        let Some(side) = fellows().next().map(|m| sides.own(&body(m).1)) else {
             going.push(group);
             continue;
         };
@@ -153,15 +137,13 @@ fn leave_fight(
             going.push(group);
         }
     }
-    let leaving = combatants
+    Ok(combatants
         .iter()
         .copied()
         .filter(|&combatant| {
             !engaged || grouped.get(combatant).is_ok_and(|group| going.contains(&group.0))
         })
-        .collect();
-    commands.entity(fight).insert(Closing(leaving));
-    Ok(())
+        .collect())
 }
 
 /// Whoever held back this round (a body that waited, a member who
@@ -265,10 +247,11 @@ fn judge_victory(
     (In(fight), InRef(leaving)): (In<Entity>, InRef<[Entity]>),
     mut fights: Query<(&mut Battle, &Round, &Spoils, &mut Pause, Option<&Combatants>)>,
     mut members: Query<(&mut crate::game::characters::Experience, &Vitals)>,
+    sides: super::hostility::Sides,
     monsters: Query<(
         &crate::game::actors::arm::Arms,
         &Vitals,
-        crate::game::world::hostility::Allegiances,
+        crate::game::world::hostility::StandingBody,
         Option<&crate::game::world::navigation::Walker>,
     )>,
     places: Places,
@@ -299,7 +282,7 @@ fn judge_victory(
     let hostiles_left = combatants.entities().iter().any(|&entity| {
         !leaving.contains(&entity)
             && monsters.get(entity).is_ok_and(|(_, vitals, standing, ..)| {
-                !vitals.is_dead() && standing.stance() == Stance::Hostile
+                !vitals.is_dead() && standing.stance(&sides) == Stance::Hostile
             })
     });
     if hostiles_left && battle.passive_rounds < PASSIVE_ROUNDS {

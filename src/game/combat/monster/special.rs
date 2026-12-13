@@ -12,7 +12,7 @@ use crate::game::combat::action::{Attempt, Breathes};
 use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{Allegiances, Stance};
+use crate::game::world::hostility::{Sides, Stance, StandingBody};
 use crate::game::world::population::Special;
 
 /// Whether a special attack calls up its group rather than breathes.
@@ -39,12 +39,13 @@ pub(crate) fn ready(
 #[derive(bevy::ecs::system::SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(super) struct Specials<'w, 's> {
+    sides: Sides<'w, 's>,
     monsters: Query<
         'w,
         's,
         (
             &'static Special,
-            Allegiances,
+            StandingBody,
             &'static Arms,
             &'static Vitals,
             (
@@ -74,7 +75,7 @@ impl Specials<'_, '_> {
         }
         let attack = &attack.0;
         let toward = if summons(attack) {
-            (gap <= Reach::Long.metres() && standing.stance() != Stance::Friendly)
+            (gap <= Reach::Long.metres() && standing.stance(&self.sides) != Stance::Friendly)
                 .then_some(monster)?
         } else {
             let spell = self

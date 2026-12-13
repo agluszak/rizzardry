@@ -23,8 +23,6 @@ pub struct MonsterGroup {
     pub authored: Option<i32>,
     pub identified: bool,
     pub counted: bool,
-    /// The stance last set on the group and when, if anything has set one.
-    pub set: Option<super::hostility::SetStance>,
 }
 
 /// A companion group come along with a random encounter, which it goes
@@ -236,7 +234,7 @@ pub struct GroupRecognition<'w, 's> {
             (
                 &'static crate::game::characters::Conditions,
                 Has<crate::game::actors::CanFight>,
-                Has<crate::game::actors::Lucid>,
+                &'static Vitals,
             ),
             &'static crate::game::actors::Attributes,
             &'static crate::game::actors::Skills,
@@ -313,15 +311,19 @@ impl GroupRecognition<'_, '_> {
             }
             let Some(species_id) = species_id else { continue };
             let species = &catalog[species_id];
-            if members.iter_many(roster.iter()).matched().any(|(_, (.., lucid), ..)| lucid) {
+            if members
+                .iter_many(roster.iter())
+                .matched()
+                .any(|(_, (conditions, _, vitals), ..)| conditions.lucid(vitals))
+            {
                 self.factions.encounter(species.faction);
             }
             if !known {
                 let mut best: Option<(String, i32)> = None;
-                for ((_, identity), (.., lucid), attributes, skills, knowledge) in
+                for ((_, identity), (conditions, _, vitals), attributes, skills, knowledge) in
                     members.iter_many(roster.iter()).matched()
                 {
-                    if !lucid {
+                    if !conditions.lucid(vitals) {
                         continue;
                     }
                     let score =
@@ -345,10 +347,10 @@ impl GroupRecognition<'_, '_> {
             }
             if !counted {
                 group.counted = true;
-                for (_, (.., lucid), _, _, mut knowledge) in
+                for (_, (conditions, _, vitals), _, _, mut knowledge) in
                     members.iter_many_unique_mut(roster.iter()).matched()
                 {
-                    if !lucid {
+                    if !conditions.lucid(vitals) {
                         continue;
                     }
                     let seen = knowledge.seen.entry(species_id).or_default();

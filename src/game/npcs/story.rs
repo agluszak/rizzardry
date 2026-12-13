@@ -637,13 +637,14 @@ pub(super) fn taken_up(
 
 /// Every hostile monster of the level dies, as anything killed does.
 fn hostiles_die(
+    sides: crate::game::world::hostility::Sides,
     mut monsters: Query<
-        (&mut Vitals, &crate::game::world::hostility::Side),
+        (&mut Vitals, crate::game::world::hostility::Allegiances),
         (With<Monster>, Without<crate::game::characters::Dead>),
     >,
 ) {
     for (mut vitals, side) in &mut monsters {
-        if side.own() == Stance::Hostile {
+        if sides.own(&side) == Stance::Hostile {
             vitals.slay(None);
         }
     }

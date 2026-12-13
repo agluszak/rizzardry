@@ -305,7 +305,7 @@ pub(super) fn begin(
         || !freedom.free()
         || battle.is_some()
         || (held.held(party.0).is_some() && !begin.with_held)
-        || !actors.available(actor)
+        || !actors.available(actor, &factions)
         || scripts.get(actor).is_none()
     {
         return;
@@ -364,12 +364,13 @@ pub(super) fn overhear(
     heard: On<Overheard>,
     conversations: Query<(), With<Conversation>>,
     (actors, scripts): (NpcActors, Scripts),
+    factions: Res<Factions>,
     battle: Option<Res<Battle>>,
     mut commands: Commands,
 ) {
     if !conversations.is_empty()
         || battle.is_some()
-        || !actors.available(heard.actor)
+        || !actors.available(heard.actor, &factions)
         || scripts.get(heard.actor).is_none()
     {
         return;

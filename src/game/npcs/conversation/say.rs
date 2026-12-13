@@ -196,7 +196,7 @@ pub(super) fn carry_on(
     if !entering.is_empty()
         || battle.is_some()
         || camp.is_some()
-        || !actors.available(talk.conversation.actor)
+        || !actors.available(talk.conversation.actor, &factions)
     {
         commands.entity(conversation).despawn();
         return Ok(());

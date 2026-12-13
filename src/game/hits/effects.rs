@@ -23,7 +23,7 @@ use crate::game::items::{Items, Lose};
 use crate::game::magic::{SpellPoints, Strength};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::Side;
+use crate::game::world::hostility::{Allegiances, Sides};
 use crate::game::world::population::SpellBudget;
 
 /// One thing landing: the rows it follows at a strength, a weapon's blow
@@ -83,10 +83,11 @@ fn land_row(
     ),
     mut bodies: Query<(
         (&mut Vitals, &mut Conditions, &mut Drained),
-        (&Attributes, &Level, &Side, Option<&Kind>),
+        (&Attributes, &Level, Allegiances, Option<&Kind>),
         (&Resistances, &Immune, &Nature),
         (Has<Calling>, Has<PartyMember>),
     )>,
+    sides: Sides,
     mut pools: Query<(Option<&mut SpellPoints>, Option<&mut SpellBudget>)>,
     mut laying: Laying,
     held: Items,
@@ -121,7 +122,7 @@ fn land_row(
         rolled,
         strike.strength,
         *difficulty,
-        (vitals.is_dead(), level.0, side.now(&conditions), resistances),
+        (vitals.is_dead(), level.0, sides.stance(&side, &conditions), resistances),
         (immune.0, nature.death_immune),
     ) {
         defences::Defended::Through(magnitude) => magnitude,
@@ -196,7 +197,7 @@ fn land_row(
         K::Afflict { .. } | K::Swallow | K::Cure { .. } | K::Cleanse | K::Renew => {
             let effect = match *kind {
                 K::Afflict { condition, poison, indefinite } => {
-                    let stance = side.now(&conditions);
+                    let stance = sides.stance(&side, &conditions);
                     let Some(lasting) = applied::afflicts(condition, stance, indefinite, magnitude)
                     else {
                         return Ok(Some(Outcome::Missed));

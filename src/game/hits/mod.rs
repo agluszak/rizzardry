@@ -161,57 +161,50 @@ pub(crate) fn affected(effects: &[Effect]) -> bool {
 
 /// A deed is made: it lands on those it reaches at once.
 fn release(made: On<Add<Deed>>, mut commands: Commands) {
-    commands.run_system_cached_with(arrive, made.entity);
+    let id = made.entity;
+    commands.queue(move |world: &mut World| arrive(world, id, std::time::Duration::ZERO));
 }
 
 /// Missiles fly on: each step brings them nearer those they are aimed at.
-pub fn fly(mut commands: Commands, mut deeds: Query<(Entity, &mut Deed)>, time: Res<Time>) {
-    for (deed, mut flying) in &mut deeds {
-        let mut due = false;
-        for (_, arrival) in &mut flying.targets {
-            if let Some(timer) = arrival {
-                due |= timer.tick(time.delta()).is_finished();
-            }
-        }
-        if due {
-            commands.run_system_cached_with(arrive, deed);
-        }
+pub fn fly(mut commands: Commands, deeds: Query<Entity, With<Deed>>, time: Res<Time>) {
+    let delta = time.delta();
+    for deed in &deeds {
+        commands.queue(move |world: &mut World| arrive(world, deed, delta));
     }
 }
 
-/// A deed lands on those it has reached (retail `FinishSpellEffectTargets`),
-/// each in turn; its party effects land once, with the first member
-/// reached. Once nobody is left to reach it has landed, and is gone.
-fn arrive(In(id): In<Entity>, mut commands: Commands, mut deeds: Query<&mut Deed>) -> Result {
-    let mut deed = deeds.get_mut(id)?;
+/// Land each due shot in target order, without setting its report aside
+/// just to tick a timer. The deed stays readable through completion.
+fn arrive(world: &mut World, id: Entity, delta: std::time::Duration) -> Result {
+    let Some(mut deed) = world.get_mut::<Deed>(id) else { return Ok(()) };
     let mut due = Vec::new();
     let mut flying = false;
     for (victim, flight) in &mut deed.targets {
         let Some(timer) = flight else { continue };
-        if !timer.duration().is_zero() && !timer.is_finished() {
-            flying = true;
-        } else {
+        if timer.tick(delta).is_finished() {
             *flight = None;
             due.push(*victim);
+        } else {
+            flying = true;
         }
+    }
+    if due.is_empty() && flying {
+        return Ok(());
     }
     let strike = deed.strike;
     let mut report = std::mem::take(&mut deed.report);
     let mut party_reached = deed.party_reached;
-    commands.queue(move |world: &mut World| {
-        let result = land_on(world, &strike, due, &mut report, &mut party_reached);
-        if flying {
-            if let Some(mut deed) = world.get_mut::<Deed>(id) {
-                deed.report = report;
-                deed.party_reached = party_reached;
-            }
-        } else if world.get::<Deed>(id).is_some() {
-            world.trigger(Landed { deed: id, effects: report.effects, harm: report.harm });
-            world.despawn(id);
+    let result = land_on(world, &strike, due, &mut report, &mut party_reached);
+    if flying {
+        if let Some(mut deed) = world.get_mut::<Deed>(id) {
+            deed.report = report;
+            deed.party_reached = party_reached;
         }
-        result
-    });
-    Ok(())
+    } else if world.get::<Deed>(id).is_some() {
+        world.trigger(Landed { deed: id, effects: report.effects, harm: report.harm });
+        world.despawn(id);
+    }
+    result
 }
 
 /// An immediate action has no entity, timer, or flight-completion observer.

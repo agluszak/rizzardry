@@ -212,7 +212,8 @@ pub fn update_radar(
         >,
         WorldObstacles,
     ),
-    sides: Query<&crate::game::world::hostility::Side>,
+    allegiances: Query<crate::game::world::hostility::Allegiances>,
+    sides: crate::game::world::hostility::Sides,
     (search, battle, levels): (
         Option<Res<crate::game::world::search::Search>>,
         Option<Res<crate::game::combat::Battle>>,
@@ -282,7 +283,7 @@ pub fn update_radar(
             continue;
         }
         let delta = at.translation() - position.0;
-        let class = blip_class(sides.get(entity).ok().map(|side| side.own()));
+        let class = blip_class(allegiances.get(entity).ok().map(|side| sides.own(&side)));
         let at = blip_position(delta, body.yaw, false) - Vec2::ONE;
         show(entity, at, class.at(delta.y));
     }

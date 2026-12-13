@@ -493,14 +493,18 @@ fn group_knowledge_survives_revisit() {
     let mut group = app.world_mut().get_mut::<MonsterGroup>(old).unwrap();
     group.identified = true;
     group.counted = true;
-    group.set = Some(provoked);
+    app.world_mut().entity_mut(old).insert(provoked);
     let back = revisit(&mut app);
     assert!(is_played(&app, back));
     let world = app.world_mut();
     let membership = world.query_filtered::<&GroupMember, With<Monster>>().single(world).unwrap();
     let group = world.get::<MonsterGroup>(membership.0).unwrap();
     assert!(group.identified && group.counted);
-    assert_eq!(group.set, Some(provoked), "revisiting does not forgive provoked aggression");
+    assert_eq!(
+        world.get::<crate::game::world::hostility::SetStance>(membership.0),
+        Some(&provoked),
+        "revisiting does not forgive provoked aggression"
+    );
 }
 
 #[test]

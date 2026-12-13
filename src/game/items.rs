@@ -1500,7 +1500,7 @@ fn identify(
     event: On<Identify>,
     items: Items,
     roster: Single<&PartyRoster, With<Party>>,
-    members: Query<(&Skills, Has<crate::game::actors::Lucid>)>,
+    members: Query<(&Skills, &Vitals, &crate::game::characters::Conditions)>,
     mut commands: Commands,
 ) -> Result {
     let Some(known) = items.known(event.item).filter(|known| !known.identified) else {
@@ -1509,8 +1509,8 @@ fn identify(
     let Some(difficulty) = items.obscurity(event.item) else { return Ok(()) };
     let (mut identified, mut binding) = (false, false);
     for attempting in roster.iter() {
-        let (skills, lucid) = members.get(attempting)?;
-        if !lucid {
+        let (skills, vitals, conditions) = members.get(attempting)?;
+        if !conditions.lucid(vitals) {
             continue;
         }
         let Some(attempt) = identify_attempt(skills, difficulty) else { continue };

@@ -29,7 +29,7 @@ use crate::game::magic::reach::{Aim, blast_radius, flight};
 use crate::game::magic::{Outcome, power};
 use crate::game::party::roster::PartyMember;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{Allegiances, Provocation};
+use crate::game::world::hostility::{Provocation, Sides, StandingBody};
 use crate::game::world::level::InPlay;
 use crate::game::world::triggers::LevelState;
 
@@ -42,7 +42,8 @@ pub fn cast(
     spells: SpellSources,
     means: Means,
     reaching: Reaching,
-    (standings, levels): (Query<Allegiances>, Query<CastingLevel>),
+    sides: Sides,
+    (standings, levels): (Query<StandingBody>, Query<CastingLevel>),
     casters: Query<(
         &Conditions,
         Has<PartyMember>,
@@ -88,7 +89,7 @@ pub fn cast(
     });
     let kind = if by_user { Targeting::Caster } else { spell.targeting };
     let aiming = kind.aiming();
-    let side = standings.get(caster).map(|standing| standing.stance()).ok();
+    let side = standings.get(caster).map(|standing| standing.stance(&sides)).ok();
     let extent = |power| Extent { reach: spell.reach.metres(), radius: blast_radius(spell, power) };
 
     // Section 5: what it is aimed about; none is no target.
@@ -236,7 +237,7 @@ pub fn cast(
     let practice = means.practice(caster, choice, spell, power);
     let recasts =
         learned && choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
-    let owner_side = standings.get(owner).ok().map(|standing| standing.stance());
+    let owner_side = standings.get(owner).ok().map(|standing| standing.stance(&sides));
     let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
     let against = Against::opposing(owner_side, backfired);
     let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
