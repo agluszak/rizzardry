@@ -50,16 +50,9 @@ pub(super) fn land(
 ) -> Result {
     let mut previous = None;
     let rows = strike.rows;
-    let mut index = 0;
-    while let Some(spec) = {
-        let content = world.resource::<Catalogs>();
-        let authored = rows.effects(content);
-        if index == authored.len() { rows.appended() } else { authored.get(index).cloned() }
-    } {
-        index += 1;
-        if spec.on == Whom::Party {
-            continue;
-        }
+    let effects = rows.effects(world.resource::<Catalogs>());
+    for spec in effects.iter().filter(|spec| spec.on != Whom::Party).cloned().chain(rows.appended())
+    {
         let alive = world.get::<Vitals>(victim).is_some_and(|vitals| !vitals.is_dead());
         if let Some(outcome) = world
             .run_system_cached_with(land_row, (strike, (victim, spec, previous), &mut *report))?
@@ -72,6 +65,23 @@ pub(super) fn land(
         }
     }
     Ok(())
+}
+
+impl Strike {
+    fn spell(self, content: &Catalogs) -> Option<&SpellDefinition> {
+        self.rows.spell().map(|id| &content.spells[id])
+    }
+
+    fn magnitude(
+        self,
+        spec: &EffectSpec,
+        spell: Option<&SpellDefinition>,
+        rng: &mut GameRng,
+    ) -> u32 {
+        spec.roll.map_or(0, |roll| {
+            definitions::roll(roll, self.strength, self.rows.blow().as_ref(), spell, rng)
+        })
+    }
 }
 
 fn land_row(
@@ -111,10 +121,8 @@ fn land_row(
         return Ok(Some(Outcome::Missed));
     }
     let spec = spec.pick(&mut rng);
-    let spell = strike.rows.spell().map(|id| &content.spells[id]);
-    let rolled = spec
-        .roll
-        .map_or(0, |roll| definitions::roll(roll, strike.strength, blow.as_ref(), spell, &mut rng));
+    let spell = strike.spell(&content);
+    let rolled = strike.magnitude(&spec, spell, &mut rng);
     let magnitude = match defences::defend(
         &mut rng,
         (&spec, spec.realm(spell)),
@@ -277,13 +285,7 @@ fn land_row(
         }
         K::SpellPurify | K::Enchant(_) | K::SpellEnchant => {
             let strength = strike.strength;
-            let own = || {
-                strike
-                    .rows
-                    .spell()
-                    .map(|id| &content.spells[id])
-                    .expect("only a spell's row is the spell's own")
-            };
+            let own = || spell.expect("only a spell's row is the spell's own");
             let (spell, answers_slowing) = match kind {
                 K::SpellPurify => {
                     laying.purify(victim, magnitude + own().level);
@@ -332,13 +334,8 @@ pub(super) fn lands_on_party(
     use EffectKind as K;
     let (party, mut inventory, roster) = party.into_inner();
     let victim = party;
-    let own = || {
-        strike
-            .rows
-            .spell()
-            .map(|id| &content.spells[id])
-            .expect("only a spell's row is the spell's own")
-    };
+    let spell = strike.spell(&content);
+    let own = || spell.expect("only a spell's row is the spell's own");
     let mut previous = None;
     for spec in strike
         .rows
@@ -353,15 +350,7 @@ pub(super) fn lands_on_party(
             previous = Some(Outcome::Missed);
             continue;
         }
-        let magnitude = spec.roll.map_or(0, |roll| {
-            definitions::roll(
-                roll,
-                strike.strength,
-                strike.rows.blow().as_ref(),
-                strike.rows.spell().map(|id| &content.spells[id]),
-                &mut rng,
-            )
-        });
+        let magnitude = strike.magnitude(&spec, spell, &mut rng);
         if spec.chance.is_some_and(|chance| rng.below(100) >= chance) {
             previous = Some(Outcome::Missed);
             continue;

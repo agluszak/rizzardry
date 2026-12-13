@@ -61,24 +61,19 @@ fn menu_x(slot: usize) -> f32 {
     if slot.is_multiple_of(2) { 0.0 } else { 512.0 }
 }
 
-/// A slot's portrait, under the column art (Closed only).
+/// A fixed portrait slot, under the column art (Closed only).
 #[derive(Component, Clone, Default)]
 pub struct SlotPortrait(usize);
 
 /// A party slot is a location in this layout, not actor identity.
 #[derive(Component, Clone, Default)]
-pub struct PartySlot {
-    slot: usize,
-}
+pub struct PartySlot(usize);
 
 #[derive(Component)]
-pub struct PartyMemberView {
-    member: Entity,
-    portrait: bool,
-}
+pub(super) struct EmptySlot;
 
 #[derive(Component)]
-pub struct EmptySlot(usize);
+pub(super) struct MemberArt(Entity);
 
 #[derive(Clone, Copy, Default)]
 enum Part {
@@ -121,53 +116,44 @@ pub fn portraits(assets: &AssetServer) -> impl SceneList {
             let y = row_y(slot);
             let x = menu_x(slot);
             bsn! { @layer() SlotPortrait({slot}) Children [
-                @layer() template(move |_| Ok(EmptySlot(slot))) Children [
+                @layer() template(|_| Ok(EmptySlot)) Children [
                     @picture(back.clone(), 0, Vec2::new(x + 20., y))
                     -- @picture(dragon.clone(), 0, Vec2::new(x + 23., y))
                 ]
+                -- @part_picture(Part::Portrait, Vec2::new(x + 20., y))
             ] }
         })
         .collect::<Vec<_>>()
 }
 
 pub fn slots() -> impl SceneList {
-    let slots: Vec<_> =
-        (0..8_usize).map(|slot| bsn! { @layer() PartySlot { slot: {slot} } }).collect();
-    slots
+    (0..8_usize).map(|slot| bsn! { @layer() PartySlot({slot}) }).collect::<Vec<_>>()
 }
 
-/// A bar's fill, 0 to 45 pixels, at least 1 while any is left (retail
-/// `SyncPartyPortraitVitalsBars`).
-/// Create controls once for this layout. Gameplay updates their properties.
-pub fn build_party_parts(
+/// Build controls once per actor. Reparent when the roster changes to
+/// preserve an in-progress press and the identity it addressed.
+pub(super) fn build_party_parts(
     mut commands: Commands,
     layout: Res<ScreenLayout>,
     art: Res<MainScreenArt>,
     slots: PortraitSlots,
     members: Query<(), With<crate::game::party::roster::PartyMember>>,
-    views: Query<(Entity, &PartyMemberView, &ChildOf)>,
-    roots: Query<
-        (Entity, Option<&PartySlot>, Option<&SlotPortrait>),
-        Or<(With<PartySlot>, With<SlotPortrait>)>,
-    >,
+    views: Query<(Entity, &MemberArt, &ChildOf)>,
+    roots: Query<(Entity, &PartySlot)>,
 ) {
     let closed = layout.mode == LayoutMode::Closed;
-    for (entity, view, _) in &views {
-        if !slots.roster.contains(&view.member) || !members.contains(view.member) {
+    for (entity, &MemberArt(member), _) in &views {
+        if slots.slot(member).is_none() || !members.contains(member) {
             commands.entity(entity).despawn();
         }
     }
-    for (root, overlay, portrait) in &roots {
-        let slot = overlay.map_or_else(|| portrait.unwrap().0, |slot| slot.slot);
+    for (root, &PartySlot(slot)) in &roots {
         let Some(member) = slots.member(slot).filter(|e| members.contains(*e)) else {
             continue;
         };
-        if let Some((entity, _, parent)) = views
-            .iter()
-            .find(|(_, view, _)| view.member == member && view.portrait == portrait.is_some())
-        {
+        if let Some((wrapper, _, parent)) = views.iter().find(|(_, art, _)| art.0 == member) {
             if parent.parent() != root {
-                commands.entity(entity).insert(ChildOf(root));
+                commands.entity(wrapper).insert(ChildOf(root));
             }
             continue;
         }
@@ -175,65 +161,56 @@ pub fn build_party_parts(
             .spawn((
                 absolute(Vec2::ZERO, Vec2::ZERO),
                 Pickable::IGNORE,
-                PartyMemberView { member, portrait: portrait.is_some() },
+                MemberArt(member),
                 ChildOf(root),
             ))
             .id();
-        let pictures: &[Part] = if portrait.is_some() {
-            &[Part::Portrait]
-        } else {
-            &[
-                Part::Bars,
-                Part::Health,
-                Part::Stamina,
-                Part::Hands,
-                Part::MainHand,
-                Part::OffHand,
-                Part::Condition,
-                Part::Enchantment,
-                Part::ConditionRim(false),
-                Part::ConditionRim(true),
-            ]
-        };
-        for &kind in pictures {
+        for kind in [
+            Part::Bars,
+            Part::Health,
+            Part::Stamina,
+            Part::Hands,
+            Part::MainHand,
+            Part::OffHand,
+            Part::Condition,
+            Part::Enchantment,
+            Part::ConditionRim(false),
+            Part::ConditionRim(true),
+        ] {
             commands.spawn_scene(part_picture(kind, kind.at(slot, closed))).insert(ChildOf(view));
         }
-        if portrait.is_none() {
-            for (kind, size, colour) in [
-                (Part::HealthEmpty, Vec2::new(5., 45.), Color::srgb_u8(1, 1, 1)),
-                (Part::StaminaEmpty, Vec2::new(5., 45.), Color::srgb_u8(1, 1, 1)),
-                (Part::Alive, Vec2::new(19., 9.), Color::BLACK),
-            ] {
-                let at = kind.at(slot, closed);
-                commands
-                    .spawn_scene(
-                        bsn! { @rect(at,size,colour) template(move |_| Ok(PartyPart(kind))) },
-                    )
-                    .insert(ChildOf(view));
-            }
-            for (kind, font, width) in [
-                (Part::HitPoints, art.small_font.clone(), 19.),
-                (Part::Armour, art.small_font.clone(), 13.),
-                (Part::Name, art.font.clone(), 84.),
-            ] {
-                let at = kind.at(slot, closed);
-                commands
-                    .spawn_scene(
-                        bsn! { @label(font, at, width) template(move |_| Ok(PartyPart(kind))) },
-                    )
-                    .insert(ChildOf(view));
-            }
+        for (kind, size, colour) in [
+            (Part::HealthEmpty, Vec2::new(5., 45.), Color::srgb_u8(1, 1, 1)),
+            (Part::StaminaEmpty, Vec2::new(5., 45.), Color::srgb_u8(1, 1, 1)),
+            (Part::Alive, Vec2::new(19., 9.), Color::BLACK),
+        ] {
+            let at = kind.at(slot, closed);
             commands
-                .spawn_scene(part_picture(Part::Selection, Part::Selection.at(slot, closed)))
-                .insert(ChildOf(view));
-            let node = slot_button_node(slot, closed);
-            commands
-                .spawn_scene(bsn! {
-                    node SlotButton { member: {member}, review_armed: false }
-                    on(press) on(press_right) on(release_right) on(leave)
-                })
+                .spawn_scene(bsn! { @rect(at,size,colour) template(move |_| Ok(PartyPart(kind))) })
                 .insert(ChildOf(view));
         }
+        for (kind, font, width) in [
+            (Part::HitPoints, art.small_font.clone(), 19.),
+            (Part::Armour, art.small_font.clone(), 13.),
+            (Part::Name, art.font.clone(), 84.),
+        ] {
+            let at = kind.at(slot, closed);
+            commands
+                .spawn_scene(
+                    bsn! { @label(font, at, width) template(move |_| Ok(PartyPart(kind))) },
+                )
+                .insert(ChildOf(view));
+        }
+        commands
+            .spawn_scene(part_picture(Part::Selection, Part::Selection.at(slot, closed)))
+            .insert(ChildOf(view));
+        let node = slot_button_node(slot, closed);
+        commands
+            .spawn_scene(bsn! {
+                node SlotButton::default()
+                on(press) on(press_right) on(release_right) on(leave)
+            })
+            .insert(ChildOf(view));
     }
 }
 
@@ -285,7 +262,8 @@ pub(super) fn draw_party(
         &crate::game::actors::Armour,
     )>,
     held: crate::game::items::Items,
-    views: Query<&PartyMemberView>,
+    portraits: Query<&SlotPortrait>,
+    art: Query<&MemberArt>,
     mut parts: Query<(
         &PartyPart,
         &ChildOf,
@@ -299,9 +277,16 @@ pub(super) fn draw_party(
     let closed = layout.mode == LayoutMode::Closed;
     for (&PartyPart(part), parent, mut node, mut visible, picture, label, image_node) in &mut parts
     {
-        let Ok(view) = views.get(parent.parent()) else { continue };
-        let Some(slot) = slots.slot(view.member) else { continue };
-        let Ok((entity, (identity, birth), vitals, conditions, armour)) = members.get(view.member)
+        let shown = if let Ok(&SlotPortrait(slot)) = portraits.get(parent.parent()) {
+            slots.member(slot).map(|member| (slot, member))
+        } else {
+            art.get(parent.parent()).ok().and_then(|art| Some((slots.slot(art.0)?, art.0)))
+        };
+        let Some((slot, member)) = shown else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let Ok((entity, (identity, birth), vitals, conditions, armour)) = members.get(member)
         else {
             visible.set_if_neq(Visibility::Hidden);
             continue;
@@ -474,18 +459,23 @@ pub fn place_party_buttons(
     slots: PortraitSlots,
     layout: Res<ScreenLayout>,
     members: Query<(), With<crate::game::party::roster::PartyMember>>,
-    mut buttons: Query<(&SlotButton, &mut Node)>,
-    mut empty: Query<(&EmptySlot, &mut Visibility)>,
+    art: Query<&MemberArt>,
+    mut buttons: Query<(&ChildOf, &mut Node), With<SlotButton>>,
+    portraits: Query<&SlotPortrait>,
+    mut empty: Query<(&ChildOf, &mut Visibility), With<EmptySlot>>,
 ) {
-    for (slot, mut visible) in &mut empty {
+    for (parent, mut visible) in &mut empty {
+        let Ok(slot) = portraits.get(parent.parent()) else { continue };
         visible.set_if_neq(if slots.member(slot.0).is_none_or(|e| !members.contains(e)) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
     }
-    for (button, mut node) in &mut buttons {
-        let Some(slot) = slots.slot(button.member) else { continue };
+    for (parent, mut node) in &mut buttons {
+        let Some(slot) = art.get(parent.parent()).ok().and_then(|art| slots.slot(art.0)) else {
+            continue;
+        };
         let next = slot_button_node(slot, layout.mode == LayoutMode::Closed);
         if (node.left, node.top, node.width, node.height)
             != (next.left, next.top, next.width, next.height)
@@ -505,9 +495,8 @@ fn slot_button_node(slot: usize, closed: bool) -> Node {
     absolute(Vec2::new(x, row_y(slot)), size)
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Eq, FromTemplate)]
-pub struct SlotButton {
-    member: Entity,
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SlotButton {
     /// Giving an item or rebinding the control is not the first selection click
     /// of a review gesture. Bevy owns pointer/button identity, counts and timing.
     review_armed: bool,
@@ -517,7 +506,8 @@ pub struct SlotButton {
 /// selects them, and a double click opens their review screen.
 fn press(
     click: On<PointerClick>,
-    mut buttons: Query<&mut SlotButton>,
+    mut buttons: Query<(&mut SlotButton, &ChildOf)>,
+    art: Query<&MemberArt>,
     roster: Single<Ref<PartyRoster>>,
     targeting: crate::game::magic::castable::SpellSources,
     (party, held): (
@@ -536,8 +526,8 @@ fn press(
     if click.button != PointerButton::Primary {
         return Ok(());
     }
-    let mut button = buttons.get_mut(click.entity)?;
-    let member = button.member;
+    let (mut button, parent) = buttons.get_mut(click.entity)?;
+    let member = art.get(parent.parent())?.0;
     if !roster.contains(&member) {
         return Ok(());
     }
@@ -599,7 +589,8 @@ fn press_right(
 
 fn release_right(
     release: On<PointerRelease>,
-    buttons: Query<(&SlotButton, Option<&RightHold>)>,
+    buttons: Query<(&ChildOf, &RightHold), With<SlotButton>>,
+    art: Query<&MemberArt>,
     time: Res<Time<Real>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     (party, held): (
@@ -616,11 +607,9 @@ fn release_right(
     if release.button != PointerButton::Secondary || !conversations.is_empty() {
         return Ok(());
     }
-    let (button, hold) = buttons.get(release.entity)?;
-    // A release with no press held before it does nothing.
-    let Some(hold) = hold else { return Ok(()) };
+    let Ok((parent, hold)) = buttons.get(release.entity) else { return Ok(()) };
     commands.entity(release.entity).remove::<RightHold>();
-    let member = button.member;
+    let member = art.get(parent.parent())?.0;
     let control =
         keys.is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     if !control && time.elapsed() - hold.since < REVIEW_HOLD {
@@ -646,16 +635,19 @@ fn leave(out: On<PointerOut>, mut commands: Commands, holds: Query<(), With<Righ
 pub fn open_held_reviews(
     time: Res<Time<Real>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    holds: Query<(Entity, &SlotButton, &RightHold)>,
+    holds: Query<(Entity, &ChildOf, &RightHold), With<SlotButton>>,
+    art: Query<&MemberArt>,
     mut review: crate::presentation::inventory::OpenReview,
     mut commands: Commands,
 ) {
-    for (entity, button, hold) in &holds {
+    for (entity, parent, hold) in &holds {
         if !mouse.as_ref().is_some_and(|mouse| mouse.pressed(MouseButton::Right)) {
             commands.entity(entity).remove::<RightHold>();
         } else if time.elapsed() - hold.since >= REVIEW_HOLD {
             commands.entity(entity).remove::<RightHold>();
-            review.open(button.member);
+            if let Ok(&MemberArt(member)) = art.get(parent.parent()) {
+                review.open(member);
+            }
         }
     }
 }

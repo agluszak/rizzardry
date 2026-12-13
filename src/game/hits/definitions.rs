@@ -53,7 +53,7 @@ impl Rows {
 
     /// The rows themselves, in order; none for a spell the table does not
     /// name.
-    pub fn effects(self, content: &Catalogs) -> &[EffectSpec] {
+    pub fn effects(self, content: &Catalogs) -> &'static [EffectSpec] {
         let row = |spell| content.spells.get(spell).and_then(row);
         match self {
             Self::Spell(spell) => row(spell).map_or(&[], |row| &row.effects),
@@ -379,17 +379,6 @@ impl SpellRow {
     }
 }
 
-/// What one of a spell's effects is for, as a monster weighs whether the
-/// spell is worth casting at someone.
-#[derive(Clone, Copy, Debug)]
-enum Purpose<'a> {
-    Heals,
-    Refreshes,
-    Afflicts(Condition),
-    Enchants,
-    Cures(&'a [Condition]),
-}
-
 impl SpellRow {
     /// Whether a spell would do anything to `victim` (retail
     /// `MonsterSpellTargetOK`): healing only the hurt, rest only the tired,
@@ -405,29 +394,20 @@ impl SpellRow {
         ),
         enchanted: bool,
     ) -> bool {
-        let has = |condition| conditions.has(condition);
-        let mut purposes = self
-            .effects
-            .iter()
-            .filter_map(|effect| match &effect.kind {
-                EffectKind::Heal => Some(Purpose::Heals),
-                EffectKind::Refresh => Some(Purpose::Refreshes),
-                EffectKind::Afflict { condition, .. } if !effect.landed => {
-                    Some(Purpose::Afflicts(*condition))
-                }
-                EffectKind::SpellEnchant | EffectKind::Enchant(_) => Some(Purpose::Enchants),
-                EffectKind::Cure { conditions, .. } => Some(Purpose::Cures(conditions)),
-                _ => None,
-            })
-            .peekable();
-        purposes.peek().is_none()
-            || purposes.any(|purpose| match purpose {
-                Purpose::Heals => victim.health.current < victim.health.max,
-                Purpose::Refreshes => victim.stamina.current < victim.stamina.max,
-                Purpose::Afflicts(condition) => !has(condition),
-                Purpose::Enchants => !enchanted,
-                Purpose::Cures(conditions) => conditions.iter().any(|&c| has(c)),
-            })
+        let worth = |effect: &EffectSpec| match &effect.kind {
+            EffectKind::Heal => Some(victim.health.current < victim.health.max),
+            EffectKind::Refresh => Some(victim.stamina.current < victim.stamina.max),
+            EffectKind::Afflict { condition, .. } if !effect.landed => {
+                Some(!conditions.has(*condition))
+            }
+            EffectKind::SpellEnchant | EffectKind::Enchant(_) => Some(!enchanted),
+            EffectKind::Cure { conditions: cures, .. } => {
+                Some(cures.iter().any(|&c| conditions.has(c)))
+            }
+            _ => None,
+        };
+        let mut checks = self.effects.iter().filter_map(worth);
+        checks.next().is_none_or(|first| first || checks.any(|useful| useful))
     }
 }
 
