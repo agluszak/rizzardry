@@ -324,11 +324,12 @@ fn build_world(
     root: Entity,
     geometry: &LevelDefinition,
     tables: &LootTables,
-    speakers: crate::game::npcs::LevelSpeakers,
+    path: &str,
+    speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
 ) {
     let props: Vec<_> =
         geometry.props.iter().map(|_| commands.spawn(LevelOwned(root)).id()).collect();
-    spawn_devices(commands, root, geometry, &props, tables, speakers.devices);
+    spawn_devices(commands, root, geometry, &props, tables, path, speaker);
     let collider = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
         .expect("a level's collision builds");
     commands.entity(root).insert((
@@ -422,15 +423,8 @@ pub fn activate_level(
             break;
         }
         let geometry = geometry.get(&level.definition).expect("prepared");
-        build_world(
-            &mut commands,
-            root,
-            geometry,
-            &catalogs.loot,
-            destination.speakers.take().expect("prepared"),
-        );
         let navigation = navigation::install(&mut commands, root, geometry);
-        population::populate(
+        let placed = population::populate(
             &mut commands,
             root,
             geometry,
@@ -440,6 +434,10 @@ pub fn activate_level(
             (&navigation, &mut shared.motion_configs),
             &mut rng,
         );
+        let speakers = destination.speakers.take().expect("prepared");
+        build_world(&mut commands, root, geometry, &catalogs.loot, &level.path, |index| {
+            npcs.speaker(speakers.devices.get(&index)?, &placed)
+        });
         placement.place(&mut commands, party, geometry, &destination.start);
         navigation::add_party_characters(&mut commands, root, party, &navigation);
         info!("{} is active", level.path);

@@ -8,7 +8,6 @@ use super::{Activate, By, HurtParty, LevelState};
 use crate::content::items::Dice;
 use crate::game::party::body::PartyBody;
 use crate::game::world::level::InPlay;
-use crate::game::world::level::LevelOwned;
 
 /// A device's place: the party's eye entering it, between the near and far
 /// distances from its centre, sets it going. The level authors an order,
@@ -17,7 +16,6 @@ use crate::game::world::level::LevelOwned;
 pub(crate) struct WalkVolume {
     pub centre: Vec3,
     pub range: (f32, f32),
-    pub order: usize,
 }
 
 impl WalkVolume {
@@ -48,20 +46,17 @@ impl ActiveDamageZone {
 pub(crate) fn walk(
     time: Res<Time>,
     party: Single<&Position, With<PartyBody>>,
-    mut level: Single<(Entity, &mut LevelState), With<InPlay>>,
-    mut places: Query<(Entity, &WalkVolume, &LevelOwned, Option<&mut ActiveDamageZone>)>,
+    mut level: Single<&mut LevelState, With<InPlay>>,
+    mut places: Query<(&WalkVolume, Option<&mut ActiveDamageZone>)>,
     mut commands: Commands,
 ) {
     let eye = PartyBody::eye(*party);
-    let (level, state) = &mut *level;
-    let previous = state.previous_eye;
+    let previous = level.previous_eye;
     if previous != Some(eye) {
-        state.previous_eye = Some(eye);
+        level.previous_eye = Some(eye);
     }
-    let mut places: Vec<_> =
-        places.iter_mut().filter(|(_, _, owner, _)| owner.0 == *level).collect();
-    places.sort_unstable_by_key(|(_, place, ..)| place.order);
-    for (device, place, _, zone) in places {
+    for &device in &level.walk_volumes {
+        let Ok((place, zone)) = places.get_mut(device) else { continue };
         let inside = place.contains(eye);
         if let Some(mut zone) = zone {
             if !inside {

@@ -38,7 +38,7 @@ use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::Monster;
 use crate::game::world::population::{Birth, MonsterBodies, Unborn};
 use crate::game::world::props::PropMotion;
-use crate::game::world::triggers::{self, Activate, Device, DeviceNames, TriggerEffect};
+use crate::game::world::triggers::{self, Activate, DeviceNames, TriggerEffect};
 use avian3d::prelude::{ColliderAabb, Position};
 
 /// One case of a device's gate.
@@ -70,8 +70,14 @@ struct LevelRows {
 
 /// Every level's rows, by the three letters of the level.
 static GATES: LazyLock<HashMap<String, LevelRows>> = LazyLock::new(|| {
-    ron::from_str(include_str!("../../../assets/tables/devices.ron"))
-        .expect("assets/tables/devices.ron is a table of gates")
+    let mut levels: HashMap<String, LevelRows> =
+        ron::from_str(include_str!("../../../assets/tables/devices.ron"))
+            .expect("assets/tables/devices.ron is a table of gates");
+    for rows in levels.values_mut() {
+        rows.devices =
+            rows.devices.drain().map(|(name, cases)| (name.to_ascii_lowercase(), cases)).collect();
+    }
+    levels
 });
 
 /// The party enters a level (retail's level setups, run as a level loads):
@@ -98,41 +104,12 @@ pub(super) fn enter(
 #[derive(Component, Debug)]
 pub struct Gate(&'static [Case]);
 
-/// Authored speaker candidates, consumed when the device is built and its people exist.
-#[derive(Component)]
-pub(crate) struct PendingSpeaker(pub Vec<crate::content::npcs::NpcId>);
-
-/// Bind a device once, as its authored record becomes available.
-pub(super) fn bind_devices(
-    devices: Query<(Entity, &Device, &LevelOwned, Option<&PendingSpeaker>), Added<Device>>,
-    levels: Query<(&Level, &DeviceNames)>,
-    definitions: crate::game::world::level::PlayedLevel,
-    people: Query<(Entity, &super::ActorId)>,
-    mut commands: Commands,
-) {
-    for (device, made, owner, speaker) in &devices {
-        let Ok(authored) = made.authored(owner, &definitions) else { continue };
-        let name = &authored.name;
-        if let Ok((level, names)) = levels.get(owner.0)
-            && names.named(name) == Some(device)
-            && let Some(gates) =
-                LevelInfo::for_path(&level.path).and_then(|info| GATES.get(info.location))
-            && let Some((_, cases)) =
-                gates.devices.iter().find(|(gated, _)| gated.eq_ignore_ascii_case(name))
-        {
-            commands.entity(device).insert(Gate(cases));
-        }
-        if let Some(PendingSpeaker(ids)) = speaker {
-            let mut device = commands.entity(device);
-            if let Some((speaker, _)) = people.iter().find(|(_, id)| ids.contains(&id.0)) {
-                device.insert(NpcSpeaker(speaker));
-            }
-            device.remove::<PendingSpeaker>();
-        }
-    }
-}
-
 impl Gate {
+    pub(crate) fn for_device(path: &str, name: &str) -> Option<Self> {
+        let gates = GATES.get(LevelInfo::for_path(path)?.location)?;
+        Some(Self(gates.devices.get(&name.to_ascii_lowercase())?))
+    }
+
     /// Its first matching case decides what the device and story do.
     pub(crate) fn lets_through(
         &self,

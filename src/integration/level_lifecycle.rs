@@ -250,6 +250,57 @@ fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
     assert_eq!(app.world().get::<NpcSpeaker>(device).unwrap().0, speaker);
 }
 
+#[test]
+fn a_linked_device_changes_the_variable_before_its_source_settles() {
+    use crate::content::level::{
+        StateChange, TriggerAction, TriggerDefinition, TriggerUse, VariableName,
+    };
+    use crate::game::world::triggers::{Activate, By, DeviceNames, LevelState, TriggerEffect};
+
+    let mut app = app();
+    app.add_message::<TriggerEffect>().init_resource::<crate::game::difficulty::Difficulty>();
+    crate::game::world::triggers::plugin(&mut app);
+    with_data(&mut app);
+    let level = spawn_level(&mut app, floor());
+    let world = app.world_mut();
+    let definition = world.get::<Level>(level).unwrap().definition.clone();
+    let flag = VariableName::from("linked");
+    let device = |name: &str, change, recipients: Vec<usize>| TriggerDefinition {
+        name: name.into(),
+        usable: true,
+        once: false,
+        fire_linked: !recipients.is_empty(),
+        initial: TriggerUse { action: TriggerAction::Nothing, message: None },
+        alternate: None,
+        fallback: None,
+        alternate_toggles: false,
+        recipients,
+        sound: None,
+        sound_on_commit: false,
+        required_states: vec![],
+        state_change: Some((flag.clone(), change)),
+        initial_state: Some(false),
+        range: (0.0, 0.0),
+        door: None,
+        lock: None,
+        place: None,
+        loot_table: None,
+    };
+    world.resource_mut::<Assets<LevelDefinition>>().get_mut(&definition).unwrap().triggers = vec![
+        device("source", StateChange::Toggle, vec![1]),
+        device("recipient", StateChange::Set, vec![]),
+    ];
+    app.update();
+    let world = app.world_mut();
+    let ids = world.get::<DeviceNames>(level).unwrap();
+    let (source, recipient) = (ids.named("source").unwrap(), ids.named("recipient").unwrap());
+    world.trigger(Activate { device: source, by: By::Level });
+    world.flush();
+    let state = |device| world.get::<crate::game::world::triggers::TriggerState>(device).unwrap();
+    assert!(state(source).fired && state(recipient).fired);
+    assert_eq!(world.get::<LevelState>(level).unwrap().value(&flag), 0);
+}
+
 /// Leave the test level through the real travel boundary for another that the
 /// party has never been to, which commits.
 fn leave(app: &mut App) {
