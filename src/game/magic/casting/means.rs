@@ -297,10 +297,12 @@ impl Means<'_, '_> {
                 let (level, budget) = self.monster_casters.get(caster).map_err(unavailable)?;
                 (level.0 as i32, 0, budget.0)
             };
+            let learned_failure =
+                trained.as_ref().map(|trained| trained.failure_for(spell, figure));
             let fails = |power| {
-                trained.as_ref().map_or_else(
+                learned_failure.as_ref().map_or_else(
                     || roll::spell_failure(budget, spell, power),
-                    |trained| trained.failure(spell, power),
+                    |failure| failure(power),
                 )
             };
             let points = self.pools.get(caster).ok().filter(|_| learned);
@@ -308,9 +310,13 @@ impl Means<'_, '_> {
                 .map_or(crate::content::spells::MAX_POWER, |points| affordable(spell, points));
             // Only a member's roll is paced by the round (retail
             // `ScaleByCombatPace` takes a party slot).
-            let paced = |chance| match self.casters.get(caster) {
-                Ok((_, true, ..)) => roll::paced(chance, pace),
-                _ => chance,
+            let member = self.casters.get(caster).is_ok_and(|(_, member, ..)| member);
+            let mut tried = [None; crate::content::spells::MAX_POWER as usize];
+            let mut failure = |power: u32| {
+                *tried[power as usize - 1].get_or_insert_with(|| {
+                    let chance = fails(power);
+                    if member { roll::paced(chance, pace) } else { chance }
+                })
             };
             let power = match choice.power {
                 power::AUTO => {
@@ -322,13 +328,12 @@ impl Means<'_, '_> {
                     };
                     let victim = choice.aim.body().and_then(|aimed| self.victims.get(aimed).ok());
                     let row = crate::game::hits::definitions::row(spell);
-                    let failure = std::array::from_fn(|power| paced(fails(power as u32 + 1)));
                     power::auto(
                         spell,
                         (row.and_then(|row| row.restores), row.map_or(&[], |row| &row.outlasts)),
                         victim,
                         affordable,
-                        failure,
+                        &mut failure,
                         identify,
                     )
                 }
@@ -340,7 +345,7 @@ impl Means<'_, '_> {
             };
             return Ok(Powered {
                 strength: power::strength(figure, power, boost, spell),
-                failure: paced(fails(power.clamp(1, 7))) + harder,
+                failure: failure(power.clamp(1, 7)) + harder,
                 quiet: false,
             });
         }
@@ -353,18 +358,9 @@ impl Means<'_, '_> {
         let power = match casts.use_type {
             UseType::Instrument | UseType::Gadget => {
                 let unpaced = Pace { difficulty: Difficulty::Normal, moment: 0 };
-                let chances = std::array::from_fn(|power| {
-                    roll::item(
-                        calling,
-                        skills,
-                        (casts.use_type, true),
-                        spell,
-                        power as u32 + 1,
-                        unpaced,
-                    )
-                    .0
-                });
-                power::played(rng, chances)
+                power::played(rng, |power| {
+                    roll::item(calling, skills, (casts.use_type, true), spell, power, unpaced).0
+                })
             }
             _ => casts.spell.expect("item casts a spell").power,
         };

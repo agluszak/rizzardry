@@ -393,20 +393,25 @@ pub fn activate_level(
         // A level the party has been to is not loaded or built again: it is
         // the played level already, or it is set aside and wakes.
         let known = built.iter().find(|(_, built, _)| built.path == level.path);
-        if known.is_none()
-            && !prepare(
+        let (geometry, catalogs) = if let Some((_, built, _)) = known {
+            (
+                geometry.get(&built.definition).expect("a built level keeps its definition"),
+                shared.catalogs.as_deref().expect("a built level keeps its catalogs"),
+            )
+        } else {
+            let Some(prepared) = prepare(
                 level,
                 &mut bodies,
                 &geometry,
-                &shared,
+                (&shared.catalogs, &shared.bodies),
                 &mut npcs,
                 &assets,
                 &mut destination.speakers,
-            )
-        {
-            continue;
-        }
-        let catalogs = shared.catalogs.as_deref().expect("prepared");
+            ) else {
+                continue;
+            };
+            prepared
+        };
         let party = match std::mem::replace(&mut destination.entry, Entry::Travel) {
             Entry::Travel => parties.single().expect("a party travels"),
             Entry::NewGame(drafts) => found_party(&mut commands, drafts),
@@ -418,19 +423,16 @@ pub fn activate_level(
         {
             commands.entity(*left).remove::<IsResource>().insert(SetAside { at_ms: clock.ms });
         }
-        if let Some((known, built, asleep)) = known {
+        if let Some((known, _, asleep)) = known {
             if asleep {
                 commands.entity(known).remove::<SetAside>().insert(InPlay);
             }
-            let geometry =
-                geometry.get(&built.definition).expect("a built level keeps its definition");
             placement.place(&mut commands, party, geometry, &destination.start);
             info!("{} is active again", level.path);
             commands.entity(root).despawn();
             ready.write(LevelReady);
             break;
         }
-        let geometry = geometry.get(&level.definition).expect("prepared");
         let navigation = navigation::install(&mut commands, root, geometry);
         let placed = population::populate(
             &mut commands,
@@ -457,15 +459,15 @@ pub fn activate_level(
 
 /// Whether everything a destination needs has loaded. Its files come with
 /// the game: one that fails to load is a broken installation.
-fn prepare(
+fn prepare<'a>(
     level: &Level,
     bodies: &mut MonsterBodies,
-    geometry: &Assets<LevelDefinition>,
-    shared: &SharedData,
+    geometry: &'a Assets<LevelDefinition>,
+    (catalogs, bodies_assets): (&'a Option<Res<Catalogs>>, &Assets<MonsterBody>),
     npcs: &mut crate::game::npcs::NpcPopulation,
     assets: &AssetServer,
     speakers: &mut Option<crate::game::npcs::LevelSpeakers>,
-) -> bool {
+) -> Option<(&'a LevelDefinition, &'a Catalogs)> {
     let failed = |handle: UntypedAssetId| {
         matches!(assets.get_load_state(handle), Some(LoadState::Failed(_)))
     };
@@ -474,13 +476,11 @@ fn prepare(
         "{}: a file it needs failed to load",
         level.path
     );
-    let (Some(geometry), Some(catalogs)) = (geometry.get(&level.definition), &shared.catalogs)
-    else {
-        return false;
-    };
+    let geometry = geometry.get(&level.definition)?;
+    let catalogs = catalogs.as_deref()?;
     let species = &catalogs.species;
     if !npcs.prepare(catalogs, geometry, assets, speakers) {
-        return false;
+        return None;
     }
     if bodies.0.is_empty() {
         *bodies = MonsterBodies::for_level(geometry, species, assets);
@@ -490,8 +490,9 @@ fn prepare(
         "{}: a monster's body definition failed to load",
         level.path
     );
-    bodies.0.values().all(|body| shared.bodies.contains(body))
-        && geometry.navmeshes.iter().all(|h| assets.is_loaded_with_dependencies(h))
+    (bodies.0.values().all(|body| bodies_assets.contains(body))
+        && geometry.navmeshes.iter().all(|h| assets.is_loaded_with_dependencies(h)))
+    .then_some((geometry, catalogs))
 }
 
 /// A new campaign's party, its members joining complete and in order.

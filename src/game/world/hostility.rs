@@ -100,14 +100,16 @@ impl Sides<'_, '_> {
     }
 
     pub fn standing(&self, actor: &AllegiancesItem, conditions: &Conditions) -> Standing {
-        let loyalty = match (actor.monster, self.species(actor)) {
+        let species = self.species(actor);
+        let turned = conditions.has(Condition::Turncoat);
+        let loyalty = match (actor.monster, species) {
             (Some(monster), _) if monster.species == BYSTANDER_SPECIES => Loyalty::Bystander,
-            (_, Some(own)) if own.faction != UNALIGNED && !conditions.has(Condition::Turncoat) => {
-                Loyalty::Faction(own.faction)
-            }
+            (_, Some(own)) if own.faction != UNALIGNED && !turned => Loyalty::Faction(own.faction),
             _ => Loyalty::None,
         };
-        Standing { stance: self.stance(actor, conditions), loyalty }
+        let own = own_from(actor, &self.groups, self.factions.as_deref(), || species);
+        let stance = if actor.dead.is_none() && turned { own.turned() } else { own };
+        Standing { stance, loyalty }
     }
 }
 
@@ -116,6 +118,15 @@ fn own(
     groups: &Query<&SetStance>,
     factions: Option<&Factions>,
     content: Option<&Catalogs>,
+) -> Stance {
+    own_from(actor, groups, factions, || species(content, actor.monster))
+}
+
+fn own_from<'a>(
+    actor: &AllegiancesItem,
+    groups: &Query<&SetStance>,
+    factions: Option<&Factions>,
+    species: impl FnOnce() -> Option<&'a Species>,
 ) -> Stance {
     if let Some(dead) = actor.dead {
         return dead.side;
@@ -127,7 +138,7 @@ fn own(
         .member
         .and_then(|m| groups.get(m.0).ok())
         .map(|set| set.stance)
-        .or_else(|| species(content, actor.monster).map(|kind| default_stance(kind, factions)))
+        .or_else(|| species().map(|kind| default_stance(kind, factions)))
         .unwrap_or_default()
 }
 

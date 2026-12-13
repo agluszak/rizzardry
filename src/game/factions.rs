@@ -63,12 +63,14 @@ impl Factions {
     /// Hostile under 34, neutral under 67, friendly above; the party is
     /// always friendly to itself.
     pub fn band(&self, faction: i32) -> Stance {
-        if faction == PARTY {
-            return Stance::Friendly;
-        }
-        match self.score(faction) {
-            Some(score) if score < 34 => Stance::Hostile,
-            Some(score) if score < 67 => Stance::Neutral,
+        Self::band_at(faction, self.score(faction))
+    }
+
+    pub(crate) fn band_at(faction: i32, score: Option<u8>) -> Stance {
+        match (faction, score) {
+            (PARTY, _) => Stance::Friendly,
+            (_, Some(..=33)) => Stance::Hostile,
+            (_, Some(..=66)) => Stance::Neutral,
             _ => Stance::Friendly,
         }
     }
@@ -97,14 +99,13 @@ impl Factions {
     /// 25, 55 or 75. It is news only if the band changed.
     pub fn set_band(&mut self, faction: Faction, band: Stance, now: u64) -> Option<FactionNews> {
         let index = faction as usize;
-        let before = self.band(index as i32);
         let anchor = match band {
             Stance::Hostile => 25,
             Stance::Neutral => 55,
             Stance::Friendly => 75,
         };
-        let news = self.set_score(index, anchor, now);
-        news.filter(|_| band != before)
+        let (news, band_changed) = self.set_score(index, anchor, now);
+        news.filter(|_| band_changed || (index as i32 == PARTY && band != Stance::Friendly))
     }
 
     /// The party killed one of the faction's (retail `RecordFactionOffense`).
@@ -127,7 +128,7 @@ impl Factions {
             && self.band(faction) != Stance::Hostile
         {
             // Retail `SetFactionDispositionBand`: the hostile band's anchor.
-            return self.set_score(index, 25, now);
+            return self.set_score(index, 25, now).0;
         }
         let loss = costs.unwrap_or(match self.0[index].offences {
             0..=20 => 2,
@@ -140,18 +141,19 @@ impl Factions {
     /// Move a score by `delta`, clamped to 0..99 (retail
     /// `AdjustFactionDisposition`); any movement is news.
     fn shift(&mut self, index: usize, delta: i32, now: u64) -> Option<FactionNews> {
-        self.set_score(index, (i32::from(self.0[index].score) + delta).clamp(0, 99) as u8, now)
+        self.set_score(index, (i32::from(self.0[index].score) + delta).clamp(0, 99) as u8, now).0
     }
 
     /// Commit the score, band history and notification together.
-    fn set_score(&mut self, index: usize, score: u8, now: u64) -> Option<FactionNews> {
-        let before = self.0[index].score;
-        let band = self.band(index as i32);
-        self.0[index].score = score;
-        if self.band(index as i32) != band {
-            self.0[index].band_changed = now;
+    fn set_score(&mut self, index: usize, score: u8, now: u64) -> (Option<FactionNews>, bool) {
+        let faction = index as i32;
+        let standing = &mut self.0[index];
+        let before = std::mem::replace(&mut standing.score, score);
+        let changed = Self::band_at(faction, Some(before)) != Self::band_at(faction, Some(score));
+        if changed {
+            standing.band_changed = now;
         }
-        (score != before).then_some(FactionNews { faction: index as i32, improved: score > before })
+        ((score != before).then_some(FactionNews { faction, improved: score > before }), changed)
     }
 }
 

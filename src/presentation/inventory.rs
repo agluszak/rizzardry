@@ -1069,22 +1069,26 @@ pub fn follow_held(
     sheets: Res<Assets<SpriteSheet>>,
     _content: If<Res<Catalogs>>,
     mut picture: Single<(&mut ImageNode, &mut Node, &mut Visibility), With<HeldPicture>>,
-    mut loading: Local<Handle<SpriteSheet>>,
+    mut loading: Local<Option<(crate::content::items::ItemId, Handle<SpriteSheet>)>>,
 ) {
     let (image, node, visibility) = &mut *picture;
-    let definition = held.held(*party).and_then(|item| held.definition(item));
+    let item = held.held(*party).and_then(|item| held.definition(item));
     let cursor = pointers
         .iter()
         .find(|(id, _)| **id == PointerId::Mouse)
         .and_then(|(_, location)| location.location.as_ref())
         .map(|location| location.position);
-    let (Some(definition), Some(cursor)) = (definition, cursor) else {
+    let (Some(definition), Some(cursor)) = (item, cursor) else {
         visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    *loading = assets.load(crate::content::paths::retail(&definition.image));
+    if loading.as_ref().is_none_or(|(id, _)| *id != definition.id) {
+        *loading =
+            Some((definition.id, assets.load(crate::content::paths::retail(&definition.image))));
+    }
+    let (_, sheet) = loading.as_ref().expect("held item image requested");
     let Some((picture, frame)) =
-        sheets.get(&*loading).and_then(|s| Some((s.images.first()?, s.frames.first()?)))
+        sheets.get(sheet).and_then(|s| Some((s.images.first()?, s.frames.first()?)))
     else {
         return;
     };

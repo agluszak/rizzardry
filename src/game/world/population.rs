@@ -189,22 +189,19 @@ impl MonsterBodies {
         species: &MonsterCatalog,
         assets: &AssetServer,
     ) {
-        let mut spawnable: Vec<_> = ids.into_iter().collect();
         let mut considered = std::collections::HashSet::new();
-        let mut next = 0;
-        while let Some(&id) = spawnable.get(next) {
-            next += 1;
-            let Some(kind) = species.kind(id) else { continue };
-            if !considered.insert(id) {
-                continue;
-            }
-            self.request(id, kind, assets);
-            if let Some(called) = kind
-                .special
-                .kind
-                .and_then(|kind| crate::game::hits::specials::special(kind).summons)
-            {
-                spawnable.push(called);
+        for mut id in ids {
+            while considered.insert(id) {
+                let Some(kind) = species.kind(id) else { break };
+                self.request(id, kind, assets);
+                let Some(called) = kind
+                    .special
+                    .kind
+                    .and_then(|kind| crate::game::hits::specials::special(kind).summons)
+                else {
+                    break;
+                };
+                id = called;
             }
         }
     }
@@ -586,9 +583,13 @@ pub fn populate(
                 .id()
         })
     };
+    let mut people = Vec::new();
     for placed in &geometry.monsters {
         let kind = &species[placed.species];
-        if kind.npc.is_some() {
+        if let Some(id) = kind.npc {
+            if !placed.unborn {
+                people.push((placed, kind, id));
+            }
             continue;
         }
         let actor =
@@ -608,9 +609,7 @@ pub fn populate(
     let average = npcs.average_level();
     let mut placed_actors = std::collections::HashSet::new();
     let mut speakers = Vec::new();
-    for placed in geometry.monsters.iter().filter(|placed| !placed.unborn) {
-        let kind = &species[placed.species];
-        let Some(id) = kind.npc else { continue };
+    for (placed, kind, id) in people {
         let Some(person) = npcs.place(commands, id, average, catalogs, &mut placed_actors, rng)
         else {
             continue;

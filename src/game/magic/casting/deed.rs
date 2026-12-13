@@ -56,7 +56,7 @@ pub fn cast(
     mut commands: Commands,
 ) {
     let Cast { caster, choice, again } = *cast;
-    let Some(spell) = spells.spell(choice.castable) else {
+    let Some((spell, item_def)) = spells.resolve(choice.castable) else {
         commands.trigger(Refused { caster, refusal: Refusal::NoItem });
         return;
     };
@@ -70,7 +70,6 @@ pub fn cast(
     let refuse = |commands: &mut Commands, refusal| commands.trigger(Refused { caster, refusal });
 
     // Section 2: whether it may be cast.
-    let item_def = means.item(choice.castable);
     if let Some(refusal) = means.refusal(caster, choice, spell, item_def) {
         return refuse(&mut commands, refusal);
     }
@@ -87,18 +86,28 @@ pub fn cast(
     let kind = if by_user { Targeting::Caster } else { spell.targeting };
     let aiming = kind.aiming();
     let side = standings.get(caster).map(|standing| standing.stance(&sides)).ok();
-    let extent = |power| Extent { reach: spell.reach.metres(), radius: blast_radius(spell, power) };
-
-    // Section 5: what it is aimed about; none is no target.
     let reach = spell.reach.metres();
+    let here = reaching.place(caster);
+    let at_caster = About { body: Some(caster), spot: here.feet };
+    let against = Against::of(aiming.against, side);
+    let mut reached = None;
+    // Section 5: what it is aimed about; none is no target.
     let about = match aiming.anchor {
-        Anchor::Caster => Some(reaching.about(caster)),
-        Anchor::Friend => reaching.friend(caster, choice.aim, reach).map(|b| reaching.about(b)),
-        Anchor::Foe => reaching.foe(caster, choice.aim, reach).map(|b| reaching.about(b)),
+        Anchor::Caster => Some(at_caster),
+        Anchor::Friend => reaching.friend(caster, &here, choice.aim, reach),
+        Anchor::Foe => reaching.foe(caster, &here, choice.aim, reach),
         Anchor::AnyFoe => {
-            let reached = Area::Reached { reach };
-            let any = !reaching.takes(reached, Some(caster), Against::FoesOf).is_empty();
-            any.then(|| reaching.about(caster))
+            let targets = reaching.takes(Area::Reached { reach }, Some(caster), Against::FoesOf);
+            if targets.is_empty() {
+                None
+            } else {
+                if aiming.shape == crate::content::spells::Shape::Reached
+                    && against == Against::FoesOf
+                {
+                    reached = Some(targets);
+                }
+                Some(at_caster)
+            }
         }
         Anchor::Unaimed => return refuse(&mut commands, Refusal::Unsupported),
     };
@@ -110,11 +119,11 @@ pub fn cast(
         Err(bad) => return means.bad_performance(caster, bad, &mut commands),
     };
     let power = powered.strength.power;
-    let extent = extent(power);
+    let extent = Extent { reach, radius: blast_radius(spell, power) };
 
     // Section 5: whom its shape takes in about it, its power known.
-    let against = Against::of(aiming.against, side);
-    let mut victims = reaching.shaped(aiming.shape, about, caster, extent, against);
+    let mut victims =
+        reached.unwrap_or_else(|| reaching.shaped(aiming.shape, about, caster, extent, against));
 
     // Section 7: a member's spell against enemies provokes whom it reaches,
     // whatever the roll (retail `MakeTargetGroupHostile`); one going again
@@ -153,9 +162,7 @@ pub fn cast(
         _ if !strays => None,
         Strays::Nowhere => None,
         Strays::Body => reaching.another(caster, &mut rng).map(|body| reaching.about(body)),
-        Strays::Spot => {
-            Some(About::spot(reaching.scatter(&mut rng, reaching.place(caster).feet, reach)))
-        }
+        Strays::Spot => Some(About::spot(reaching.scatter(&mut rng, here.feet, reach))),
     };
     if let Some(astray) = astray {
         news.write(MagicNews::Astray { caster });
@@ -168,9 +175,8 @@ pub fn cast(
     let backfired = came == Outcome::Backfired;
     if backfired {
         let falls_on = Against::of(aiming.falls_on, side);
-        victims = reaching.shaped(aiming.falls, reaching.about(caster), caster, extent, falls_on);
+        victims = reaching.shaped(aiming.falls, at_caster, caster, extent, falls_on);
     }
-    let here = reaching.place(caster);
     let spot = about.spot;
 
     // Section 7: it is paid for, whatever the roll.
@@ -204,7 +210,13 @@ pub fn cast(
         _ => caster,
     };
     let at_spot = matches!(aiming.from, ComesFrom::Spot | ComesFrom::SpotToSpot);
-    let from = if backfired && at_spot { spot } else { reaching.place(owner).eye };
+    let from = if backfired && at_spot {
+        spot
+    } else if owner == caster {
+        here.eye
+    } else {
+        reaching.place(owner).eye
+    };
     let aim = if at_spot { Aim::Point(spot) } else { choice.aim };
     let to = (aiming.from == ComesFrom::SpotToSpot).then_some(spot);
     let strength = match backfired {
@@ -227,12 +239,15 @@ pub fn cast(
     };
     let flies = spell.missile.is_some() && !backfired;
     let arrivals = victims.into_iter().map(|victim| {
-        let to = to.unwrap_or_else(|| reaching.place(victim).feet);
-        (victim, flies.then(|| flight(here.eye, to)))
+        (victim, flies.then(|| flight(here.eye, to.unwrap_or_else(|| reaching.place(victim).feet))))
     });
     let strike = Strike::new(rows, strength, Some(caster));
     let practice = means.practice(caster, item_def, spell, power);
-    let owner_side = standings.get(owner).ok().map(|standing| standing.stance(&sides));
+    let owner_side = if owner == caster {
+        side
+    } else {
+        standings.get(owner).ok().map(|standing| standing.stance(&sides))
+    };
     let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
     let against = Against::opposing(owner_side, backfired);
     let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);

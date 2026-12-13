@@ -241,7 +241,9 @@ pub(super) fn befalls_at_a_device(
             let single =
                 matches!(spell.targeting, Targeting::Caster | Targeting::Ally | Targeting::Enemy);
             if single && !living.is_empty() {
-                living = vec![living[rng.below(living.len() as u32) as usize]];
+                let victim = rng.below(living.len() as u32) as usize;
+                living.swap(0, victim);
+                living.truncate(1);
             }
             let strength = power::strength(0, *power, 0, spell);
             let strike = Strike::new(Rows::Spell(id), strength, None);

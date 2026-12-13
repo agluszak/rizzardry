@@ -171,18 +171,17 @@ pub fn defend(
         Some(condition) => immune.contains(&condition),
         None => matches!(row.kind, K::Slay) && death_immune,
     };
+    let resistance = realm.map(|realm| resistances.realms[realm]);
     let mut saved = false;
-    if !resisted && let (Some(save), Some(realm)) = (row.save, realm) {
-        let resistance = resistances.realms[realm];
+    if !resisted && let (Some(save), Some(resistance)) = (row.save, resistance) {
         let chance = condition_chance(level, resistance, against, save);
         resisted = save_roll(rng, difficulty.scale(chance, stance));
         saved = resisted;
     }
     if !resisted
         && row.roll.is_some()
-        && let Some(realm) = realm
+        && let Some(resistance) = resistance
     {
-        let resistance = resistances.realms[realm];
         magnitude = resist(rng, magnitude, resistance, level, against);
         resisted = magnitude == 0;
     }

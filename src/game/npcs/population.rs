@@ -72,6 +72,7 @@ pub(super) fn spawn_record(
 #[derive(Debug)]
 pub struct LevelSpeakers {
     pub devices: HashMap<usize, Vec<NpcId>>,
+    scripts: Vec<Handle<DialogueScript>>,
 }
 
 impl LevelSpeakers {
@@ -96,7 +97,7 @@ impl LevelSpeakers {
                 (!ids.is_empty()).then_some((index, ids))
             })
             .collect();
-        Self { devices }
+        Self { devices, scripts: Vec::new() }
     }
 }
 
@@ -131,29 +132,37 @@ impl NpcPopulation<'_, '_> {
         if self.peopled.is_none() {
             return false;
         }
-        let prepared = prepared.get_or_insert_with(|| LevelSpeakers::new(content, geometry));
-        let check = |handle: &Handle<DialogueScript>| {
+        let prepared = prepared.get_or_insert_with(|| {
+            let mut speakers = LevelSpeakers::new(content, geometry);
+            let scripts: BTreeSet<_> = geometry
+                .monsters
+                .iter()
+                .filter_map(|placement| content.species[placement.species].npc)
+                .chain(speakers.devices.values().flatten().copied())
+                .collect();
+            for id in scripts {
+                let definition = &content.npcs[id];
+                let load = |name| {
+                    server.load(crate::content::paths::retail(&definition.script_path(name)))
+                };
+                speakers
+                    .scripts
+                    .push(self.assets.scripts.entry(id).or_insert_with(|| load(None)).clone());
+                if let Some(name) = story::alias_of(definition.kind) {
+                    speakers.scripts.push(
+                        self.assets.renamed.entry(id).or_insert_with(|| load(Some(name))).clone(),
+                    );
+                }
+            }
+            speakers
+        });
+        let mut ready = true;
+        for handle in &prepared.scripts {
             assert!(
                 !matches!(server.get_load_state(handle), Some(bevy::asset::LoadState::Failed(_))),
                 "NPC script failed to load"
             );
-            self.scripts.contains(handle)
-        };
-        let mut ready = true;
-        let scripts: BTreeSet<_> = geometry
-            .monsters
-            .iter()
-            .filter_map(|placement| content.species[placement.species].npc)
-            .chain(prepared.devices.values().flatten().copied())
-            .collect();
-        for id in scripts {
-            let definition = &content.npcs[id];
-            let load =
-                |name| server.load(crate::content::paths::retail(&definition.script_path(name)));
-            ready &= check(self.assets.scripts.entry(id).or_insert_with(|| load(None)));
-            if let Some(name) = story::alias_of(definition.kind) {
-                ready &= check(self.assets.renamed.entry(id).or_insert_with(|| load(Some(name))));
-            }
+            ready &= self.scripts.contains(handle);
         }
         ready
     }

@@ -195,8 +195,7 @@ pub fn dismiss(
     let (v, conditions) = companions.get(companion).expect("a companion has a body");
     let (root, navigation, handles) = *level;
     let Some(shape) = handles.get(species, &body_assets) else { return false };
-    let feet = PartyBody::feet(at)
-        + Quat::from_rotation_y(facing.yaw + std::f32::consts::FRAC_PI_4) * Vec3::NEG_Z * 2.0;
+    let party_feet = PartyBody::feet(at);
     let wanted = content.npcs[id].character.as_ref().map(|t| &t.wanted);
     // They want what is on their list; an omnigun on it is any omnigun.
     let omnigun = |id| content.items[id].kind == crate::content::items::ItemKind::OMNIGUN;
@@ -213,10 +212,12 @@ pub fn dismiss(
         .filter(|&item| !cursed.get(item).is_ok_and(|curse| !curse.released))
         .chain(held.pack(companion).into_iter().flatten())
         .filter(|&item| !held.id(item).is_some_and(wants));
-    return_to_pool(returned, (root, PartyBody::feet(at)), &mut commands);
+    return_to_pool(returned, (root, party_feet), &mut commands);
     // Their seat is given up, and their companion self is set aside.
     commands.entity(companion).remove::<PartyMember>().insert(Disabled);
     if stands && !v.is_dead() {
+        let feet = party_feet
+            + Quat::from_rotation_y(facing.yaw + std::f32::consts::FRAC_PI_4) * Vec3::NEG_Z * 2.0;
         let mut kept = Newborn::rolled(species, (feet, facing.yaw), (kind, shape), &mut rng);
         kept.conditions = conditions.clone();
         // One out cold with spent stamina stands as spent as they were.

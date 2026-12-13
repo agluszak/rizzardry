@@ -152,8 +152,15 @@ pub fn force_camp(
     members: Query<(&Vitals, Has<crate::game::actors::CanAct>)>,
     mut news: MessageWriter<CampNews>,
 ) {
-    let members = || roster.iter().map(|m| members.get(m).unwrap());
-    if members().all(|(vitals, _)| vitals.is_dead()) || members().any(|(_, can_act)| can_act) {
+    let mut living = false;
+    for member in roster.iter() {
+        let (vitals, can_act) = members.get(member).expect("a member");
+        if can_act {
+            return;
+        }
+        living |= !vitals.is_dead();
+    }
+    if !living {
         return;
     }
     commands.insert_resource(Camp::UntilAble);

@@ -63,11 +63,20 @@ impl NpcActors<'_, '_> {
     }
     /// The body a person stands in, alive, in the level played.
     pub fn active_body(&self, person: Entity) -> Option<Entity> {
-        self.people.body(person).filter(|&body| {
-            self.bodies
-                .get(body)
-                .is_ok_and(|(v, _, _, l, _)| !v.is_dead() && self.levels.contains(l.0))
-        })
+        self.active(person).map(|(body, ..)| body)
+    }
+
+    fn active(
+        &self,
+        person: Entity,
+    ) -> Option<(
+        Entity,
+        crate::game::world::hostility::StandingBodyItem<'_, '_>,
+        &crate::game::actors::Level,
+    )> {
+        let body = self.people.body(person)?;
+        let (vitals, side, _, owner, level) = self.bodies.get(body).ok()?;
+        (!vitals.is_dead() && self.levels.contains(owner.0)).then_some((body, side, level))
     }
     pub fn position(&self, body: Entity) -> Option<Vec3> {
         self.bodies.get(body).ok().map(|r| r.2.translation())
@@ -90,19 +99,14 @@ impl NpcActors<'_, '_> {
         if spoken_for.is_some_and(|devices| devices.iter().any(speaks)) {
             return true;
         }
-        let Some(body) = self.active_body(person) else { return false };
-        let (_, side, ..) = self.bodies.get(body).expect("a body");
+        let Some((_, side, _)) = self.active(person) else { return false };
         side.own_with(&self.groups, factions, &self.content) != Stance::Hostile
     }
     pub fn turned(&self, person: Entity) -> bool {
-        self.active_body(person).is_some_and(|body| {
-            let (_, side, ..) = self.bodies.get(body).expect("an active body");
-            side.turned()
-        })
+        self.active(person).is_some_and(|(_, side, _)| side.turned())
     }
     pub fn species_level(&self, person: Entity) -> u32 {
-        self.active_body(person)
-            .map_or(1, |body| self.bodies.get(body).expect("an active body").4.0.max(1))
+        self.active(person).map_or(1, |(_, _, level)| level.0.max(1))
     }
 }
 #[derive(SystemParam)]

@@ -346,10 +346,6 @@ pub fn render_text(
             image.color.set_alpha(0.0);
             continue;
         };
-        let value = wrap.as_ref().map_or_else(
-            || text.value.clone(),
-            |wrap| crate::content::ui::wrap_text(&font.frames, &text.value, wrap.width),
-        );
         let palette = if let Some(palette) = &text.palette {
             let Some(palette) = sheets.get(palette) else {
                 image.color.set_alpha(0.0);
@@ -359,12 +355,14 @@ pub fn render_text(
         } else {
             None
         };
-        let raster = font.text_image_spaced(
-            &value,
-            wrap.as_ref().map_or(0, |w| w.line_spacing),
-            palette,
-            ink.as_ref().map(|i| (i.foreground, i.shadow)),
-        );
+        let ink = ink.as_ref().map(|i| (i.foreground, i.shadow));
+        let raster = if let Some(wrap) = wrap {
+            let lines =
+                crate::content::ui::wrapped_lines(&font.frames, &text.value, wrap.width, true);
+            font.text_image_lines(lines.into_iter(), wrap.line_spacing, palette, ink)
+        } else {
+            font.text_image_spaced(&text.value, 0, palette, ink)
+        };
         let size = raster.size_f32();
         image.image = images.add(raster);
         image.color.set_alpha(1.0);

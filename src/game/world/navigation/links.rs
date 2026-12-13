@@ -10,21 +10,16 @@ use super::LevelNavigation;
 use super::bake::SIZE_CLASSES;
 use crate::content::level::{LevelDefinition, LevelLink, LinkKind};
 
-use crate::game::world::props::{Prop, PropMotion};
+use crate::game::world::props::PropMotion;
 
 /// A short edge across `at`, perpendicular to `direction`: Landmass links
 /// join edges, not points.
-fn edge_across(at: Vec3, direction: Vec3, half_width: f32) -> (Vec3, Vec3) {
-    let side = direction.with_y(0.0).normalize_or(Vec3::X).cross(Vec3::Y) * half_width;
-    (at - side, at + side)
-}
-
 fn link_bundle(link: &LevelLink, archipelago: Entity, half_width: f32) -> AnimationLink3dBundle {
-    let direction = link.to - link.from;
+    let side = (link.to - link.from).with_y(0.0).normalize_or(Vec3::X).cross(Vec3::Y) * half_width;
     AnimationLink3dBundle {
         link: AnimationLink3d {
-            start_edge: edge_across(link.from, direction, half_width),
-            end_edge: edge_across(link.to, direction, half_width),
+            start_edge: (link.from - side, link.from + side),
+            end_edge: (link.to - side, link.to + side),
             kind: link.kind.into(),
             cost: 1.0,
             bidirectional: link.kind == LinkKind::Door,
@@ -87,24 +82,14 @@ impl DoorLink {
 pub fn sync_door_links(
     mut commands: Commands,
     doors: Query<
-        (
-            Entity,
-            &Prop,
-            &crate::game::world::level::LevelOwned,
-            &PropMotion,
-            &DoorLink,
-            Option<&Children>,
-        ),
+        (Entity, &PropMotion, &DoorLink, Option<&Children>),
         Or<(Changed<PropMotion>, Added<DoorLink>)>,
     >,
     links: Query<(), With<AnimationLink3d>>,
-    definitions: crate::game::world::level::PlayedLevel,
     navigation: Single<&LevelNavigation>,
 ) {
-    for (entity, prop, owner, motion, door, children) in &doors {
-        let Some(model) = prop.model(owner, &definitions) else { continue };
-        let last = model.last_frame() as f32;
-        let open = last > 0.0 && motion.frame >= last * 0.5;
+    for (entity, motion, door, children) in &doors {
+        let open = motion.last > 0.0 && motion.frame >= motion.last * 0.5;
         let existing =
             children.into_iter().flatten().copied().filter(|&child| links.contains(child));
         if open && existing.clone().next().is_none() {

@@ -146,10 +146,11 @@ pub(super) fn refresh(
     let load = burden.load;
 
     let weight = burden.weight;
+    let goal = calling.experience_goal(experience);
     for (kind, mut text) in &mut values {
         let (value, palette) = match *kind {
             Value::Experience => (format_gold(experience.earned), None),
-            Value::Goal => (format_gold(calling.experience_goal(experience)), None),
+            Value::Goal => (format_gold(goal), None),
             Value::HitPoints => (format!("{}/{}", vitals.health.current, vitals.health.max), None),
             Value::Stamina => (format!("{}/{}", vitals.stamina.current, vitals.stamina.max), None),
             Value::Load => {
@@ -181,7 +182,7 @@ pub(super) fn refresh(
         }
     }
     let progress = (experience.earned.max(experience.last_goal) - experience.last_goal) as f32
-        / (calling.experience_goal(experience) - experience.last_goal).max(1) as f32;
+        / (goal - experience.last_goal).max(1) as f32;
     for mut bar in &mut bars {
         bar.set_if_neq(PictureCrop::horizontal(0.0, (103.0 * progress.clamp(0.0, 1.0)).floor()));
     }

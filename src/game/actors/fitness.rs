@@ -134,7 +134,9 @@ fn judge(
     mut commands: Commands,
 ) {
     for (body, vitals, conditions, acts, fights) in &bodies {
-        let fit = |below| !vitals.is_dead() && conditions.below(below);
+        let worst = conditions.worst();
+        let alive = !vitals.is_dead();
+        let fit = |below| alive && worst.is_none_or(|worst| worst < below);
         let mut body = commands.entity(body);
         mark::<CanAct>(&mut body, acts, fit(Condition::Turncoat));
         mark::<CanFight>(&mut body, fights, fit(Condition::Asleep));

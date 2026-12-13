@@ -108,9 +108,10 @@ pub fn open(
 ) {
     commands.entity(merchant).insert(MerchantStock { restocked: now, maintained: now });
     for rule in &d.stock {
-        let probability = if rule.persistent { 100 } else { chance(&items[rule.item], level) };
+        let item = &items[rule.item];
+        let probability = if rule.persistent { 100 } else { chance(item, level) };
         let count = (0..rule.quantity).filter(|_| rng.below(100) < probability).count() as u32;
-        stock(commands, merchant, &items[rule.item], count);
+        stock(commands, merchant, item, count);
     }
 }
 
@@ -201,13 +202,14 @@ fn replenish(
         if !persistent && r.item == ItemId(0x1fc) && !templar {
             continue;
         }
-        let stacks = items[r.item].quantity == QuantityKind::Stack;
-        let have = if stacks { have(r.item).min(1) } else { have(r.item) };
+        let item = &items[r.item];
+        let have = have(r.item);
+        let have = if item.quantity == QuantityKind::Stack { have.min(1) } else { have };
         let wanted = u32::from(r.quantity);
         if wanted == 0 || have > wanted / 2 {
             continue;
         }
-        if !persistent && rng.below(100) >= chance(&items[r.item], level) {
+        if !persistent && rng.below(100) >= chance(item, level) {
             continue;
         }
         let n = wanted - have;
@@ -216,7 +218,7 @@ fn replenish(
             1 => n - n / 2,
             _ => n,
         };
-        stock(commands, merchant, &items[r.item], n);
+        stock(commands, merchant, item, n);
     }
 }
 /// Retail values ammunition per bundle, rounding the value of loose rounds up.
@@ -224,26 +226,13 @@ pub(super) fn ammunition_value(value: u32, units: u32) -> u64 {
     (u64::from(value) * u64::from(units)).div_ceil(u64::from(AMMUNITION_BUNDLE))
 }
 
-fn price(
-    d: &NpcDefinition,
-    item: &ItemDefinition,
-    units: u32,
-    identified: bool,
-    buying: bool,
-    skill: u32,
-) -> u32 {
+fn price_factor(d: &NpcDefinition, buying: bool, skill: u32) -> f32 {
     let mut adjustment = skill as f32 * 0.002;
     if adjustment > (d.sell_factor - d.buy_factor).abs() / 2.0 {
         adjustment /= 2.0;
     }
     let factor = if buying { d.sell_factor - adjustment } else { d.buy_factor + adjustment };
-    let factor = if factor <= 0.0 { 0.1 } else { factor };
-    let amount = if item.class == EquipClass::Ammunition {
-        (factor * ammunition_value(item.value, units) as f32) as u64
-    } else {
-        u64::from((factor * item.value as f32) as u32) * u64::from(units)
-    };
-    (if identified { amount } else { amount / 4 }).clamp(1, u64::from(u32::MAX)) as u32
+    if factor <= 0.0 { 0.1 } else { factor }
 }
 /// Whether the party has the item to sell or give: in its pool, or in a
 /// pack of one of its members (worn items are not for sale).
@@ -314,7 +303,8 @@ impl Pricing<'_, '_> {
                 (item, self.held.units(source), known.identified)
             }
         };
-        Ok(Terms { merchant, source, keeper, item, units, identified, skill })
+        let factor = price_factor(keeper, matches!(source, TradeSource::Stock(_)), skill);
+        Ok(Terms { merchant, source, item, units, identified, factor })
     }
 }
 
@@ -366,11 +356,10 @@ fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> 
 pub struct Terms<'a> {
     merchant: Entity,
     source: TradeSource,
-    keeper: &'a NpcDefinition,
     pub item: &'a ItemDefinition,
     pub units: u32,
     identified: bool,
-    skill: u32,
+    factor: f32,
 }
 
 impl Terms<'_> {
@@ -385,14 +374,13 @@ impl Terms<'_> {
         {
             return Err(TradeError::InvalidQuantity);
         }
-        let gold = price(
-            self.keeper,
-            self.item,
-            units,
-            self.identified,
-            matches!(self.source, TradeSource::Stock(_)),
-            self.skill,
-        );
+        let amount = if self.item.class == EquipClass::Ammunition {
+            (self.factor * ammunition_value(self.item.value, units) as f32) as u64
+        } else {
+            u64::from((self.factor * self.item.value as f32) as u32) * u64::from(units)
+        };
+        let gold = (if self.identified { amount } else { amount / 4 }).clamp(1, u64::from(u32::MAX))
+            as u32;
         Ok(Quote { merchant: self.merchant, source: self.source, quantity: units, gold })
     }
 }

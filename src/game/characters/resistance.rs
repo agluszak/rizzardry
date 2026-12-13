@@ -53,16 +53,16 @@ pub fn resistances<'a>(
     vitality: u32,
     worn: impl Fn(EquipSlot) -> Option<&'a ItemDefinition>,
 ) -> EnumMap<Realm, Resistance> {
+    let mut equipment = EnumMap::<Realm, i32>::default();
+    for item in EnumSet::<EquipSlot>::all().iter().filter(|slot| slot.is_active()).filter_map(worn)
+    {
+        for (realm, bonus) in &item.resistance_bonus {
+            equipment[realm] += i32::from(*bonus);
+        }
+    }
     EnumMap::from_fn(|realm: Realm| {
         let base = natural(nature[realm], vitality as i32) + trained[realm];
-        let equipment: i32 = EnumSet::<EquipSlot>::all()
-            .iter()
-            .filter(|slot| slot.is_active())
-            .filter_map(&worn)
-            .map(|item| i32::from(item.resistance_bonus[realm]))
-            .sum::<i32>()
-            .clamp(-125, 125);
-        Resistance { base, total: (base + equipment).min(100) }
+        Resistance { base, total: (base + equipment[realm].clamp(-125, 125)).min(100) }
     })
 }
 

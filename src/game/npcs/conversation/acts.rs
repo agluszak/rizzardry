@@ -186,10 +186,12 @@ pub(super) fn band(
     factions: &Factions,
 ) -> Stance {
     let score = if turned { 100 } else { (u32::from(own) + charm).min(100) as i32 };
-    let score = if d.faction != 0
-        && (d.monster_bound || factions.band(i32::from(d.faction)) == Stance::Hostile)
+    let faction = i32::from(d.faction);
+    let faction_score = factions.score(faction);
+    let score = if faction != 0
+        && (d.monster_bound || Factions::band_at(faction, faction_score) == Stance::Hostile)
     {
-        factions.score(i32::from(d.faction)).map_or(score, i32::from)
+        faction_score.map_or(score, i32::from)
     } else {
         score
     };

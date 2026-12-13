@@ -220,16 +220,15 @@ fn admit_groups(
     };
     let can_open = |fighter| {
         let (_, arms, _, fit, _, walker) = bodies.get(fighter).expect("a fighter is a monster");
-        let close = arms.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
-        fit && (arms.reaches(places.of(fighter).gap(&party_place))
-            || (close && walker.is_some_and(|walker| walker.speed > 0.0))
-            || {
-                let views = perception.view(fighter, std::iter::once(fighter).chain(living()));
-                spells
-                    .offers(fighter, &views, &aiming)
-                    .any(|(_, spell, _)| spell.aimed_at_enemies())
-                    || special.can_breathe(fighter, &views, &aiming)
-            })
+        fit && (arms.longest().is_some_and(|reach| {
+            places.of(fighter).gap(&party_place) <= reach.metres()
+                || (reach <= crate::content::species::Reach::Short
+                    && walker.is_some_and(|walker| walker.speed > 0.0))
+        }) || {
+            let views = perception.view(fighter, std::iter::once(fighter).chain(living()));
+            spells.offers(fighter, &views, &aiming).any(|(_, spell, _)| spell.aimed_at_enemies())
+                || special.can_breathe(fighter, &views, &aiming)
+        })
     };
     for (group, members, owner, leader) in &groups {
         if owner.0 != root {

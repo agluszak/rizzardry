@@ -53,19 +53,21 @@ pub fn trimesh(
 /// closed shape (each part at its first pose), for walkers' links while it
 /// is open.
 pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, door: bool) {
-    let frame = 0.0;
+    let closed = |part: &crate::content::level::PropModelPart| {
+        part.keys.first().copied().unwrap_or(part.transform)
+    };
     let doorway = door
         .then(|| {
             DoorLink::around(prop.parts.iter().flat_map(|part| {
-                let closed = part.keys.first().copied().unwrap_or(part.transform);
-                part.collision.vertices.iter().map(move |&v| closed.transform_point(v))
+                let at = closed(part);
+                part.collision.vertices.iter().map(move |&v| at.transform_point(v))
             }))
         })
         .flatten();
     entity.insert((
         Name::new(prop.name.clone()),
         Prop { definition: index },
-        PropMotion::default(),
+        PropMotion { last: prop.last_frame() as f32, ..default() },
         Transform::default(),
     ));
     if let Some(doorway) = doorway {
@@ -73,7 +75,7 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
     }
     entity.with_children(|parts| {
         for (part_index, part) in prop.parts.iter().enumerate() {
-            let at = if part.keys.is_empty() { part.transform } else { pose(&part.keys, frame) };
+            let at = closed(part);
             let mut part_entity = parts.spawn((PropPart { part: part_index }, at));
             // Only a camera-facing walk-through sprite has no fixed shape.
             if prop.face_camera && !prop.collidable {
@@ -108,6 +110,7 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
 pub struct PropMotion {
     pub frame: f32,
     pub target: f32,
+    pub last: f32,
 }
 
 impl PropMotion {
@@ -117,7 +120,7 @@ impl PropMotion {
 
     pub fn activate(mut motion: Mut<Self>, prop: &PropModel, animation: Animation) {
         let playing = motion.is_moving();
-        let last = prop.last_frame() as f32;
+        let last = motion.last;
         match animation {
             Animation::Toggle if playing => motion.target = motion.frame,
             Animation::Toggle | Animation::Start if !playing => {

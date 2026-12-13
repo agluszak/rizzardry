@@ -124,8 +124,7 @@ pub fn play_ambient_sounds(
                 debug!("ambience: {} at {loudness:.2}", sound.path);
                 commands.entity(entity).insert((
                     AudioPlayer::new(assets.load(crate::content::paths::retail(&sound.path))),
-                    PlaybackSettings::LOOP
-                        .with_volume(Volume::Linear(sound.volume.end() * loudness)),
+                    PlaybackSettings::LOOP.with_volume(volume),
                 ));
             }
             continue;

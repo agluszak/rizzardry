@@ -77,7 +77,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         return;
     }
     let Some(q) = world.get::<DialogueState>(view).and_then(|s| s.quote()) else { return };
-    let Some(SplitArt { image, name, mut description }) =
+    let Some(SplitArt { image, name, description }) =
         world.run_system_cached_with(split_art, q).ok().flatten()
     else {
         return;
@@ -85,11 +85,11 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     let assets = world.resource::<AssetServer>().clone();
     let font = assets.load::<SpriteSheet>("retail://data/fonts/wiz_text_font.sti");
     let sheet = assets.load::<SpriteSheet>("retail://data/dialogs/popup_splititem.sti");
-    if let Some(font) = world.resource::<Assets<SpriteSheet>>().get(&font) {
-        while font.text_width(&description) > 169 {
-            description.pop();
-        }
-    }
+    let description = world
+        .resource::<Assets<SpriteSheet>>()
+        .get(&font)
+        .map_or(description.as_str(), |font| font.fitting_prefix(&description, 169))
+        .to_owned();
     let previous_focus = world.resource::<InputFocus>().get();
     let overlay = world
         .spawn((

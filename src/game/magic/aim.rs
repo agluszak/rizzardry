@@ -8,7 +8,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::reach::{Aim, ahead, in_cone};
+use super::reach::{Aim, in_cone};
 use crate::content::spells::Shape;
 use crate::game::actors::{Place, Places};
 use crate::game::characters::Vitals;
@@ -167,17 +167,19 @@ impl Reaching<'_, '_> {
 
     /// The friend an aim from `whose` takes: the body aimed at, if it is
     /// `whose` or friendly to them, and they reach it.
-    pub fn friend(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
+    pub(super) fn friend(&self, whose: Entity, from: &Place, at: Aim, reach: f32) -> Option<About> {
         let body = at.body()?;
         let (mine, _) = self.stands.get(whose).ok()?;
         let (theirs, never) = self.stands.get(body).ok()?;
-        (!never
-            && (body == whose
-                || hostility::between(mine.standing(&self.sides), theirs.standing(&self.sides))
-                    == Stance::Friendly)
-            && (body == whose
-                || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)))
-        .then_some(body)
+        if never {
+            return None;
+        }
+        let there = if body == whose { *from } else { self.place(body) };
+        (body == whose
+            || (hostility::between(mine.standing(&self.sides), theirs.standing(&self.sides))
+                == Stance::Friendly
+                && reaches(from, &there, reach, &self.obstacles)))
+        .then_some(About { body: Some(body), spot: there.feet })
     }
 
     /// Another body in the fight a spell gone astray goes at, at random:
@@ -203,8 +205,8 @@ impl Reaching<'_, '_> {
             let (x, z) = (across(rng), across(rng));
             let up = rng.below(1001) as f32 / 1000.0 * reach;
             let mut point = origin + Vec3::new(x, up, z);
-            if let Ok(way) = Dir3::new(point - origin)
-                && let Some(hit) = self.obstacles.first_hit(origin, way, origin.distance(point))
+            if let Ok((way, distance)) = Dir3::new_and_length(point - origin)
+                && let Some(hit) = self.obstacles.first_hit(origin, way, distance)
             {
                 point = origin + *way * hit.distance;
             }
@@ -326,8 +328,7 @@ impl Reaching<'_, '_> {
     /// The foe an aim from `whose` picks among the living foes it reaches:
     /// the one aimed at, or for an automatic aim the one nearest its heading,
     /// the nearer of equals.
-    pub fn foe(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
-        let from = self.place(whose);
+    pub(super) fn foe(&self, whose: Entity, from: &Place, at: Aim, reach: f32) -> Option<About> {
         let (mine, false) = self.stands.get(whose).ok()? else { return None };
         let mine = mine.standing(&self.sides);
         let candidate = |(body, vitals, theirs): (
@@ -346,14 +347,15 @@ impl Reaching<'_, '_> {
             (gap <= reach && self.obstacles.clear(from.eye, there.eye))
                 .then_some((body, there.feet, gap))
         };
-        match at {
+        let (body, spot, _) = match at {
             Aim::Ahead => {
                 let mut foes: Vec<_> = self.bodies.iter().filter_map(candidate).collect();
                 foes.sort_by_key(|&(body, ..)| self.order_of(body));
-                ahead(from.eye, from.forward(), f32::INFINITY, foes)
+                super::reach::ahead_candidate(from.eye, from.forward(), f32::INFINITY, foes)?
             }
-            _ => candidate(self.bodies.get(at.body()?).ok()?).map(|(body, ..)| body),
-        }
+            _ => candidate(self.bodies.get(at.body()?).ok()?)?,
+        };
+        Some(About { body: Some(body), spot })
     }
 
     /// Whom `area`, `whose` it is, takes in, against `against`.

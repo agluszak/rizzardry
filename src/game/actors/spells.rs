@@ -13,7 +13,7 @@ use enum_map::EnumMap;
 
 use crate::content::characters::{Attribute, Realm};
 use crate::content::items::Dice;
-use crate::content::spells::{Amount, Boost, Pulsing, SpellDefinition, SpellId, Spread, WhileLaid};
+use crate::content::spells::{Amount, Boost, Pulsing, SpellDefinition, SpellId, WhileLaid};
 use crate::game::data::Catalogs;
 use crate::game::hits::definitions::row;
 use crate::game::party::roster::PartyMember;
@@ -122,18 +122,21 @@ impl std::ops::AddAssign for Bonus {
 /// its row in `assets/tables/spells_laid.ron`.
 fn bonus(laid: Enchantment, row: &WhileLaid) -> Bonus {
     let amount = |amount: &Option<Amount>| amount.map_or(0, |amount| laid.amount(&amount));
-    fn spread<T: PartialEq>(laid: Enchantment, spread: &Option<Spread<T>>, kind: T) -> i32 {
-        spread
-            .as_ref()
-            .filter(|spread| spread.covers(kind))
-            .map_or(0, |spread| laid.amount(&spread.amount))
-    }
+    let resistance = row.resistance.as_ref().map(|spread| (spread, laid.amount(&spread.amount)));
+    let attributes =
+        row.attributes.as_ref().map(|spread| (spread, laid.amount(&spread.amount) as u32));
     Bonus {
         armour: amount(&row.armour),
         penetration: amount(&row.penetration),
         to_hit: amount(&row.to_hit),
-        resistance: EnumMap::from_fn(|realm| spread(laid, &row.resistance, realm)),
-        attributes: EnumMap::from_fn(|attribute| spread(laid, &row.attributes, attribute) as u32),
+        resistance: EnumMap::from_fn(|realm| {
+            resistance.filter(|(spread, _)| spread.covers(realm)).map_or(0, |(_, amount)| amount)
+        }),
+        attributes: EnumMap::from_fn(|attribute| {
+            attributes
+                .filter(|(spread, _)| spread.covers(attribute))
+                .map_or(0, |(_, amount)| amount)
+        }),
         missiles: amount(&row.missiles) as u32,
         reduction: amount(&row.reduction),
         stride: laid.power as f32 * row.stride_per_power,

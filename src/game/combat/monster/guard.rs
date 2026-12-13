@@ -47,12 +47,13 @@ impl Guards<'_, '_> {
     ) -> Result<Attempt> {
         let ((body, a, conditions, level), (reach, traits, vitals)) = self.monsters.get(monster)?;
         let blind = conditions.has(Condition::Blind) && !traits.has(Trait::EffectiveWhileBlind);
-        if reach.longest().is_none() || (blind && !reach.reaches(gap)) {
-            return Ok(Attempt::Retreat(Conduct::Withdraw));
-        }
+        let Some(longest) = reach.longest() else { return Ok(Attempt::Retreat(Conduct::Withdraw)) };
         let strikes = |waits| Attempt::Strike(Fights { waits, berserk: false });
-        if !reach.reaches(gap) {
-            return Ok(strikes(false));
+        if !matches!(
+            gap.partial_cmp(&longest.metres()),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            return Ok(if blind { Attempt::Retreat(Conduct::Withdraw) } else { strikes(false) });
         }
         let temper = &self.content.species[body.species].temper;
         let intelligence = a[Attribute::Intelligence];
@@ -63,6 +64,7 @@ impl Guards<'_, '_> {
                     && conditions.below(Condition::Blind)
                     && rng.below(100) < intelligence =>
             {
+                let from = self.places.of(monster);
                 viewed
                     .iter()
                     .filter(|view| view.body != monster && view.stance == Stance::Friendly)
@@ -70,7 +72,7 @@ impl Guards<'_, '_> {
                     .filter(|&other| {
                         self.fellows.get(other).is_ok_and(|(vitals, theirs_level)| {
                             let health = vitals.health;
-                            self.places.gap(monster, other) <= guards.metres()
+                            from.gap(&self.places.of(other)) <= guards.metres()
                                 && theirs_level > level
                                 && health.current * 100 / health.max.max(1) < 40
                         })

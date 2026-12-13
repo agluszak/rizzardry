@@ -9,8 +9,8 @@ use crate::content::items::{AttackEffect, AttackEffects, AttackMode, Dice};
 use crate::content::items::{ItemDefinition, QuantityKind, WEAPONS, WeaponKind};
 use crate::content::species::{AttackWord, MonsterKind, Reach};
 use crate::game::characters::{Calling, skill_available};
-use crate::game::inventory::WeaponSlot;
-use crate::game::items::{Burden, Items, Strength, missile, weapon_skill};
+use crate::game::inventory::{EquipSlot, WeaponSlot};
+use crate::game::items::{Burden, Strength, missile, weapon_skill};
 
 /// The sound class of a blow with nothing in hand (retail's class 9).
 const FIST_SOUND: u8 = 9;
@@ -241,8 +241,7 @@ fn strength_divisor(weapon: Option<&ItemDefinition>, slot: WeaponSlot, bonus: bo
 }
 
 /// The two hands are one calculation: each can use the other's weapon or ammunition.
-pub(super) fn write_hands(
-    member: Entity,
+pub(super) fn write_hands<'a>(
     mut arms: Mut<Arms>,
     (a, skills, calling, abilities, traits, burden): (
         &Attributes,
@@ -252,20 +251,19 @@ pub(super) fn write_hands(
         &Traits,
         &Burden,
     ),
-    held: &Items,
+    held: impl Fn(EquipSlot) -> Option<(Entity, &'a ItemDefinition, Option<u16>)>,
 ) {
     let Arms::Hands(hands) = &*arms else { return };
     let mut next = (**hands).clone();
     let [main, off] = &mut next;
     let get = |slot: WeaponSlot| {
-        let entity = held.worn(member, slot.equip())?;
-        let definition = held.definition(entity)?;
+        let (entity, definition, charges) = held(slot.equip())?;
         Some(HeldWeapon {
             entity,
             definition,
             weapon: weapon_skill(definition),
             launcher: WEAPONS.kind(definition.kind).filter(|row| row.launcher),
-            charges: held.charges(entity),
+            charges,
         })
     };
     let (main_item, off_item) = (get(WeaponSlot::Primary), get(WeaponSlot::Secondary));
@@ -302,6 +300,10 @@ pub(super) fn write_hands(
             .map(|attribute| a[attribute] as i32);
     let main_item = main_item.as_ref();
     let off_item = off_item.as_ref();
+    let physical = calling.physical_levels();
+    let single_swing = main_weapon
+        .and_then(|w| WEAPONS.kind(w.definition.kind))
+        .is_some_and(|row| row.single_swing);
     for (hand, grip, item, partner, other) in [
         (main, main_grip, main_item, off_item, off_weapon),
         (off, off_grip, off_item, main_item, main_weapon),
@@ -364,7 +366,6 @@ pub(super) fn write_hands(
                 dual_penalty = -(if primary { 10 } else { 20 }) - (100 - skill) / 4;
             }
             let handling = score * 10 / divisor;
-            let physical = calling.physical_levels();
             let felt = |penalty| if modern { penalty / 2 } else { penalty };
             to_hit = weapon.map_or(0, |w| w.hit_bonus) + ammunition.map_or(0, |m| m.hit_bonus);
             damage = weapon.filter(|_| launcher.is_some()).map_or(0, |w| w.damage.base * 10);
@@ -390,14 +391,7 @@ pub(super) fn write_hands(
             };
             initiative = weapon.map_or(handling / 10, |w| w.damage_bonus);
             let score = (speed + initiative * 10 + shared) / 3;
-            let most = if main_weapon
-                .and_then(|w| WEAPONS.kind(w.definition.kind))
-                .is_some_and(|row| row.single_swing)
-            {
-                1
-            } else {
-                1 + (score > 66) as u32 + (score > 99) as u32
-            };
+            let most = if single_swing { 1 } else { 1 + (score > 66) as u32 + (score > 99) as u32 };
             swings = Swings { most, extra: weapon.map_or(0, |w| w.extra_swings) };
         }
         let critical = if !ranged {

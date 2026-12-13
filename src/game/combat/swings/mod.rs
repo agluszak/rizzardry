@@ -208,6 +208,7 @@ fn seek(
     let (standing, ordered) = actors.get(actor)?;
     let combatants = fight.map_or(&[][..], Combatants::entities);
     let at = places.of(actor);
+    let standing = standing.standing(&sides);
     let mut sought = Vec::new();
     let mut nearest = None;
     for other in fellows
@@ -218,9 +219,7 @@ fn seek(
         .filter(|&entity| entity != actor)
     {
         let (their, theirs, skills, ailing, arms) = candidates.get(other)?;
-        if their.is_dead()
-            || hostility::between(standing.standing(&sides), theirs.standing(&sides)) != seeks
-        {
+        if their.is_dead() || hostility::between(standing, theirs.standing(&sides)) != seeks {
             continue;
         }
         let stealth = skills[Skill::Stealth];

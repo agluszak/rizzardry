@@ -156,7 +156,8 @@ impl Deed {
 /// takes the effects directly and owns their presentation.
 pub(crate) fn strike_now(world: &mut World, strike: Strike, victim: Entity) -> Result<Vec<Effect>> {
     let mut report = Impact::default();
-    effects::land(world, &strike, victim, &mut report)?;
+    let (specs, _) = strike.effects(world.resource::<crate::game::data::Catalogs>());
+    effects::land(world, &strike, &specs, victim, &mut report)?;
     Ok(report.effects)
 }
 
@@ -237,17 +238,25 @@ fn land_on(
     victims: Vec<Entity>,
     report: &mut Impact,
 ) -> Result {
+    if victims.is_empty() {
+        return Ok(());
+    }
+    let (specs, party) = strike.effects(world.resource::<crate::game::data::Catalogs>());
     for victim in victims {
         if world.get::<Disabled>(victim).is_some()
             || world.get::<crate::game::characters::Vitals>(victim).is_none()
         {
             continue;
         }
-        effects::land(world, strike, victim, report)?;
+        effects::land(world, strike, &specs, victim, report)?;
         if !report.party_reached && world.get::<PartyMember>(victim).is_some() {
             report.party_reached = true;
-            let () =
-                world.run_system_cached_with(effects::lands_on_party, (strike, &mut *report))?;
+            if !party.is_empty() {
+                let () = world.run_system_cached_with(
+                    effects::lands_on_party,
+                    (strike, &party[..], &mut *report),
+                )?;
+            }
         }
     }
     Ok(())

@@ -42,12 +42,22 @@ pub struct SpellSources<'w, 's> {
 
 impl SpellSources<'_, '_> {
     pub fn spell(&self, source: Source) -> Option<&SpellDefinition> {
+        self.resolve(source).map(|(spell, _)| spell)
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        source: Source,
+    ) -> Option<(&SpellDefinition, Option<&crate::content::items::ItemDefinition>)> {
         let content = self.content.as_ref()?;
-        let id = match source {
-            Source::Learned(id) | Source::Monster(id) => id,
-            Source::Item(item) => self.items.casts(item)?.spell?.spell,
+        let (id, item) = match source {
+            Source::Learned(id) | Source::Monster(id) => (id, None),
+            Source::Item(item) => {
+                let item = self.items.casts(item)?;
+                (item.spell?.spell, Some(item))
+            }
         };
-        content.spells.get(id)
+        Some((content.spells.get(id)?, item))
     }
 }
 
@@ -74,9 +84,17 @@ pub struct LearnedCaster {
 
 impl LearnedCasterItem<'_, '_> {
     pub fn failure(&self, spell: &SpellDefinition, power: u32) -> u32 {
+        self.failure_for(spell, self.level(spell))(power)
+    }
+
+    pub(crate) fn failure_for<'a>(
+        &self,
+        spell: &'a SpellDefinition,
+        level: i32,
+    ) -> impl Fn(u32) -> u32 + use<'a> {
         let book = self.skills[super::best_book((self.calling, self.training), spell)];
         let realm = spell.realm.map_or(0, |realm| self.skills[realm.skill()]);
-        roll::learned((book, realm), self.level(spell), spell, power)
+        move |power| roll::learned((book, realm), level, spell, power)
     }
 
     pub fn level(&self, spell: &SpellDefinition) -> i32 {

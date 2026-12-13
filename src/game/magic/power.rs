@@ -80,14 +80,13 @@ pub fn auto(
     (restores, outlasts): (Option<Restores>, &[Condition]),
     victim: Option<(&Vitals, &crate::game::characters::Conditions, bool)>,
     affordable: u32,
-    failure: [u32; MAX_POWER as usize],
+    mut failure: impl FnMut(u32) -> u32,
     identify: Option<(u8, u32)>,
 ) -> u32 {
     if let Some((difficulty, boost)) = identify {
         return identifying(boost, difficulty).min(affordable);
     }
     let Some((victim, conditions, member)) = victim else { return 1 };
-    let failure = |power: u32| failure[power as usize - 1];
     let power = if outlasts.is_empty() {
         let Some(restores) = restores else { return 1 };
         let missing = match restores {
@@ -147,9 +146,9 @@ pub fn auto(
 /// at the first power at or under it, starting from a chance of 7 a power,
 /// steps further down while the chance is over a roll below 100, taking 7 off
 /// the chance each step. 0 is played badly.
-pub fn played(rng: &mut GameRng, failure: [u32; MAX_POWER as usize]) -> u32 {
+pub fn played(rng: &mut GameRng, failure: impl Fn(u32) -> u32) -> u32 {
     let mut power = MAX_POWER;
-    while power > 0 && failure[power as usize - 1] > 15 {
+    while power > 0 && failure(power) > 15 {
         power -= 1;
     }
     while power > 0 && power * 7 > rng.below(100) {
@@ -255,7 +254,14 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                auto(&spell, (Some(pool), &[]), Some((&vitals, &none, member)), 7, failure, None),
+                auto(
+                    &spell,
+                    (Some(pool), &[]),
+                    Some((&vitals, &none, member)),
+                    7,
+                    |p| failure[p as usize - 1],
+                    None
+                ),
                 expected,
                 "{pool:?}: {health} HP, {stamina} stamina, failure {failure:?}"
             );
@@ -275,7 +281,7 @@ mod tests {
                     (None, &[Condition::Poisoned]),
                     Some((&vitals, &poisoned, true)),
                     affordable,
-                    [failure; 7],
+                    |_| failure,
                     None
                 ),
                 expected

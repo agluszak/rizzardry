@@ -73,6 +73,10 @@ impl Formation {
         if self.row_of(member).is_some() {
             return;
         }
+        self.seat_without_place(member);
+    }
+
+    fn seat_without_place(&mut self, member: Entity) {
         for row in [Row::Front, Row::Center, Row::Rear] {
             if self.seat_in(row, member) {
                 return;
@@ -121,18 +125,19 @@ impl Formation {
     /// place and remembers its row; back, they return to that row when it
     /// has room, or are seated like a joiner.
     pub fn update_seat(&mut self, member: Entity, away: bool) {
-        if away {
-            if let Some(row) = self.take_seat(member) {
-                self.vacated.insert(member, row);
-            }
+        let seat = self.place_of(member);
+        if seat.is_some() == !away {
             return;
         }
-        if self.row_of(member).is_some() {
-            return;
-        }
-        let returned = self.vacated.remove(&member).is_some_and(|row| self.seat_in(row, member));
-        if !returned {
-            self.seat(member);
+        self.update_seat_at(member, seat);
+    }
+
+    fn update_seat_at(&mut self, member: Entity, seat: Option<(Row, usize)>) {
+        if let Some((row, seat)) = seat {
+            self.seats[row][seat] = None;
+            self.vacated.insert(member, row);
+        } else if !self.vacated.remove(&member).is_some_and(|row| self.seat_in(row, member)) {
+            self.seat_without_place(member);
         }
     }
 
@@ -155,15 +160,14 @@ impl Formation {
     /// Whether the center rank stands between two members on opposite
     /// sides, so a touch-range blow cannot pass (retail `FrontRankScreens`).
     pub fn screens(&self, from: Entity, to: Entity) -> bool {
-        match (self.row_of(from), self.row_of(to)) {
-            (Some(from), Some(to)) => {
-                from != to
-                    && from != Row::Center
-                    && from.opposite() == Some(to)
-                    && self.occupied(Row::Center)
-            }
-            _ => false,
-        }
+        self.row_of(from).zip(self.row_of(to)).is_some_and(|(from, to)| self.screens_rows(from, to))
+    }
+
+    pub(crate) fn screens_rows(&self, from: Row, to: Row) -> bool {
+        from != to
+            && from != Row::Center
+            && from.opposite() == Some(to)
+            && self.occupied(Row::Center)
     }
 
     /// How many occupied rows stand between a member and a monster in
@@ -171,7 +175,10 @@ impl Formation {
     /// the monster's row is occupied; for the row opposite it, one more when
     /// that row or the center screens.
     pub fn rows_between(&self, member: Entity, quadrant: Row) -> u32 {
-        let Some(row) = self.row_of(member) else { return 0 };
+        self.row_of(member).map_or(0, |row| self.rows_between_rows(row, quadrant))
+    }
+
+    fn rows_between_rows(&self, row: Row, quadrant: Row) -> u32 {
         if row == quadrant {
             return 0;
         }
@@ -187,17 +194,18 @@ impl Formation {
     /// reach a step, past touch to none; long and extreme reach are not
     /// shortened.
     pub fn reach(&self, member: Entity, quadrant: Row, reach: Reach) -> Option<Reach> {
+        self.row_of(member).map_or(Some(reach), |row| self.reach_from(row, quadrant, reach))
+    }
+
+    pub(crate) fn reach_from(&self, row: Row, quadrant: Row, reach: Reach) -> Option<Reach> {
         if reach >= Reach::Long {
             return Some(reach);
         }
-        let mut reach = Some(reach);
-        for _ in 0..self.rows_between(member, quadrant) {
-            reach = match reach {
-                Some(Reach::Short) => Some(Reach::Touch),
-                _ => None,
-            };
+        match (self.rows_between_rows(row, quadrant), reach) {
+            (0, _) => Some(reach),
+            (1, Reach::Short) => Some(Reach::Touch),
+            _ => None,
         }
-        reach
     }
 }
 
@@ -244,8 +252,9 @@ pub fn keep_seat(
         let Ok(mut formation) = formations.get_mut(member.0) else { continue };
         // Only a seat that is to change is touched, so that the formation
         // is marked changed when it has.
-        if formation.row_of(entity).is_some() != stands {
-            formation.update_seat(entity, !stands);
+        let seat = formation.place_of(entity);
+        if seat.is_some() != stands {
+            formation.update_seat_at(entity, seat);
         }
     }
 }

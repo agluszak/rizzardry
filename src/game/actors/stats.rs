@@ -160,16 +160,17 @@ pub fn reaches(
     (b, to): (Entity, &Place),
     reach: Reach,
 ) -> bool {
-    let seated = |body| formation.row_of(body).is_some();
-    let through_formation = |member, seat: &Place, other: &Place| {
+    let through_formation = |row, seat: &Place, other: &Place| {
         let side = seat.quadrant(other.feet);
-        formation.reach(member, side, reach).is_some_and(|r| seat.gap(other) <= r.metres())
+        formation.reach_from(row, side, reach).is_some_and(|r| seat.gap(other) <= r.metres())
     };
-    match (seated(a), seated(b)) {
-        (true, true) => a == b || reach > Reach::Touch || !formation.screens(a, b),
-        (true, false) => through_formation(a, from, to),
-        (false, true) => through_formation(b, to, from),
-        (false, false) => from.gap(to) <= reach.metres(),
+    match (formation.row_of(a), formation.row_of(b)) {
+        (Some(a_row), Some(b_row)) => {
+            a == b || reach > Reach::Touch || !formation.screens_rows(a_row, b_row)
+        }
+        (Some(row), None) => through_formation(row, from, to),
+        (None, Some(row)) => through_formation(row, to, from),
+        (None, None) => from.gap(to) <= reach.metres(),
     }
 }
 

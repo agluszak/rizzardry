@@ -400,15 +400,17 @@ fn level_up(profession: Profession, source: LevelSourceItem<'_, '_>) -> impl Bun
 fn pay_down_debt(abilities: &mut Abilities, profession: Profession, points: u32) -> u32 {
     let minimums = &profession.row().minimums;
     let mut paid = 0;
+    let mut debt = EnumMap::from_fn(|a| minimums[a] - minimums[a].min(abilities.0[a]));
     while paid < points {
-        let deficit = |a: Attribute| minimums[a] - minimums[a].min(abilities.0[a]);
-        let Some(worst) = EnumSet::<Attribute>::all()
-            .iter()
-            .filter(|&a| deficit(a) > 0)
-            .max_by_key(|&a| (deficit(a), std::cmp::Reverse(a as u8)))
+        let Some((worst, &amount)) =
+            debt.iter().max_by_key(|&(a, amount)| (*amount, std::cmp::Reverse(a as u8)))
         else {
             break;
         };
+        if amount == 0 {
+            break;
+        }
+        debt[worst] -= 1;
         abilities.0[worst] += 1;
         paid += 1;
     }
@@ -628,16 +630,24 @@ pub fn budget(
     gender: super::Gender,
     profession: Profession,
 ) -> Result<u32, &'static str> {
+    birth_attributes(race, gender, profession).map(|(_, points)| points)
+}
+
+fn birth_attributes(
+    race: super::Race,
+    gender: super::Gender,
+    profession: Profession,
+) -> Result<(Abilities, u32), &'static str> {
     let base = race.row().attributes.ok_or("Choose a playable race.")?;
     if profession.row().only_gender.is_some_and(|only| only != gender) {
         return Err("Valkyries must be female.");
     }
-    let required: u32 =
-        profession.row().minimums.iter().map(|(a, &minimum)| minimum - minimum.min(base[a])).sum();
+    let mut abilities = Abilities(base);
+    let required: u32 = raise_to_minimums(&mut abilities, profession).values().sum();
     if required > 60 {
         return Err("This race cannot meet the profession's requirements.");
     }
-    Ok(60 - required)
+    Ok((abilities, 60 - required))
 }
 
 /// What a new character's skills start at: each of the profession's skills
@@ -674,10 +684,7 @@ fn conceive(
     mut commands: Commands,
 ) -> Result {
     let Conceive { draft, race, gender, profession } = *conceive;
-    let Ok(points) = budget(race, gender, profession) else { return Ok(()) };
-    let base = race.row().attributes.ok_or("a playable race has attributes")?;
-    let minimums = &profession.row().minimums;
-    let abilities = Abilities(EnumMap::from_fn(|a| base[a].max(minimums[a])));
+    let Ok((abilities, points)) = birth_attributes(race, gender, profession) else { return Ok(()) };
     let (portrait, personality, voice) =
         super::creation::identity::defaults(race, gender, profession);
     let mut identity = drafts.get_mut(draft)?;

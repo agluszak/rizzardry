@@ -82,7 +82,7 @@ pub(in crate::game::world) fn move_prop(
                 return doing.decline(&mut effects);
             }
             door.open = open;
-            motion.target = if open { model.map_or(0.0, |p| p.last_frame() as f32) } else { 0.0 };
+            motion.target = if open { motion.last } else { 0.0 };
         }
         Animate(animation) => {
             let Some(model) = model else { return doing.decline(&mut effects) };

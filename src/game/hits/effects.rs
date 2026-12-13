@@ -45,14 +45,15 @@ impl Strike {
 pub(super) fn land(
     world: &mut World,
     strike: &Strike,
+    specs: &[EffectSpec],
     victim: Entity,
     report: &mut Impact,
 ) -> Result {
     let mut previous = None;
-    for spec in strike.effects(world.resource::<Catalogs>()).filter(|spec| spec.on != Whom::Party) {
+    for spec in specs {
         let alive = world.get::<Vitals>(victim).is_some_and(|vitals| !vitals.is_dead());
         if let Some(outcome) = world
-            .run_system_cached_with(land_row, (strike, (victim, spec, previous), &mut *report))?
+            .run_system_cached_with(land_row, (strike, spec, (victim, previous), &mut *report))?
         {
             previous = Some(outcome);
         }
@@ -65,12 +66,14 @@ pub(super) fn land(
 }
 
 impl Strike {
-    pub(super) fn effects(self, content: &Catalogs) -> impl Iterator<Item = EffectSpec> + use<> {
+    pub(super) fn effects(self, content: &Catalogs) -> (Vec<EffectSpec>, Vec<EffectSpec>) {
         self.rows
             .effects(content, self.strength.power)
             .iter()
             .cloned()
             .chain(self.rows.appended(self.strength.power))
+            .filter_map(|row| applied::for_blow(row, self.rows.blow()))
+            .partition(|row| row.on != Whom::Party)
     }
 
     fn spell(self, content: &Catalogs) -> Option<&SpellDefinition> {
@@ -90,9 +93,10 @@ impl Strike {
 }
 
 fn land_row(
-    (InRef(strike), In((victim, spec, previous)), InMut(report)): (
+    (InRef(strike), InRef(spec), In((victim, previous)), InMut(report)): (
         InRef<Strike>,
-        In<(Entity, EffectSpec, Option<Outcome>)>,
+        InRef<EffectSpec>,
+        In<(Entity, Option<Outcome>)>,
         InMut<Impact>,
     ),
     mut bodies: Query<(
@@ -117,24 +121,23 @@ fn land_row(
         (resistances, immune, nature),
         (trained, member),
     ) = bodies.get_mut(victim)?;
-    let blow = strike.rows.blow();
-    let Some(spec) = applied::for_blow(spec, blow) else { return Ok(None) };
-    if !applied::is_for(&spec, member, kind.map(|kind| kind.0)) {
+    if !applied::is_for(spec, member, kind.map(|kind| kind.0)) {
         return Ok(None);
     }
-    if applied::waits(&spec, previous) {
+    if applied::waits(spec, previous) {
         return Ok(Some(Outcome::Missed));
     }
-    let spec = spec.pick(&mut rng);
+    let spec = spec.clone().pick(&mut rng);
     let spell = strike.spell(&content);
     let rolled = strike.magnitude(&spec, spell, &mut rng);
+    let stance = sides.stance(&side, &conditions);
     let magnitude = match defences::defend(
         &mut rng,
         (&spec, spec.realm(spell)),
         rolled,
         strike.strength,
         *difficulty,
-        (vitals.is_dead(), level.0, sides.stance(&side, &conditions), resistances),
+        (vitals.is_dead(), level.0, stance, resistances),
         (immune.0, nature.death_immune),
     ) {
         defences::Defended::Through(magnitude) => magnitude,
@@ -194,7 +197,6 @@ fn land_row(
             Effect::Raised { victim }
         }
         K::Afflict { condition, poison, indefinite } => {
-            let stance = sides.stance(&side, &conditions);
             let Some(lasting) = applied::afflicts(condition, stance, indefinite, magnitude) else {
                 return Ok(Some(Outcome::Missed));
             };
@@ -295,7 +297,11 @@ fn land_row(
 /// members have of spell points, the spells laid on the party, the pool
 /// that heat takes from, and the purse.
 pub(super) fn lands_on_party(
-    (InRef(strike), InMut(report)): (InRef<Strike>, InMut<Impact>),
+    (InRef(strike), InRef(specs), InMut(report)): (
+        InRef<Strike>,
+        InRef<[EffectSpec]>,
+        InMut<Impact>,
+    ),
     party: Single<(Entity, &mut PartyInventory, &PartyRoster)>,
     mut members: Query<(&Vitals, &mut SpellPoints)>,
     mut laying: Laying,
@@ -310,16 +316,12 @@ pub(super) fn lands_on_party(
     let spell = strike.spell(&content);
     let own = || spell.expect("only a spell's row is the spell's own");
     let mut previous = None;
-    for spec in strike
-        .effects(&content)
-        .filter_map(|row| applied::for_blow(row, strike.rows.blow()))
-        .filter(|row| row.on == Whom::Party)
-    {
-        if applied::waits(&spec, previous) {
+    for spec in specs {
+        if applied::waits(spec, previous) {
             previous = Some(Outcome::Missed);
             continue;
         }
-        let magnitude = strike.magnitude(&spec, spell, &mut rng);
+        let magnitude = strike.magnitude(spec, spell, &mut rng);
         if spec.chance.is_some_and(|chance| rng.below(100) >= chance) {
             previous = Some(Outcome::Missed);
             continue;

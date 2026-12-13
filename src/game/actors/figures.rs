@@ -200,7 +200,16 @@ pub(super) fn defenses(
     ) in &mut actors
     {
         let spells = laid.for_actor(entity);
-        let worn = |slot| items.worn_definition(entity, slot);
+        let mut equipment = EnumMap::<
+            crate::game::inventory::EquipSlot,
+            Option<(Entity, Option<&crate::content::items::ItemDefinition>)>,
+        >::default();
+        for (slot, item) in items.in_use(entity) {
+            if equipment[slot].is_none() {
+                equipment[slot] = Some((item, items.definition(item)));
+            }
+        }
+        let worn = |slot| equipment[slot].and_then(|(_, definition)| definition);
         super::armour::protection(
             (a, skills, calling.map(|calling| (calling, abilities)), nature, burden),
             (vitals, conditions, traits, waited),
@@ -213,10 +222,12 @@ pub(super) fn defenses(
             && (body_changed || arms.is_added())
         {
             super::arm::write_hands(
-                entity,
                 arms,
                 (a, skills, calling, abilities, traits, burden),
-                &items,
+                |slot| {
+                    let (item, definition) = equipment[slot]?;
+                    Some((item, definition?, items.charges(item)))
+                },
             );
         }
         if !body_changed && !affected(entity) {
@@ -268,11 +279,9 @@ pub(super) fn defenses(
         });
         reduction.set_if_neq(Reduction((nature.reduction + trained + spells.reduction).min(100)));
         let mut worn = [0; 3];
-        for (_, item) in items.in_use(entity) {
-            if let Some(protection) = items.definition(item) {
-                for (sum, &bonus) in worn.iter_mut().zip(&protection.regeneration) {
-                    *sum += i32::from(bonus);
-                }
+        for protection in equipment.values().flatten().filter_map(|(_, definition)| *definition) {
+            for (sum, &bonus) in worn.iter_mut().zip(&protection.regeneration) {
+                *sum += i32::from(bonus);
             }
         }
         let scale = level.mastery(calling);

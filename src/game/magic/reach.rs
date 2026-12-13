@@ -49,14 +49,22 @@ pub fn ahead(
     reach: f32,
     candidates: impl IntoIterator<Item = (Entity, Vec3, f32)>,
 ) -> Option<Entity> {
+    ahead_candidate(eye, forward, reach, candidates).map(|(entity, ..)| entity)
+}
+
+pub(super) fn ahead_candidate(
+    eye: Vec3,
+    forward: Vec3,
+    reach: f32,
+    candidates: impl IntoIterator<Item = (Entity, Vec3, f32)>,
+) -> Option<(Entity, Vec3, f32)> {
+    let forward = forward.with_y(0.0);
     candidates
         .into_iter()
         .filter(|(_, _, distance)| *distance <= reach)
-        .map(|(entity, at, distance)| {
-            (entity, (at - eye).with_y(0.0).angle_between(forward.with_y(0.0)), distance)
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
-        .map(|(entity, ..)| entity)
+        .map(|candidate @ (_, at, _)| ((at - eye).with_y(0.0).angle_between(forward), candidate))
+        .min_by(|(a, first), (b, next)| a.total_cmp(b).then(first.2.total_cmp(&next.2)))
+        .map(|(_, candidate)| candidate)
 }
 
 /// Whether `target` lies within a cone's arcs along `aim`, both directions

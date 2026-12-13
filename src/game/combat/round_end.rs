@@ -93,18 +93,24 @@ fn leave_fight(
 ) -> Result<Vec<Entity>> {
     let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
     let body = |actor: Entity| bodies.get(actor).expect("a combatant has a body");
-    let alive = |actor: Entity| !body(actor).0.is_dead();
     // A living foe, by how they stand; the dead are nobody's foe.
-    let foe_of = |m: Entity, other: Entity| {
-        other != m
-            && alive(other)
-            && crate::game::world::hostility::between(
-                body(m).1.standing(&sides),
-                body(other).1.standing(&sides),
-            ) == Stance::Hostile
-    };
+    let living: bevy::ecs::entity::EntityHashMap<_> = combatants
+        .iter()
+        .filter_map(|&actor| {
+            let (vitals, standing) = body(actor);
+            (!vitals.is_dead()).then_some((actor, standing))
+        })
+        .collect();
     let sees_foe = |m: Entity| {
-        combatants.iter().any(|&other| foe_of(m, other) && eyesight.makes_out(m, other))
+        let mine = living[&m].standing(&sides);
+        combatants.iter().any(|&other| {
+            other != m
+                && living.get(&other).is_some_and(|theirs| {
+                    crate::game::world::hostility::between(mine, theirs.standing(&sides))
+                        == Stance::Hostile
+                        && eyesight.makes_out(m, other)
+                })
+        })
     };
     // The groups fighting, as their members joined; a member is of none.
     let fought: bevy::ecs::entity::EntityIndexSet =
@@ -113,8 +119,8 @@ fn leave_fight(
     let mut going: Vec<Entity> = Vec::new();
     for group in fought {
         let Ok(group_members) = groups.get(group) else { continue };
-        let fellows = || group_members.iter().filter(|&m| combatants.contains(&m) && alive(m));
-        let Some(side) = fellows().next().map(|m| body(m).1.own(&sides)) else {
+        let fellows = || group_members.iter().filter(|m| living.contains_key(m));
+        let Some(side) = fellows().next().map(|m| living[&m].own(&sides)) else {
             going.push(group);
             continue;
         };
@@ -274,24 +280,29 @@ fn judge_victory(
         return Ok(false);
     }
     pause.0 = Timer::from_seconds(ROUND_SECONDS, TimerMode::Once);
-    let approaching = combatants.entities().iter().any(|&entity| {
-        monsters.get(entity).is_ok_and(|(arms, vitals, _, walker)| {
-            let gap = roster.first().map_or(f32::INFINITY, |&member| places.gap(entity, member));
-            monster::close::needs_approach(
-                !vitals.is_dead() && walker.is_some_and(|walker| walker.speed > 0.0),
+    let mut active = round.attacked;
+    let mut hostiles_left = false;
+    let party = roster.first().map(|&member| places.of(member));
+    for &entity in combatants.entities() {
+        let Ok((arms, vitals, standing, walker)) = monsters.get(entity) else { continue };
+        if vitals.is_dead() {
+            continue;
+        }
+        active |= !active
+            && walker.is_some_and(|walker| walker.speed > 0.0)
+            && monster::close::needs_approach(
+                true,
                 arms.longest().unwrap_or(crate::content::species::Reach::Touch),
-                gap,
-            )
-        })
-    });
-    let active = round.attacked || approaching;
+                party.as_ref().map_or(f32::INFINITY, |party| places.of(entity).gap(party)),
+            );
+        hostiles_left |= !hostiles_left
+            && !leaving.contains(&entity)
+            && standing.stance(&sides) == Stance::Hostile;
+        if active && hostiles_left {
+            break;
+        }
+    }
     battle.passive_rounds = if active { 0 } else { battle.passive_rounds + 1 };
-    let hostiles_left = combatants.entities().iter().any(|&entity| {
-        !leaving.contains(&entity)
-            && monsters.get(entity).is_ok_and(|(_, vitals, standing, ..)| {
-                !vitals.is_dead() && standing.stance(&sides) == Stance::Hostile
-            })
-    });
     if hostiles_left && battle.passive_rounds < PASSIVE_ROUNDS {
         return Ok(false);
     }
