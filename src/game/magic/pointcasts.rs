@@ -3,12 +3,11 @@
 //! fail to resist it, or an elemental answers the summoner. The cast is paid
 //! for and rolled as any other ([`super::casting`]); the arithmetic of what it
 //! then does is [`super::workings`].
-use super::Outcome;
-use super::casting::{MagicNews, Worked};
+use super::casting::{MagicNews, Report};
 use super::may::Refusal;
 use super::reach::Aim;
-use super::reach::Marked;
 use super::workings::{self, Response};
+use super::{Outcome, Strength};
 use crate::content::characters::{Realm, Skill};
 use crate::content::monster::MonsterBody;
 use crate::content::species::MonsterKind;
@@ -27,7 +26,7 @@ use crate::game::{
         level::{Level, LevelOwned},
         navigation::{LevelNavigation, WalkerMotionConfig},
         obstacles::WorldObstacles,
-        population::{self, Monster, MonsterBodies, PopulationIds, Unborn},
+        population::{self, Monster, MonsterBodies},
         triggers::LevelState,
     },
 };
@@ -75,13 +74,13 @@ fn release_lured(
 
 /// Where a point spell may be cast: a spot within the spell's reach and an
 /// eye's height of the caster's eye that the caster sees.
-fn spot(aim: Aim, eye: Vec3, reach: f32, obstacles: &WorldObstacles) -> Result<Marked, Refusal> {
+fn spot(aim: Aim, eye: Vec3, reach: f32, obstacles: &WorldObstacles) -> Result<Vec3, Refusal> {
     match aim {
         Aim::Point(at)
             if eye.distance(at) <= reach + crate::content::EYE_HEIGHT
                 && obstacles.clear(eye, at) =>
         {
-            Ok(Marked::Spot(at))
+            Ok(at)
         }
         _ => Err(Refusal::NoTarget),
     }
@@ -95,7 +94,7 @@ pub(super) fn mark(
     alive: Query<&Vitals>,
     places: crate::game::actors::Places,
     obstacles: WorldObstacles,
-) -> Result<Marked, Refusal> {
+) -> Result<Vec3, Refusal> {
     if summoning
         && elementals.get(caster).is_ok_and(|summoned| {
             summoned.iter().any(|elemental| alive.get(elemental).is_ok_and(|v| !v.is_dead()))
@@ -109,7 +108,7 @@ pub(super) fn mark(
 /// A Hypnotic Lure, once paid for and rolled, short of a fizzle, stands at
 /// its spot for the turns the spell lasts.
 pub(super) fn lure(
-    In(worked): In<Worked>,
+    In((at, report, strength)): In<(Vec3, Report, Strength)>,
     mut commands: Commands,
     level: Single<Entity, With<InPlay>>,
     spells: Res<Catalogs>,
@@ -117,8 +116,6 @@ pub(super) fn lure(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, strength, marked } = worked;
-    let Marked::Spot(at) = marked else { return };
     let (outcome, spell) = (report.outcome, &spells.spells[report.spell]);
     news.write(MagicNews::Done(report));
     if outcome == Outcome::Fizzled {
@@ -180,12 +177,12 @@ pub fn calls(
     let mut order: Vec<_> = monsters
         .iter()
         .filter(|(_, _, owner, ..)| owner.0 == root)
-        .map(|(entity, monster, ..)| (monster.location, entity))
+        .map(|(entity, monster, ..)| (monster.placement.is_none(), monster.placement, entity))
         .collect();
     order.sort_unstable();
     // Who resists a lure already is judged before those before this one go.
     let mut tested = Vec::new();
-    for (_, monster) in order {
+    for (_, _, monster) in order {
         let (_, kind, _, pose, influence) = monsters.get(monster)?;
         let (standing, can_fight, conditions, level, resistances, species, member) =
             minds.get(monster)?;
@@ -225,16 +222,14 @@ pub fn calls(
 /// weighted by the summoner's realm skills (none of fire under water), its
 /// tier by the power, friendly unless the summoning backfired.
 pub(super) fn summon(
-    In(worked): In<Worked>,
+    In((at, report, strength)): In<(Vec3, Report, Strength)>,
     mut commands: Commands,
     realm_skills: Query<&Skills, With<Calling>>,
     level: Single<&LevelState, With<InPlay>>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, strength, marked } = worked;
     let caster = report.caster;
-    let Marked::Spot(at) = marked else { return };
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));
     if outcome == Outcome::Fizzled {
@@ -266,9 +261,8 @@ pub struct Answers {
 pub fn answer(
     answers: On<Answers>,
     mut commands: Commands,
-    level: Single<(Entity, &Unborn, &MonsterBodies, &LevelNavigation), With<InPlay>>,
+    level: Single<(Entity, &MonsterBodies, &LevelNavigation), With<InPlay>>,
     battle: Single<Entity, With<Battle>>,
-    ids: PopulationIds,
     mut laying: crate::game::actors::Laying,
     (spells, body_assets, mut configs): (
         Res<Catalogs>,
@@ -279,17 +273,11 @@ pub fn answer(
     mut rng: ResMut<GameRng>,
 ) {
     let Answers { caster, at, summoned, strength } = *answers;
-    let (root, unborn, level_bodies, navigation) = *level;
+    let (root, level_bodies, navigation) = *level;
     let battle = *battle;
-    let (location, authored) = ids.next(root, unborn);
     let kind = &spells.species[summoned.species];
     let body = level_bodies.get(summoned.species, &body_assets).unwrap();
-    let member = population::Newborn::rolled(
-        (location, summoned.species),
-        (at, 0.0),
-        (kind, body),
-        &mut rng,
-    );
+    let member = population::Newborn::rolled(summoned.species, (at, 0.0), (kind, body), &mut rng);
     let stance = if summoned.backfired { Stance::Hostile } else { Stance::Friendly };
     // The buff's duration is drawn before the elemental is made, as the
     // original draws it.
@@ -321,7 +309,7 @@ pub fn answer(
         &mut commands,
         root,
         [member],
-        (authored, Some(SetStance { stance, at: clock.ms })),
+        Some(SetStance { stance, at: clock.ms }),
         &spells,
         (navigation, &mut configs),
         |elemental| {

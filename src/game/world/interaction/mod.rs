@@ -30,10 +30,9 @@ use crate::game::combat::Battle;
 use crate::game::data::Catalogs;
 use crate::game::difficulty::Difficulty;
 use crate::game::magic::Outcome;
-use crate::game::magic::casting::{MagicNews, Worked};
+use crate::game::magic::casting::{MagicNews, Report};
 use crate::game::magic::may::Refusal;
 use crate::game::magic::reach::Aim;
-use crate::game::magic::reach::Marked;
 use crate::game::magic::workings;
 use crate::game::rng::GameRng;
 use crate::game::time::GameClock;
@@ -531,17 +530,17 @@ pub(crate) fn mark(
     attempts: Query<(&DeviceInteraction, &AttemptOn)>,
     guarded: Query<&Guarded>,
     content: Res<Catalogs>,
-) -> Result<Marked, Refusal> {
+) -> Result<Entity, Refusal> {
     let Aim::Device(on) = aim else { return Err(Refusal::NoTarget) };
     let (attempt, device) = attempts.get(on).map_err(|_| Refusal::NoTarget)?;
     let guard = guarded.get(device.0).map_err(|_| Refusal::NoTarget)?;
     match &attempt.work {
-        Work::Picking(_) => Ok(Marked::Attempt(on)),
+        Work::Picking(_) => Ok(on),
         Work::Disarming(_) => {
             let (kind, _) = guard.trap().ok_or(Refusal::NoTarget)?;
             crate::game::magic::traps::validate(kind, &content)
                 .map_err(|_| Refusal::Unsupported)?;
-            Ok(Marked::Attempt(on))
+            Ok(on)
         }
         Work::Looting => Err(Refusal::NoTarget),
     }
@@ -554,16 +553,19 @@ pub(crate) fn mark(
 /// other disarms the trap or sets it off on its caster. A fizzle does
 /// nothing.
 pub(crate) fn cast_at(
-    In((worked, divine)): In<(Worked, bool)>,
+    In((attempt, report, strength, divine)): In<(
+        Entity,
+        Report,
+        crate::game::magic::Strength,
+        bool,
+    )>,
     mut attempts: Query<(&mut DeviceInteraction, &AttemptOn)>,
     guards: Query<&Guarded>,
     mut rng: ResMut<GameRng>,
     (mut news, mut told): (MessageWriter<LockNews>, MessageWriter<MagicNews>),
     mut commands: Commands,
 ) -> Result {
-    let Worked { report, strength, marked } = worked;
     let caster = report.caster;
-    let Marked::Attempt(attempt) = marked else { return Ok(()) };
     let (outcome, level) = (report.outcome, workings::level(strength));
     told.write(MagicNews::Done(report));
     let (mut interaction, device) = attempts.get_mut(attempt)?;

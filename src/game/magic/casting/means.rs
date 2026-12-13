@@ -112,7 +112,11 @@ impl Means<'_, '_> {
         commands: &mut Commands,
     ) -> Report {
         let stamina = self.toll(caster, choice, spell, power, rng);
-        commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
+        let points = match choice.castable {
+            Source::Learned(_) => spell.realm.map(|realm| (realm, spell.cost * power)),
+            _ => None,
+        };
+        commands.run_system_cached_with(pay, (caster, stamina, points));
         Report {
             caster,
             spell: spell.id,

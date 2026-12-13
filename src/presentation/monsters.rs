@@ -26,9 +26,9 @@ use crate::presentation::screen_art::visible_if;
 const DIE: &str = "DIE";
 
 /// Seconds into its first cycle a monster starts at. Retail starts each
-/// idle at a random frame; here it varies by location.
-fn first_phase(monster: &Monster) -> f32 {
-    (monster.location.unsigned_abs() % 97) as f32 * 0.37
+/// idle at a random frame; here it varies by actor.
+fn first_phase(actor: Entity) -> f32 {
+    (actor.to_bits() % 97) as f32 * 0.37
 }
 
 /// Optional visual content retained while its model loads and plays. It is
@@ -148,7 +148,7 @@ pub fn animate_monsters(
     mut commands: Commands,
     time: Res<Time<Virtual>>,
     mut actors: Query<(
-        (Entity, &Monster, &crate::game::characters::Vitals, Option<&Cycle>),
+        (Entity, &crate::game::characters::Vitals, Option<&Cycle>),
         &MonsterVisual,
         &mut MonsterPlayback,
         Option<&LinearVelocity>,
@@ -158,7 +158,7 @@ pub fn animate_monsters(
     roots: Query<&Children, With<ModelRoot>>,
     mut cycles: Query<(&ModelCycle, &mut MorphWeights, &mut Visibility)>,
 ) {
-    for ((actor, monster, vitals, asked), visual, mut playback, velocity, children) in &mut actors {
+    for ((actor, vitals, asked), visual, mut playback, velocity, children) in &mut actors {
         let Some(model) = models.get(&visual.0) else { continue };
         // What the game asked for, unless the actor has died or its model
         // has no such cycle, which is over as soon as asked.
@@ -189,7 +189,7 @@ pub fn animate_monsters(
             // The first cycle starts part-way in.
             let mut played = Stopwatch::new();
             if playback.playing.is_none() {
-                played.set_elapsed(Duration::from_secs_f32(first_phase(monster)));
+                played.set_elapsed(Duration::from_secs_f32(first_phase(actor)));
             }
             playback.playing = Some((wanted.to_owned(), played));
         }

@@ -36,7 +36,7 @@ use crate::game::world::level::InPlay;
 use crate::game::world::level::{Level, LevelOwned, LevelReady, SetAside};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::Monster;
-use crate::game::world::population::{Birth, MonsterBodies, Unborn};
+use crate::game::world::population::{Birth, MonsterBodies};
 use crate::game::world::props::PropMotion;
 use crate::game::world::triggers::{self, Activate, Device, DeviceNames, TriggerEffect};
 use avian3d::prelude::{ColliderAabb, Position};
@@ -174,7 +174,7 @@ pub(super) fn befalls_at_a_device(
     In(row): In<DeviceAct>,
     party: Single<(Entity, &PartyRoster)>,
     mut members: Query<(&mut Experience, &Vitals)>,
-    mut played: Option<Single<(&Level, &Unborn, &mut MonsterBodies), With<InPlay>>>,
+    mut played: Option<Single<(&Level, &mut MonsterBodies), With<InPlay>>>,
     mut generators: Query<(&Name, &mut EncounterGenerator, &LevelOwned)>,
     (definitions, server): (Res<Assets<LevelDefinition>>, Res<AssetServer>),
     held: Items,
@@ -208,7 +208,7 @@ pub(super) fn befalls_at_a_device(
         // The generators that draw from one table draw from another from
         // now on (retail `SetEncounterTable`); what it holds is made ready.
         DeviceAct::Breeds { from, to } => {
-            if let Some((level, _, bodies)) = played.as_deref_mut()
+            if let Some((level, bodies)) = played.as_deref_mut()
                 && let Some(definition) = definitions.get(&level.definition)
                 && let Some((to, other)) = definition
                     .encounters
@@ -247,12 +247,7 @@ pub(super) fn befalls_at_a_device(
         // Every group of a species still to be born is (retail
         // `GiveBirthToMonster` on each).
         DeviceAct::Births(species) => {
-            if let Some((_, unborn, _)) = played.as_deref() {
-                let of_species = unborn.0.iter().filter(|(_, one)| one.monster.species == *species);
-                let groups: std::collections::BTreeSet<i32> =
-                    of_species.map(|(group, _)| *group).collect();
-                births.write_batch(groups.into_iter().map(Birth));
-            }
+            births.write(Birth(*species));
         }
         DeviceAct::Hurt(count, sides, base) => {
             let dice = Dice { count: *count, sides: *sides, base: *base };

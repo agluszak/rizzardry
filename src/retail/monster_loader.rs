@@ -16,7 +16,7 @@ use bevy::reflect::TypePath;
 use super::LoadError;
 use super::level_loader::{LoadedTextures, load_material, sibling};
 use super::mesh_record::FACE_TWO_SIDED;
-use super::monster::{MonsterCycle, read_cycle, read_species};
+use super::monster::{MonsterCycle, read_body, read_cycle, read_cycles};
 use super::space::retail_position;
 use crate::content::monster::{MonsterBody, MonsterCycleModel, MonsterModel, MonsterPart};
 
@@ -102,10 +102,10 @@ impl AssetLoader for MlsLoader {
     ) -> Result<MonsterModel, LoadError> {
         let mut text = Vec::new();
         reader.read_to_end(&mut text).await?;
-        let species = read_species(&String::from_utf8_lossy(&text));
+        let authored = read_cycles(&String::from_utf8_lossy(&text));
         let mut textures = LoadedTextures::default();
         let mut cycles = bevy::platform::collections::HashMap::new();
-        for (name, file, fps) in &species.cycles {
+        for (name, file, fps) in authored {
             let path = sibling(context, ".", &format!("{file}.mon")).ok_or_else(|| {
                 LoadError::Invalid(format!("cannot name a file beside {}", context.path()))
             })?;
@@ -142,7 +142,7 @@ impl AssetLoader for MlsLoader {
             }
             let frames_per_second = fps.unwrap_or(cycle.frames_per_second);
             cycles.insert(
-                name.clone(),
+                name.to_owned(),
                 MonsterCycleModel { frames_per_second, parts, frame_count: frames.len() },
             );
         }
@@ -161,7 +161,7 @@ impl AssetLoader for MlsLoader {
 /// requested asset type, so the same authored file has independent readiness
 /// for required body metadata and optional visual construction.
 pub(crate) const BODY_LOADER: super::Decode<MonsterBody> =
-    super::Decode(&["mls"], |bytes| Ok(read_species(&String::from_utf8_lossy(bytes)).body));
+    super::Decode(&["mls"], |bytes| Ok(read_body(&String::from_utf8_lossy(bytes))));
 
 #[cfg(test)]
 mod tests {
@@ -173,8 +173,7 @@ mod tests {
         let files = crate::retail::files::retail_files();
         for species in ["savant_trooper", "dark_savant", "baruta_fish"] {
             let bytes = files.read(&format!("data/monsters/{species}.mls")).unwrap().unwrap();
-            let definition = read_species(&String::from_utf8_lossy(&bytes));
-            for (name, file, fps) in definition.cycles {
+            for (name, file, fps) in read_cycles(&String::from_utf8_lossy(&bytes)) {
                 let bytes = files.read(&format!("data/monsters/{file}.mon")).unwrap().unwrap();
                 let cycle = read_cycle(&bytes).unwrap();
                 let frames: Vec<Vec<Vec3>> = cycle

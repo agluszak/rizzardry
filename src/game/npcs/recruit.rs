@@ -226,7 +226,7 @@ pub fn dismiss(
     commands.entity(companion).remove::<PartyMember>().insert(Disabled);
     if stands && !v.is_dead() {
         let kind = &content.species[species];
-        let mut kept = Newborn::rolled((-1, species), (feet, facing.yaw), (kind, shape), &mut rng);
+        let mut kept = Newborn::rolled(species, (feet, facing.yaw), (kind, shape), &mut rng);
         kept.conditions = conditions.clone();
         // One out cold with spent stamina stands as spent as they were.
         if conditions.exhausted() {
@@ -438,7 +438,7 @@ mod tests {
             .spawn((
                 super::super::Embodies(scene.record),
                 crate::game::world::population::Monster {
-                    location: 0,
+                    placement: None,
                     species: 0,
                     body: ScaledBody::new(&MonsterBody::default(), 0),
                 },

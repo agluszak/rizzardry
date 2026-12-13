@@ -83,14 +83,3 @@ pub fn blast_radius(spell: &SpellDefinition, power: u32) -> f32 {
 pub fn flight(from: Vec3, to: Vec3) -> f32 {
     to.distance(from) / MISSILE_SPEED
 }
-
-/// What a utility spell takes as its target (`docs/rules/casting.md` section
-/// 8): nothing, a spot, an item, a body, or the attempt under way.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Marked {
-    Nothing,
-    Spot(Vec3),
-    Item(Entity),
-    Body(Entity),
-    Attempt(Entity),
-}

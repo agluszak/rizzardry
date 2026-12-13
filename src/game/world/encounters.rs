@@ -11,7 +11,7 @@ use super::identify::{EscortOf, Escorts, GroupMembers};
 use super::level::LevelOwned;
 use super::navigation::{LevelNavigation, Walker, WalkerMotionConfig, feet};
 use super::obstacles::WorldObstacles;
-use super::population::{self, Monster, MonsterBodies, PopulationIds, Unborn};
+use super::population::{self, Monster, MonsterBodies, Unborn};
 use super::{ActorPose, STEP_HEIGHT};
 use crate::content::items::Dice;
 use crate::content::level::{EncounterLimits, EncounterTable, EncounterTime, Encounters};
@@ -251,21 +251,17 @@ fn spawn_group(
     navigation: &LevelNavigation,
     configs: &mut Assets<WalkerMotionConfig>,
     obstacles: &WorldObstacles,
-    unborn: &mut Unborn,
-    next: &mut (i32, i32),
     // What its leader follows; an escort's follows nothing of its own.
     script: Option<&str>,
     rng: &mut GameRng,
 ) -> Option<Entity> {
     let kind = &content.species[id];
     let definition = bodies.0.get(id, bodies.1).expect("bodies load with the level");
-    let (location, authored) = *next;
-    let mut members = population::roll_group(location, (id, count), (kind, definition), rng);
+    let mut members = population::roll_group((id, count), (kind, definition), rng);
     if members.is_empty() {
         return None;
     }
     members[0].script = script.map(str::to_owned);
-    *next = (location + members.len() as i32, authored + 1);
     let yaw = crate::game::party::body::yaw_toward(toward - at);
     let spots = population::scatter(
         (at, yaw, 2.0 * members[0].monster.body.radius),
@@ -280,14 +276,18 @@ fn spawn_group(
         member.yaw = yaw;
     }
     if kind.unborn {
-        unborn.0.extend(members.into_iter().map(|member| (authored, member)));
+        commands.spawn((
+            super::identify::MonsterGroup::default(),
+            LevelOwned(root),
+            Unborn(members),
+        ));
         return None;
     }
     Some(population::spawn_group(
         commands,
         root,
         members,
-        (authored, None),
+        None,
         content,
         (navigation, configs),
         |_| {},
@@ -357,11 +357,6 @@ fn poll_generators(
     mut rng: ResMut<GameRng>,
 ) {
     let (root, mut budget, arrival) = budgets.into_inner();
-    let mut order: Vec<_> = generators
-        .iter()
-        .filter(|(_, _, owner)| owner.0 == root)
-        .map(|(entity, _, _)| entity)
-        .collect();
     let mut forced = false;
     if let Some(arrival) = arrival {
         let elapsed = match *arrival {
@@ -390,24 +385,31 @@ fn poll_generators(
                 encounter.spawned += elapsed;
             }
         }
-        if forced && order.len() > 1 {
-            let count = order.len() as u32;
+    }
+    if forced {
+        let mut order: Vec<_> = generators
+            .iter()
+            .filter(|(_, _, owner)| owner.0 == root)
+            .map(|(entity, _, _)| entity)
+            .collect();
+        let count = order.len() as u32;
+        if count > 1 {
             for _ in 0..count {
                 let (first, second) = (rng.below(count) as usize, rng.below(count) as usize);
                 order.swap(first, second);
             }
         }
-    }
-    for entity in order {
-        let (_, mut generator, _) = generators.get_mut(entity).unwrap();
-        if !forced {
-            if !generator.timer.tick(time.delta()).is_finished() {
-                continue;
-            }
-            generator.timer =
-                Timer::from_seconds(jittered(generator.interval, &mut rng), TimerMode::Once);
+        for entity in order {
+            commands.run_system_cached_with(admit_and_retire, (entity, true));
         }
-        commands.run_system_cached_with(admit_and_retire, (entity, forced));
+    } else {
+        for (entity, mut generator, owner) in &mut generators {
+            if owner.0 == root && generator.timer.tick(time.delta()).is_finished() {
+                generator.timer =
+                    Timer::from_seconds(jittered(generator.interval, &mut rng), TimerMode::Once);
+                commands.run_system_cached_with(admit_and_retire, (entity, false));
+            }
+        }
     }
 }
 
@@ -492,7 +494,10 @@ fn admit_and_retire(
             }
         }
     }
-    commands.run_system_cached_with(spawn_encounter, (entity, forced));
+    commands.run_system_cached_with(
+        spawn_encounter,
+        (owner.0, at.translation, (generator.table, generator.chance, generator.harasses), forced),
+    );
     Ok(())
 }
 
@@ -503,11 +508,10 @@ fn admit_and_retire(
 /// A harassing generator never generates here: the possession facts it waits
 /// on are not kept yet.
 fn spawn_encounter(
-    In((entity, forced)): In<(Entity, bool)>,
+    In((root, at, (table, chance, harasses), forced)): In<(Entity, Vec3, (usize, i32, bool), bool)>,
     mut commands: Commands,
-    generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
-    mut levels: Query<(&EncounterBudget, &LevelNavigation, &mut Unborn, &MonsterBodies)>,
-    (population, ids): (Population, PopulationIds),
+    levels: Query<(&EncounterBudget, &LevelNavigation, &MonsterBodies)>,
+    population: Population,
     party: Single<(&Position, &crate::game::party::roster::PartyRoster), With<PartyBody>>,
     characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::CompanionOf>)>,
     obstacles: WorldObstacles,
@@ -519,26 +523,23 @@ fn spawn_encounter(
     mut rng: ResMut<GameRng>,
     content: Res<crate::game::data::Catalogs>,
 ) -> Result {
-    let (generator, at, owner) = generators.get(entity)?;
-    let (budget, navigation, mut unborn, bodies) = levels.get_mut(owner.0)?;
+    let (budget, navigation, bodies) = levels.get(root)?;
     let (party_at, roster) = *party;
-    if population.count(owner.0) >= budget.capacity()
-        || (!forced
-            && (population.occupied(owner.0, at.translation)
-                || (rng.below(100) as i32) >= generator.chance))
+    if population.count(root) >= budget.capacity()
+        || (!forced && (population.occupied(root, at) || (rng.below(100) as i32) >= chance))
     {
         return Ok(());
     }
     // Harassment's possession gate is not implemented yet.
-    if generator.harasses {
+    if harasses {
         return Ok(());
     }
     let party_level = crate::game::party::mean_level(roster.iter().map(|member| {
         let (calling, companion) = characters.get(member).unwrap();
         (calling.level(), companion)
     }));
-    let Some(level) = level_data.of(owner.0) else { return Ok(()) };
-    let table = &level.encounters.tables[generator.table];
+    let Some(level) = level_data.of(root) else { return Ok(()) };
+    let table = &level.encounters.tables[table];
     let Some(chosen) = choose_entry(table, party_level, night(&clock), &mut rng) else {
         return Ok(());
     };
@@ -551,39 +552,37 @@ fn spawn_encounter(
         return Ok(());
     }
     let count = group_size(kind, party_level, *difficulty, &mut rng);
-    let mut next = ids.next(owner.0, &unborn);
-    let mut spawn = |id, count, script: Option<&str>, rng: &mut GameRng| {
-        spawn_group(
+    let mut spawn = |id, count, script: Option<&str>, leader, rng: &mut GameRng| {
+        let group = spawn_group(
             &mut commands,
-            owner.0,
+            root,
             (id, count),
-            (at.translation, PartyBody::feet(party_at)),
+            (at, PartyBody::feet(party_at)),
             &content,
             (bodies, &definitions),
             navigation,
             &mut configs,
             &obstacles,
-            &mut unborn,
-            &mut next,
             script,
             rng,
-        )
+        )?;
+        if let Some(leader) = leader {
+            commands.entity(group).insert(EscortOf(leader));
+        } else {
+            commands.entity(group).insert(Encounter { spawned: clock.ms / 1000 });
+        }
+        Some(group)
     };
-    let Some(leader) = spawn(id, count, Some(&chosen.script), &mut rng) else { return Ok(()) };
-    let mut escorts = Vec::new();
+    let Some(leader) = spawn(id, count, Some(&chosen.script), None, &mut rng) else {
+        return Ok(());
+    };
     for &(companion, chance) in kind.companions.iter().flatten() {
         if rng.below(100) < u32::from(chance) {
             let count = rng.roll(species[companion].group_size);
-            if let Some(escort) = spawn(companion, count, None, &mut rng) {
-                escorts.push(escort);
-            }
+            spawn(companion, count, None, Some(leader), &mut rng);
         }
     }
-    commands.entity(leader).insert(Encounter { spawned: clock.ms / 1000 });
-    for escort in escorts {
-        commands.entity(escort).insert(EscortOf(leader));
-    }
-    debug!(generator = ?entity, group = ?leader, "generated encounter");
+    debug!(level = ?root, group = ?leader, "generated encounter");
     Ok(())
 }
 

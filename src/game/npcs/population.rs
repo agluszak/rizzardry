@@ -240,7 +240,7 @@ pub(super) fn station(
             .entry(species)
             .or_insert_with(|| server.load(crate::content::paths::monster(&kind.model)));
         let Some(shape) = handles.get(species, &bodies) else { continue };
-        let kept = Newborn::rolled((-1, species), (feet, 0.0), (kind, shape), &mut rng);
+        let kept = Newborn::rolled(species, (feet, 0.0), (kind, shape), &mut rng);
         kept.spawn(&mut commands, root, None, Some(person), &content, (navigation, &mut configs));
         if greets {
             commands.entity(person).remove::<GreetsOnArrival>();

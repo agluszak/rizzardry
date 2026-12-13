@@ -1,6 +1,6 @@
 //! Each caster owns their saved location; return uses ordinary level entry.
 use super::Outcome;
-use super::casting::{MagicNews, Worked};
+use super::casting::{MagicNews, Report};
 use crate::game::party::body::{PartyBody, PartyMovement, PartyStart};
 use crate::game::world::level::InPlay;
 use crate::game::world::level::{Destination, Entry, Level};
@@ -21,13 +21,12 @@ pub struct Portal {
 /// Set Portal saves where the party stands on its caster, once it comes
 /// off; a fizzle or backfire does nothing.
 pub(super) fn set(
-    In(worked): In<Worked>,
+    In(report): In<Report>,
     mut commands: Commands,
     party: Single<(&PartyBody, &Position)>,
     level: Single<&Level, With<InPlay>>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, .. } = worked;
     let caster = report.caster;
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));
@@ -44,9 +43,8 @@ pub(super) fn set(
 /// backfire does nothing.
 #[allow(clippy::type_complexity)]
 pub(super) fn go_back(
-    In(worked): In<Worked>,
+    In((portal, report)): In<(Portal, Report)>,
     mut commands: Commands,
-    portals: Query<&Portal>,
     mut party: Single<(
         &mut PartyBody,
         &mut Position,
@@ -58,8 +56,6 @@ pub(super) fn go_back(
     assets: Res<AssetServer>,
     mut news: MessageWriter<MagicNews>,
 ) -> Result {
-    let Worked { report, .. } = worked;
-    let caster = report.caster;
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));
     if outcome != Outcome::Cast {
@@ -67,7 +63,6 @@ pub(super) fn go_back(
     }
     let (body, at, transform, velocity, movement) = &mut *party;
     let (level, state) = &mut *level;
-    let portal = portals.get(caster)?.clone();
     if portal.level != level.path {
         commands.spawn(Destination::new(
             Level::load(&portal.level, &assets),

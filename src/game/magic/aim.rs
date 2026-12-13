@@ -309,10 +309,14 @@ impl Reaching<'_, '_> {
     }
 
     /// Where a body stands among those magic takes.
-    fn order_of(&self, body: Entity) -> (u8, i64) {
+    fn order_of(&self, body: Entity) -> (u8, i64, Entity) {
         match self.roster.get_index_of(&body) {
-            Some(seat) => (0, seat as i64),
-            None => (1, self.monsters.get(body).map_or(i64::MAX, |m| i64::from(m.location))),
+            Some(seat) => (0, seat as i64, body),
+            None => (
+                1,
+                self.monsters.get(body).ok().and_then(|m| m.placement).map_or(i64::MAX, i64::from),
+                body,
+            ),
         }
     }
 

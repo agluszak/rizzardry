@@ -105,7 +105,7 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
         .spawn((
             made,
             Monster {
-                location: 0,
+                placement: None,
                 species: 0,
                 body: ScaledBody { scale: 1.0, radius: 0.5, eye_height: 1.0, speed: 1.0 },
             },
@@ -859,7 +859,7 @@ fn a_lure_holds_a_monster_failing_its_save_and_outside_a_fight_its_group() {
 fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     use crate::game::magic::pointcasts::SummonedBy;
     use crate::game::world::hostility::Allegiances;
-    use crate::game::world::population::{MonsterBodies, Unborn};
+    use crate::game::world::population::MonsterBodies;
     let (mut app, _, member) = app();
     let world = app.world_mut();
     knows_spot_spell(world, member, SpellId::SUMMON_ELEMENTAL);
@@ -874,7 +874,6 @@ fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     let level = world.query_filtered::<Entity, With<Level>>().single(world).unwrap();
     world.entity_mut(level).insert((
         bodies,
-        Unborn::default(),
         crate::game::world::triggers::LevelState::default(),
         crate::game::world::navigation::LevelNavigation::default(),
     ));

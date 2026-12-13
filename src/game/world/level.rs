@@ -32,7 +32,7 @@ use crate::game::time::GameClock;
 
 /// The level root owns the same assets from preparation through play.
 #[derive(Component, Debug, Clone)]
-#[require(Transform, MonsterBodies, super::population::Unborn, super::navigation::LevelNavigation)]
+#[require(Transform, MonsterBodies, super::navigation::LevelNavigation)]
 pub struct Level {
     /// The retail path of its `.pvl`, which identifies it.
     pub path: String,

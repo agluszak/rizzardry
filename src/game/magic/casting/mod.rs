@@ -16,7 +16,7 @@ pub use self::means::{goes_again, resolvable, usable_item};
 pub use super::aim::reaches;
 pub use super::castable::Source;
 use super::may::Refusal;
-use super::reach::{Aim, Marked};
+use super::reach::Aim;
 use super::{Outcome, Strength};
 use crate::content::spells::{SpellId, Working};
 use crate::game::hits::Effect;
@@ -112,26 +112,19 @@ pub struct Cast {
 }
 
 fn pay(
-    In((caster, castable, power, stamina)): In<(Entity, Source, u32, u32)>,
-    sources: super::castable::SpellSources,
+    In((caster, stamina, points)): In<(
+        Entity,
+        u32,
+        Option<(crate::content::characters::Realm, u32)>,
+    )>,
     mut casters: Query<(&mut crate::game::characters::Vitals, Option<&mut super::SpellPoints>)>,
 ) -> Result {
     let (mut vitals, pool) = casters.get_mut(caster)?;
     vitals.tire(stamina);
-    if let (Some(spell), Some(mut pool)) = (sources.spell(castable), pool)
-        && matches!(castable, Source::Learned(_))
-        && let Some(realm) = spell.realm
-    {
-        pool.spend(realm, spell.cost * power);
+    if let (Some((realm, cost)), Some(mut pool)) = (points, pool) {
+        pool.spend(realm, cost);
     }
     Ok(())
-}
-
-/// A utility cast after payment, passed to its gameplay rule.
-pub(crate) struct Worked {
-    pub report: Report,
-    pub strength: Strength,
-    pub marked: Marked,
 }
 
 pub(super) fn utility(
@@ -144,46 +137,67 @@ pub(super) fn utility(
 ) -> Result {
     use super::{dialogue, pointcasts, portals, utilities};
     use crate::game::world::interaction;
-    let marked = match working {
-        Working::Identify => world.run_system_cached_with(utilities::mark, choice)?,
-        Working::SetPortal => Ok(Marked::Nothing),
-        Working::ReturnToPortal => {
-            world.get::<portals::Portal>(caster).map(|_| Marked::Nothing).ok_or(Refusal::NoTarget)
-        }
-        Working::Charm | Working::Mindread => {
-            world.run_system_cached_with(dialogue::mark, choice.aim)?
-        }
-        Working::Lure | Working::Summon => world.run_system_cached_with(
-            pointcasts::mark,
-            (caster, choice.aim, reach, working == Working::Summon),
-        )?,
-        Working::Knock | Working::DivineTrap => {
-            world.run_system_cached_with(interaction::mark, choice.aim)?
-        }
-    };
-    let marked = match marked {
-        Ok(marked) => marked,
-        Err(refusal) => {
-            world.trigger(Refused { caster, refusal });
-            return Ok(());
-        }
-    };
-    let Some(worked) = world.run_system_cached_with(work, (caster, choice, spell, marked))? else {
-        return Ok(());
-    };
+
+    // Validate the actual target before rolling or paying. Each working
+    // passes its own target straight to the rule that uses it.
+    macro_rules! paid {
+        ($target:expr, |$at:pat_param, $report:ident, $strength:pat_param| $apply:expr) => {{
+            let $at = match $target {
+                Ok(target) => target,
+                Err(refusal) => {
+                    world.trigger(Refused { caster, refusal });
+                    return Ok(());
+                }
+            };
+            let Some(($report, $strength)) =
+                world.run_system_cached_with(work, (caster, choice, spell))?
+            else {
+                return Ok(());
+            };
+            let () = $apply?;
+        }};
+    }
     match working {
-        Working::Identify => world.run_system_cached_with(utilities::identify, worked)?,
-        Working::SetPortal => world.run_system_cached_with(portals::set, worked)?,
-        Working::ReturnToPortal => world.run_system_cached_with(portals::go_back, worked)?,
-        Working::Charm | Working::Mindread => {
-            world.run_system_cached_with(dialogue::cast, (worked, working == Working::Mindread))?
+        Working::Identify => paid!(
+            world.run_system_cached_with(utilities::mark, choice)?,
+            |item, report, strength| world
+                .run_system_cached_with(utilities::identify, (item, report, strength))
+        ),
+        Working::SetPortal => {
+            paid!(Ok(()), |(), report, _| world.run_system_cached_with(portals::set, report))
         }
-        Working::Lure => world.run_system_cached_with(pointcasts::lure, worked)?,
-        Working::Summon => world.run_system_cached_with(pointcasts::summon, worked)?,
-        Working::Knock | Working::DivineTrap => world.run_system_cached_with(
-            interaction::cast_at,
-            (worked, working == Working::DivineTrap),
-        )?,
+        Working::ReturnToPortal => paid!(
+            world.get::<portals::Portal>(caster).cloned().ok_or(Refusal::NoTarget),
+            |portal, report, _| world.run_system_cached_with(portals::go_back, (portal, report))
+        ),
+        Working::Charm | Working::Mindread => paid!(
+            world.run_system_cached_with(dialogue::mark, choice.aim)?,
+            |body, report, strength| world.run_system_cached_with(
+                dialogue::cast,
+                (body, report, strength, working == Working::Mindread)
+            )
+        ),
+        Working::Lure | Working::Summon => paid!(
+            world.run_system_cached_with(
+                pointcasts::mark,
+                (caster, choice.aim, reach, working == Working::Summon)
+            )?,
+            |at, report, strength| {
+                let input = (at, report, strength);
+                if working == Working::Summon {
+                    world.run_system_cached_with(pointcasts::summon, input)
+                } else {
+                    world.run_system_cached_with(pointcasts::lure, input)
+                }
+            }
+        ),
+        Working::Knock | Working::DivineTrap => paid!(
+            world.run_system_cached_with(interaction::mark, choice.aim)?,
+            |attempt, report, strength| world.run_system_cached_with(
+                interaction::cast_at,
+                (attempt, report, strength, working == Working::DivineTrap)
+            )
+        ),
     };
     if let Some(item) = choice.castable.item() {
         world.trigger(crate::game::items::Spend { item, amount: 1 });
@@ -195,7 +209,7 @@ pub(super) fn utility(
 /// 7): its power, the roll, whatever came of it paid for and practised;
 /// then its working does what it is for, whatever the roll.
 fn work(
-    In((caster, choice, spell, marked)): In<(Entity, MagicChoice, SpellId, Marked)>,
+    In((caster, choice, spell)): In<(Entity, MagicChoice, SpellId)>,
     means: means::Means,
     content: Res<crate::game::data::Catalogs>,
     underwater: Option<
@@ -203,7 +217,7 @@ fn work(
     >,
     mut rng: ResMut<crate::game::rng::GameRng>,
     mut commands: Commands,
-) -> Option<Worked> {
+) -> Option<(Report, Strength)> {
     let spell = content.spells.get(spell)?;
     let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
@@ -219,7 +233,7 @@ fn work(
     for (skill, usage) in means.practice(caster, choice, spell, power) {
         commands.trigger(crate::game::characters::Practise { member: caster, skill, usage });
     }
-    Some(Worked { report, strength: powered.strength, marked })
+    Some((report, powered.strength))
 }
 
 pub fn plugin(app: &mut App) {

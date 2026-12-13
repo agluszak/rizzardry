@@ -344,7 +344,10 @@ pub(super) fn open_battle(
     if joined.is_empty() {
         return;
     }
-    joined.sort_by_key(|&monster| (coming.get(monster).unwrap().1.location, monster));
+    joined.sort_by_key(|&monster| {
+        let placement = coming.get(monster).unwrap().1.placement;
+        (placement.is_none(), placement, monster)
+    });
     for &monster in &joined {
         commands.entity(monster).remove::<ComingIn>();
     }

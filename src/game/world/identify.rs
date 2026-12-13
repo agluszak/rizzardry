@@ -20,7 +20,7 @@ use crate::game::world::level::PlayedLevel;
 /// and so does its stance toward the party ([`super::hostility`]).
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct MonsterGroup {
-    pub authored: i32,
+    pub authored: Option<i32>,
     pub identified: bool,
     pub counted: bool,
     /// The stance last set on the group and when, if anything has set one.
@@ -274,7 +274,7 @@ impl GroupRecognition<'_, '_> {
             .filter(|(_, _, _, owner)| owner.0 == level)
             .map(|(entity, group, _, _)| (group.authored, entity))
             .collect();
-        order.sort_unstable_by_key(|&(authored, _)| authored);
+        order.sort_unstable_by_key(|&(authored, entity)| (authored.is_none(), authored, entity));
         for (_, entity) in order {
             let (_, mut group, Some(membership), _) = groups.get_mut(entity).unwrap() else {
                 continue;

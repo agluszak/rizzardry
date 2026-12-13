@@ -717,26 +717,78 @@ fn an_unborn_group_waits_until_born_and_is_born_once() {
     app.update();
     assert!(is_played(&app, root));
     assert_eq!(monsters(&mut app).len(), 1, "the unborn one is not in the world");
-    assert_eq!(app.world().get::<Unborn>(root).unwrap().0.len(), 1);
+    let world = app.world_mut();
+    let unborn = world.query_filtered::<Entity, With<Unborn>>().single(world).unwrap();
     let root = revisit(&mut app);
     assert_eq!(monsters(&mut app).len(), 1);
-    assert_eq!(app.world().get::<Unborn>(root).unwrap().0.len(), 1, "it waits across a revisit");
+    assert!(app.world().get::<Unborn>(unborn).is_some(), "it waits across a revisit");
     for _ in 0..2 {
-        app.world_mut().write_message(Birth(2));
+        app.world_mut().write_message(Birth(0));
         app.update();
-        let born: Vec<_> = monsters(&mut app).into_iter().filter(|m| m.location == 8).collect();
+        let born: Vec<_> =
+            monsters(&mut app).into_iter().filter(|m| m.placement == Some(8)).collect();
         assert_eq!(born.len(), 1, "born once");
     }
     let world = app.world_mut();
     let (_, membership) = world
         .query::<(&Monster, &GroupMember)>()
         .iter(world)
-        .find(|(m, _)| m.location == 8)
+        .find(|(m, _)| m.placement == Some(8))
         .unwrap();
-    assert_eq!(world.get::<MonsterGroup>(membership.0).unwrap().authored, 2);
-    let root = revisit(&mut app);
+    assert_eq!(membership.0, unborn);
+    assert_eq!(world.get::<MonsterGroup>(unborn).unwrap().authored, Some(2));
+    assert_eq!(revisit(&mut app), root);
     assert_eq!(monsters(&mut app).len(), 2, "born for good");
-    assert!(app.world().get::<Unborn>(root).unwrap().0.is_empty());
+}
+
+#[test]
+fn two_generators_on_arrival_share_one_encounter_slot() {
+    use crate::content::items::Dice;
+    use crate::content::level::{EncounterEntry, EncounterLimits, EncounterTable, Generator};
+    use crate::game::world::encounters::{Encounter, plugin};
+
+    let mut app = app();
+    app.init_resource::<crate::game::difficulty::Difficulty>()
+        .init_resource::<avian3d::collider_tree::ColliderTrees>()
+        .add_plugins(plugin);
+    with_data(&mut app);
+    {
+        let mut content = app.world_mut().resource_mut::<Catalogs>();
+        content.species.0[0].group_size = Dice { count: 0, sides: 1, base: 1 };
+        content.species.0[0].display_level = 1;
+    }
+    let level = test_level(&mut app, floor());
+    let world = app.world_mut();
+    {
+        let mut definitions = world.resource_mut::<Assets<LevelDefinition>>();
+        let mut definition = definitions.get_mut(&level.definition).unwrap();
+        definition.encounters.limits =
+            EncounterLimits { most: 1, fewest: 1, largest_budget: 1, ..default() };
+        definition.encounters.generators = [100.0, 200.0]
+            .map(|x| Generator {
+                enabled: true,
+                interval: 60,
+                position: Vec3::X * x,
+                table: Some(0),
+                ..default()
+            })
+            .into();
+        definition.encounters.tables = [EncounterTable {
+            entries: [3, 7, 20, 70]
+                .map(|rarity| EncounterEntry { rarity, challenge: 1, ..default() })
+                .into(),
+            ..default()
+        }]
+        .into();
+    }
+    let game = Entry::NewGame(vec![new_member(world)]);
+    let root = world.spawn(Destination::new(level, default(), game)).id();
+    app.update();
+    assert!(is_played(&app, root));
+    let world = app.world_mut();
+    world.run_schedule(FixedPostUpdate);
+    assert_eq!(world.query::<&Encounter>().iter(world).count(), 1);
+    assert_eq!(monsters(&mut app).len(), 2, "one placed monster and one generated");
 }
 
 /// What is in a level is itself when the party returns, not a copy rebuilt from

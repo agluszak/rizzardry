@@ -3,10 +3,10 @@
 //! as any other ([`super::casting`]); these are what it is cast at and what it
 //! then does.
 
-use super::casting::{MagicChoice, MagicNews, Worked};
+use super::casting::{MagicChoice, MagicNews, Report};
 use super::may::Refusal;
 use super::reach::Aim;
-use super::{Outcome, power, reach::Marked};
+use super::{Outcome, Strength, power};
 use crate::game::items::{Items, Known, Place};
 use crate::game::party::roster::PartyRoster;
 use bevy::prelude::*;
@@ -17,7 +17,7 @@ pub(super) fn mark(
     In(choice): In<MagicChoice>,
     held: Items,
     roster: Single<&PartyRoster>,
-) -> Result<Marked, Refusal> {
+) -> Result<Entity, Refusal> {
     let item = match choice.aim {
         Aim::Item(item) => Some(item),
         _ => None,
@@ -31,20 +31,18 @@ pub(super) fn mark(
             held.known(item).is_some_and(|known| known.identified && known.spell && known.curse);
         ours && held.known(item).is_some() && choice.castable.item() != Some(item) && !whole
     });
-    fit.map(Marked::Item).ok_or(Refusal::NoTarget)
+    fit.ok_or(Refusal::NoTarget)
 }
 
 /// Identify Item on a stack the party holds, wherever it has moved among the
 /// members and the pool since it was chosen. Success reveals its identity,
 /// spell and binding; there is no item roll.
 pub(super) fn identify(
-    In(worked): In<Worked>,
+    In((target, report, strength)): In<(Entity, Report, Strength)>,
     held: Items,
     mut news: MessageWriter<MagicNews>,
     mut commands: Commands,
 ) {
-    let Worked { report, strength, marked } = worked;
-    let Marked::Item(target) = marked else { return };
     let hard = held.obscurity(target);
     if report.outcome == Outcome::Cast
         && hard.is_some_and(|hard| power::reveals(strength.power, strength.boost, hard))

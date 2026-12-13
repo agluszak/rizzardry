@@ -4,10 +4,9 @@
 //! the speaker's answer is [`super::workings::speak`], made to happen to the
 //! conversation.
 
-use super::casting::{MagicNews, Worked};
+use super::casting::{MagicNews, Report};
 use super::may::Refusal;
 use super::reach::Aim;
-use super::reach::Marked;
 use super::workings::{self, Reply};
 use crate::content::characters::{Attribute, Realm};
 use crate::game::actors::{Attributes, Level, Resistances};
@@ -32,7 +31,7 @@ pub(super) fn mark(
     people: People,
     bodies: Query<(&Vitals, &LevelOwned), With<Monster>>,
     played: Query<(), With<InPlay>>,
-) -> Result<Marked, Refusal> {
+) -> Result<Entity, Refusal> {
     let speaker =
         conversation.and_then(|conversation| people.body(conversation.actor)).filter(|&body| {
             bodies
@@ -40,7 +39,7 @@ pub(super) fn mark(
                 .is_ok_and(|(vitals, level)| !vitals.is_dead() && played.contains(level.0))
         });
     match aim {
-        Aim::Body(aimed) if speaker == Some(aimed) => Ok(Marked::Body(aimed)),
+        Aim::Body(aimed) if speaker == Some(aimed) => Ok(aimed),
         _ => Err(Refusal::NoTarget),
     }
 }
@@ -49,7 +48,7 @@ pub(super) fn mark(
 /// save charms them by the cast's amount or opens their mind; a backfire may be
 /// noticed.
 pub(super) fn cast(
-    In((worked, mindread)): In<(Worked, bool)>,
+    In((body, mut report, strength, mindread)): In<(Entity, Report, super::Strength, bool)>,
     conversation: Single<(Entity, &mut Conversation, &mut Script)>,
     mut speakers: Query<&mut Npc>,
     minds: Query<(&Level, &Resistances, &Attributes, Allegiances)>,
@@ -59,8 +58,6 @@ pub(super) fn cast(
     mut commands: Commands,
 ) -> Result {
     let (talk, mut conversation, mut script) = conversation.into_inner();
-    let Worked { mut report, strength, marked } = worked;
-    let Marked::Body(body) = marked else { return Ok(()) };
     let mut npc = speakers.get_mut(conversation.actor)?;
     let (level, resistances, attributes, standing) = minds.get(body)?;
     let spoken = workings::speak(

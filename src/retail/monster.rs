@@ -62,15 +62,6 @@ pub fn read_cycle(data: &[u8]) -> Result<MonsterCycle, DecodeError> {
     Ok(MonsterCycle { frames_per_second: animation.frames_per_second, mesh, frames })
 }
 
-/// A monster species: its cycles and body measurements.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MonsterSpecies {
-    /// Cycle name (e.g. `IDLE`, `WALK`, `DIE`), cycle file stem and an
-    /// optional frame-rate override. Only the first file per cycle is kept.
-    pub cycles: Vec<(String, String, Option<f32>)>,
-    pub body: MonsterBody,
-}
-
 /// The 27 retail cycle names (`g_cycle_names`), plus legacy aliases.
 const CYCLES: [&str; 27] = [
     "BIRTH",
@@ -114,51 +105,58 @@ fn cycle_name(keyword: &str) -> Option<&'static str> {
     CYCLES.iter().filter(|name| keyword.starts_with(*name)).max_by_key(|name| name.len()).copied()
 }
 
-pub fn read_species(text: &str) -> MonsterSpecies {
-    let mut species = MonsterSpecies { cycles: vec![], body: MonsterBody::default() };
+fn fields(text: &str) -> impl Iterator<Item = (&str, Option<&str>, Option<&str>)> {
+    text.lines().filter_map(|line| {
+        let mut words = line.split('#').next()?.split_whitespace();
+        Some((words.next()?, words.next(), words.next()))
+    })
+}
+
+/// Cycle name, file stem and optional frame-rate override. First file wins.
+pub fn read_cycles(text: &str) -> Vec<(&'static str, String, Option<f32>)> {
+    let mut cycles: Vec<(_, _, _)> = Vec::new();
+    for (keyword, file, fps) in fields(text) {
+        if let (Some(cycle), Some(file)) = (cycle_name(keyword), file)
+            && !cycles.iter().any(|&(name, ..)| name == cycle)
+        {
+            let fps = fps.and_then(|fps| fps.parse().ok()).filter(|&fps| fps > 0.0);
+            cycles.push((cycle, file.to_lowercase(), fps));
+        }
+    }
+    cycles
+}
+
+pub fn read_body(text: &str) -> MonsterBody {
+    let mut body = MonsterBody::default();
     let (mut range_start, mut range_end) = (None, None);
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default();
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(&keyword) = tokens.first() else { continue };
-        let number = |i: usize| tokens.get(i).and_then(|t| t.parse::<f32>().ok());
+    for (keyword, value, _) in fields(text) {
+        let number = value.and_then(|value| value.parse::<f32>().ok());
         match keyword.to_lowercase().as_str() {
-            "scalefactor" => species.body.scale = number(1).unwrap_or(1.0),
-            "scalerangestart" => range_start = number(1),
-            "scalerangeend" => range_end = number(1),
+            "scalefactor" => body.scale = number.unwrap_or(1.0),
+            "scalerangestart" => range_start = number,
+            "scalerangeend" => range_end = number,
             // Retail keeps the default for a radius of 0.
-            "walkradius" => {
-                species.body.walk_radius = number(1).filter(|&r| r != 0.0).unwrap_or(1.0)
-            }
-            "fightradius" => {
-                species.body.fight_radius = number(1).filter(|&r| r != 0.0).unwrap_or(1.0)
-            }
+            "walkradius" => body.walk_radius = number.filter(|&r| r != 0.0).unwrap_or(1.0),
+            "fightradius" => body.fight_radius = number.filter(|&r| r != 0.0).unwrap_or(1.0),
             // At least 250 world units, half a metre.
             "targetheight" => {
-                if let Some(height) = number(1).filter(|&h| h != 0.0) {
-                    species.body.target_height = height.max(0.5);
+                if let Some(height) = number.filter(|&h| h != 0.0) {
+                    body.target_height = height.max(0.5);
                 }
             }
             "movementrate" => {
-                let rate = number(1).unwrap_or(3.0);
-                species.body.movement_rate = if rate < 0.1 { 2.0 } else { rate };
+                let rate = number.unwrap_or(3.0);
+                body.movement_rate = if rate < 0.1 { 2.0 } else { rate };
             }
-            _ => {
-                if let (Some(cycle), Some(file)) = (cycle_name(keyword), tokens.get(1))
-                    && !species.cycles.iter().any(|(c, _, _)| c == cycle)
-                {
-                    let fps = number(2).filter(|&fps| fps > 0.0);
-                    species.cycles.push((cycle.to_owned(), file.to_lowercase(), fps));
-                }
-            }
+            _ => {}
         }
     }
     // A range sets the scale to its middle (retail `LoadMonsterDefinition`).
     if let (Some(low), Some(high)) = (range_start, range_end) {
-        species.body.scale_range = Some((low, high));
-        species.body.scale = (high - low) * 0.5 + low;
+        body.scale_range = Some((low, high));
+        body.scale = (high - low) * 0.5 + low;
     }
-    species
+    body
 }
 
 #[cfg(test)]
@@ -167,18 +165,17 @@ mod tests {
 
     #[test]
     fn species_files_name_cycles_by_prefix() {
-        let species = read_species(
-            "# comment\nIDLE trooper_idle\nIDLE2 other\nATTACK_SPECIAL x 12\nscalefactor 1.25\nwalkradius 0.675\n",
+        let text = "# comment\nIDLE trooper_idle\nIDLE2 other\nATTACK_SPECIAL x 12\nscalefactor 1.25\nwalkradius 0.675\n";
+        assert_eq!(
+            read_cycles(text),
+            [("IDLE", "trooper_idle".into(), None), ("ATTACK_SPECIAL", "x".into(), Some(12.0))]
         );
-        assert_eq!(species.cycles[0], ("IDLE".into(), "trooper_idle".into(), None));
-        assert_eq!(species.cycles[1], ("ATTACK_SPECIAL".into(), "x".into(), Some(12.0)));
-        assert_eq!(species.cycles.len(), 2);
-        assert_eq!((species.body.scale, species.body.walk_radius), (1.25, 0.675));
-        assert_eq!(species.body.fight_radius, 1.0, "retail's default");
-        let crab = read_species("scalerangestart .3\nscalerangeend .6\nfightradius 2.5\n");
-        assert_eq!(crab.body.scale_range, Some((0.3, 0.6)));
-        assert!((crab.body.scale - 0.45).abs() < 1e-6, "the middle of the range");
-        assert_eq!(crab.body.scale_for(1000), 0.6);
+        let body = read_body(text);
+        assert_eq!((body.scale, body.walk_radius, body.fight_radius), (1.25, 0.675, 1.0));
+        let crab = read_body("scalerangestart .3\nscalerangeend .6\nfightradius 2.5\n");
+        assert_eq!(crab.scale_range, Some((0.3, 0.6)));
+        assert!((crab.scale - 0.45).abs() < 1e-6, "the middle of the range");
+        assert_eq!(crab.scale_for(1000), 0.6);
     }
 
     #[test]
@@ -197,8 +194,8 @@ mod tests {
         }
         assert!(decoded >= 1088, "{decoded}");
         let text = files.read("data/monsters/savant_trooper.mls").unwrap().unwrap();
-        let species = read_species(&String::from_utf8_lossy(&text));
-        let idle = &species.cycles.iter().find(|(c, _, _)| c == "IDLE").unwrap().1;
+        let cycles = read_cycles(&String::from_utf8_lossy(&text));
+        let idle = &cycles.iter().find(|(c, _, _)| *c == "IDLE").unwrap().1;
         let cycle = read_cycle(&files.read(&format!("data/monsters/{idle}.mon")).unwrap().unwrap())
             .unwrap();
         assert_eq!((cycle.frames.len(), cycle.frames[0].len()), (30, 199));
