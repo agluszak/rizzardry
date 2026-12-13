@@ -100,7 +100,7 @@ pub(super) fn sync_trade_rows(
                 if allows(d) {
                     rows.push(Listing {
                         source: TradeSource::Party(item),
-                        text: held.name(item, items, true).unwrap_or_default(),
+                        text: held.name(item, true).unwrap_or_default(),
                         item: d,
                         units: held.units(item),
                     });

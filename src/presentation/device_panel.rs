@@ -370,7 +370,7 @@ fn draw_device_panel(
     )>,
     able: Query<(), With<crate::game::actors::CanAct>>,
     held: Items,
-    content: If<Res<crate::game::data::Catalogs>>,
+    _content: If<Res<crate::game::data::Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
     mut captions: Query<(&Caption, &ChildOf, &mut BitmapText)>,
     mut buttons: Query<(Entity, &Control, &mut BackgroundColor, Has<InteractionDisabled>)>,
@@ -396,7 +396,6 @@ fn draw_device_panel(
         let name = strings.get(crate::content::ui::TRAP_NAMES + trap);
         if name.is_empty() { "Trap" } else { name }.to_owned()
     };
-    let catalog = &content.items;
     let grade = guards.get(on.0).ok().and_then(interaction::Guarded::trap).map(|(_, grade)| grade);
     let percent = |value: Option<u32>| value.map_or("-".to_owned(), |v| format!("{v}%"));
 
@@ -450,7 +449,7 @@ fn draw_device_panel(
                     format!("{} {mark}", index + 1)
                 }
                 (Some(Control::Row(id)), Work::Looting) => {
-                    let Some(item) = held.name(id, catalog, false) else {
+                    let Some(item) = held.name(id, false) else {
                         return String::new();
                     };
                     let count = held.units(id);

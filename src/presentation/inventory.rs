@@ -450,17 +450,18 @@ fn count_label(held: &Items, item: Entity, kind: QuantityKind) -> Option<String>
     }
 }
 
-#[derive(Clone, Copy)]
-enum HeaderPart {
-    Portrait,
-    Statue,
+#[derive(Component, Clone, Copy)]
+enum HeaderText {
     Name,
     Race,
     Profession,
     Level,
 }
-#[derive(Component)]
-struct HeaderDisplay(HeaderPart);
+#[derive(Component, Clone, Copy)]
+enum HeaderArt {
+    Portrait,
+    Statue,
+}
 #[derive(Component, Clone, Copy, PartialEq, Eq, FromTemplate)]
 struct InventoryMemberButton(Entity);
 #[derive(Component, Clone, Default)]
@@ -500,15 +501,15 @@ fn header(art: &InventoryArt) -> impl SceneList {
         .collect();
     bsn_list! {
         @rect(Vec2::ZERO, Vec2::ZERO, Color::NONE) MemberSelector Children [{empty}]
-        -- @picture(default(),0,Vec2::new(164.0,12.0)) template(|_|Ok(HeaderDisplay(HeaderPart::Portrait)))
+        -- @picture(default(),0,Vec2::new(164.0,12.0)) template(|_|Ok(HeaderArt::Portrait))
         -- @picture(art.corner.clone(),9,Vec2::new(164.0,12.0))
         -- @picture(art.left_plug.clone(),0,Vec2::new(165.0,14.0)) template(|_|Ok(HeaderCondition::Icon))
         -- @picture(art.condition_rim.clone(),0,Vec2::new(164.0,13.0)) template(|_|Ok(HeaderCondition::Rim)) Visibility::Hidden
         -- @picture(art.right_plug.clone(),0,Vec2::new(238.0,14.0))
-        -- @label(art.bold.clone(),Vec2::new(116.0,96.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Name)))
-        -- @label(art.font.clone(),Vec2::new(116.0,111.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Race)))
-        -- @label(art.font.clone(),Vec2::new(116.0,124.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Profession)))
-        -- @label(art.font.clone(),Vec2::new(116.0,137.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Level)))
+        -- @label(art.bold.clone(),Vec2::new(116.0,96.0),186.0) template(|_|Ok(HeaderText::Name))
+        -- @label(art.font.clone(),Vec2::new(116.0,111.0),186.0) template(|_|Ok(HeaderText::Race))
+        -- @label(art.font.clone(),Vec2::new(116.0,124.0),186.0) template(|_|Ok(HeaderText::Profession))
+        -- @label(art.font.clone(),Vec2::new(116.0,137.0),186.0) template(|_|Ok(HeaderText::Level))
         -- @picture(art.column.clone(),0,Vec2::new(129.0,11.0)) template(|_|Ok(HeaderHand::Background))
         -- @picture(default(),0,Vec2::new(133.0,34.0)) template(|_|Ok(HeaderHand::Hand(false)))
         -- @picture(default(),0,Vec2::new(133.0,58.0)) template(|_|Ok(HeaderHand::Hand(true)))
@@ -642,7 +643,7 @@ fn spawn_inventory_screen(
             {fixed}
             -- @label(art.bold.clone(),Vec2::new(12.0,174.0),93.0) template(|_|Ok(RetailLabel(0x92b)))
             -- @label(art.bold.clone(),Vec2::new(486.0,174.0),141.0) template(|_|Ok(RetailLabel(0x92c)))
-            -- @picture(default(),0,Vec2::new(194.0,165.0)) template(|_|Ok(HeaderDisplay(HeaderPart::Statue)))
+            -- @picture(default(),0,Vec2::new(194.0,165.0)) template(|_|Ok(HeaderArt::Statue))
             -- @label(art.font.clone(),Vec2::new(553.0,425.0),48.0) GoldLabel
             -- {cells}
         ]
@@ -876,61 +877,45 @@ fn draw_header(
         &Vitals,
     )>,
     strings: GameStrings,
-    mut displays: Query<(&HeaderDisplay, Option<&mut Picture>, Option<&mut BitmapText>)>,
+    mut pictures: Query<(&HeaderArt, &mut Picture)>,
+    mut labels: Query<(&HeaderText, &mut BitmapText)>,
 ) {
     let ((identity, birth, calling), vitals) = members.get(screen.member).unwrap();
-    for (display, picture, label) in &mut displays {
-        let mut source = None;
-        let mut value = None;
-        match display.0 {
-            HeaderPart::Portrait => {
-                let name = if vitals.is_dead() {
+    for (role, mut picture) in &mut pictures {
+        let path = match role {
+            HeaderArt::Portrait => crate::content::paths::portrait(
+                crate::content::paths::PortraitSize::Medium,
+                if vitals.is_dead() {
                     &super::screen_art::skull(birth.race)[1..]
                 } else {
                     &identity.portrait
-                };
-                source = Some(crate::content::paths::portrait(
-                    crate::content::paths::PortraitSize::Medium,
-                    name,
-                ));
-            }
-            HeaderPart::Statue => {
-                source = Some(crate::content::paths::sheet(&format!(
-                    "review/{}",
-                    statue(birth.race, birth.gender)
-                )));
-            }
-            HeaderPart::Name => value = Some(identity.name.clone()),
-            HeaderPart::Race => {
-                let gender = if birth.gender == Gender::Male { 0x2d1 } else { 0x2d2 };
-                let gender = strings.get(gender);
+                },
+            ),
+            HeaderArt::Statue => crate::content::paths::sheet(&format!(
+                "review/{}",
+                statue(birth.race, birth.gender)
+            )),
+        };
+        show_sheet(&mut picture, &assets, path);
+    }
+    for (role, mut label) in &mut labels {
+        let value = match role {
+            HeaderText::Name => identity.name.clone(),
+            HeaderText::Race => {
+                let gender = strings.get(if birth.gender == Gender::Male { 0x2d1 } else { 0x2d2 });
                 let race = strings.get(crate::content::ui::RACE_NAMES + birth.race as usize);
-                value = Some(format!("{gender} {race}").trim().to_owned());
+                format!("{gender} {race}").trim().to_owned()
             }
-            HeaderPart::Profession => {
-                value = Some(
-                    strings
-                        .get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize)
-                        .to_owned(),
-                );
-            }
-            HeaderPart::Level => {
+            HeaderText::Profession => strings
+                .get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize)
+                .to_owned(),
+            HeaderText::Level => {
                 let title = strings.get(profession_title(calling));
                 let level = strings.get(0x91a);
-                value = Some(format!("{level} {} ({title})", calling.level()));
+                format!("{level} {} ({title})", calling.level())
             }
-        }
-        if let Some(mut picture) = picture
-            && let Some(path) = source
-        {
-            show_sheet(&mut picture, &assets, path);
-        }
-        if let Some(mut label) = label
-            && let Some(value) = value
-            && label.value != value
-        {
-            label.value = value;
-        }
+        };
+        label.reborrow().map_unchanged(|label| &mut label.value).set_if_neq(value);
     }
 }
 

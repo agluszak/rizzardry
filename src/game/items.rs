@@ -509,9 +509,9 @@ impl Items<'_, '_> {
     }
 
     /// What an item is called, as far as the party knows it.
-    pub fn name(&self, item: Entity, catalog: &ItemCatalog, count: bool) -> Option<String> {
+    pub fn name(&self, item: Entity, count: bool) -> Option<String> {
         let (&Item(id), count_of, _, known) = self.items.get(item).ok()?;
-        let name = catalog[id].known_name(known.identified);
+        let name = self.catalog.as_ref()?.items.get(id)?.known_name(known.identified);
         Some(match count_of {
             Some(Count { of, .. }) if count && *of > 1 => format!("{name} ({of})"),
             _ => name.to_owned(),

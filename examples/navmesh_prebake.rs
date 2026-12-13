@@ -27,23 +27,14 @@ fn main() {
         NavmeshCache { cache: bevy::asset::io::file::FileAssetReader::get_base_path().join(CACHE) };
     let work: Vec<_> = files.names().filter(|name| name.ends_with(".pvl")).collect();
     let total = work.len() * SIZE_CLASSES.len();
-    let read = |name: &str| {
-        files
-            .read(name)
-            .ok_or_else(|| format!("{name}: missing"))
-            .and_then(|bytes| bytes.map_err(|e| e.to_string()))
-    };
-    let collision = |level: &str| {
-        let oct = level.strip_suffix(".pvl").unwrap().to_owned() + ".oct";
-        level_collision(&read(&oct)?, &read(level)?).map_err(|e| e.to_string())
-    };
     let (next, failed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
                 while let Some(&level) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mesh = collision(level).map(|mesh| (collision_key(&mesh), mesh));
+                    let mesh =
+                        level_collision(&files, level).map(|mesh| (collision_key(&mesh), mesh));
                     for class in 0..SIZE_CLASSES.len() {
                         let path = cache_stem(level.as_ref(), class);
                         let result = match &mesh {

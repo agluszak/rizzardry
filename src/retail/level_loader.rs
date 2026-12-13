@@ -75,6 +75,19 @@ pub(super) fn sibling(
     context.path().resolve_embed_str(&format!("{directory}/{file}")).ok()
 }
 
+async fn optional_file(
+    context: &mut LoadContext<'_>,
+    path: AssetPath<'static>,
+) -> Result<Option<Vec<u8>>, LoadError> {
+    match context.read_asset_bytes(path).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(bevy::asset::ReadAssetBytesError::AssetReaderError(
+            bevy::asset::io::AssetReaderError::NotFound(_),
+        )) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The frame files an `.ifl` lists. Retail stops at the first line of two
 /// characters or fewer, so trailing blank lines end the list.
 fn ifl_frames(list: &str) -> Vec<String> {
@@ -672,16 +685,13 @@ impl AssetLoader for PvlDefinitionLoader {
         let filter_path = AssetPath::from("retail://data/automap/mapfilters.txt");
         // Retail draws every layer when the filter file is missing
         // (`AutomapScreen.cpp`).
-        let filters = match context.read_asset_bytes(filter_path).await {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(bevy::asset::ReadAssetBytesError::AssetReaderError(
-                bevy::asset::io::AssetReaderError::NotFound(_),
-            )) => String::new(),
-            Err(error) => return Err(error.into()),
-        };
-        let map_layers =
-            super::automap::layer_heights(&sections.clip_planes, &filters, level_index)
-                .map_err(|e| LoadError::Invalid(format!("invalid automap layers: {e}")))?;
+        let filters = optional_file(context, filter_path).await?.unwrap_or_default();
+        let map_layers = super::automap::layer_heights(
+            &sections.clip_planes,
+            &String::from_utf8_lossy(&filters),
+            level_index,
+        )
+        .map_err(|e| LoadError::Invalid(format!("invalid automap layers: {e}")))?;
         // Collision comes from the level's octree file, not render polygons.
         let stem =
             context.path().path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -693,15 +703,10 @@ impl AssetLoader for PvlDefinitionLoader {
 
         // Who stands where and what lies about; levels without a state file
         // are empty, but one that cannot be read fails the level.
-        let state = match sibling(context, ".", &format!("{stem}.sts")) {
-            Some(path) => match context.read_asset_bytes(path).await {
-                Ok(state) => Some(state),
-                Err(bevy::asset::ReadAssetBytesError::AssetReaderError(
-                    bevy::asset::io::AssetReaderError::NotFound(_),
-                )) => None,
-                Err(error) => return Err(error.into()),
-            },
-            None => None,
+        let state = if let Some(path) = sibling(context, ".", &format!("{stem}.sts")) {
+            optional_file(context, path).await?
+        } else {
+            None
         };
         let Population { monsters, items, locks, mut encounters } = state
             .map(|state| read_state(&state, level_index.is_some()))

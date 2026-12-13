@@ -119,16 +119,12 @@ use bevy::ui_widgets::{
 };
 
 #[derive(Component)]
-pub struct StepScrollbar {
-    height: f32,
-}
+pub struct StepScrollbar;
 #[derive(Component)]
 pub struct ScrollArrow {
     slider: Entity,
     step: f32,
 }
-#[derive(Component)]
-pub struct ScrollThumb(Entity);
 /// Attach to the content area that forwards wheel input to its own slider.
 #[derive(Component)]
 pub struct ScrollWheel(pub Entity);
@@ -205,7 +201,7 @@ pub fn step_scrollbar(
 ) -> Entity {
     let slider = commands
         .spawn((
-            StepScrollbar { height },
+            StepScrollbar,
             // Native vertical sliders increase upwards. Mirror the track's
             // coordinate system so scroll offsets increase downwards; counter-
             // mirror the thumb artwork. Value and native input stay authoritative.
@@ -226,7 +222,6 @@ pub fn step_scrollbar(
     commands.entity(slider).insert(ScrollWheel(slider));
     commands.spawn((
         SliderThumb,
-        ScrollThumb(slider),
         UiTransform::from_scale(Vec2::new(1.0, -1.0)),
         ControlSkin::new(4, 5, 4, 5, 4),
         Picture { sheet: sheet.clone(), frame: 4, at: Vec2::ZERO, bounds: Some(4) },
@@ -286,9 +281,9 @@ pub fn scroll_wheel(
 }
 
 pub fn sync_scrollbars(
-    sliders: Query<(&StepScrollbar, &SliderValue, &SliderRange)>,
+    sliders: Query<(&Node, &SliderValue, &SliderRange), With<StepScrollbar>>,
     arrows: Query<(Entity, &ScrollArrow, Has<InteractionDisabled>)>,
-    mut thumbs: Query<(&ScrollThumb, &mut Picture, &mut Visibility)>,
+    mut thumbs: Query<(&ChildOf, &mut Picture, &mut Visibility), With<SliderThumb>>,
     mut commands: Commands,
 ) {
     for (entity, arrow, disabled) in &arrows {
@@ -297,12 +292,12 @@ pub fn sync_scrollbars(
         set_enabled(&mut commands, entity, enabled, disabled);
     }
     for (thumb, mut picture, mut visibility) in &mut thumbs {
-        let Ok((scroll, value, range)) = sliders.get(thumb.0) else { continue };
+        let Ok((track, value, range)) = sliders.get(thumb.parent()) else { continue };
+        let Val::Px(height) = track.height else { continue };
         let extent = range.end() - range.start();
         visibility.set_if_neq(visible_if(extent > 0.0));
         let y = if extent > 0.0 {
-            ((scroll.height - 10.0) * (1.0 - ((value.0 - range.start()) / extent).clamp(0.0, 1.0)))
-                .floor()
+            ((height - 10.0) * (1.0 - ((value.0 - range.start()) / extent).clamp(0.0, 1.0))).floor()
         } else {
             0.0
         };

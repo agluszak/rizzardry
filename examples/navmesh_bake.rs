@@ -111,47 +111,44 @@ fn main() {
     settings.walkable_climb = args.climb.unwrap_or(settings.walkable_climb);
     settings.agent_height = args.height.unwrap_or(settings.agent_height);
     let radii = args.radius.map_or(SIZE_CLASSES.to_vec(), |radius| vec![radius]);
-    for (name, radius) in names.iter().flat_map(|n| radii.iter().map(move |&r| (n, r))) {
-        settings.agent_radius = radius;
-        let name = format!("{name} r={radius}");
-        let level_name = name.split(' ').next().unwrap();
-        let octree =
-            files.read(&level_name.replace(".pvl", ".oct")).expect("octree exists").unwrap();
-        let level = files.read(level_name).expect("level exists").unwrap();
-        let collision = level_collision(&octree, &level).unwrap();
-        let start = Instant::now();
-        let (mesh, repair) = match bake(&collision, &settings) {
-            Ok(result) => result,
-            Err(error) => {
-                println!("{name}: FAILED after {:.1?}: {error}", start.elapsed());
-                continue;
-            }
-        };
-        let elapsed = start.elapsed();
-        let parts = components(&mesh);
-        let area: f32 = parts.iter().map(|p| p.1).sum();
-        let largest: Vec<String> =
-            parts.iter().take(5).map(|(n, a, _)| format!("{:.0}m²/{n}", a)).collect();
-        let valid = match mesh.clone().validate() {
-            Ok(_) => "valid".to_owned(),
-            Err(e) => format!("INVALID {e:?}"),
-        };
-        println!(
-            "{name}: {valid}, {} polygons, {:.0} m² in {} components (largest {}) in {elapsed:.1?}; {repair:?}",
-            parts.iter().map(|p| p.0).sum::<usize>(),
-            area,
-            parts.len(),
-            largest.join(", "),
-        );
+    for name in names {
+        let collision = level_collision(&files, &name).unwrap();
+        for &radius in &radii {
+            settings.agent_radius = radius;
+            let start = Instant::now();
+            let (mesh, repair) = match bake(&collision, &settings) {
+                Ok(result) => result,
+                Err(error) => {
+                    println!("{name} r={radius}: FAILED after {:.1?}: {error}", start.elapsed());
+                    continue;
+                }
+            };
+            let elapsed = start.elapsed();
+            let parts = components(&mesh);
+            let area: f32 = parts.iter().map(|p| p.1).sum();
+            let largest: Vec<String> =
+                parts.iter().take(5).map(|(n, a, _)| format!("{:.0}m²/{n}", a)).collect();
+            let valid = match mesh.clone().validate() {
+                Ok(_) => "valid".to_owned(),
+                Err(e) => format!("INVALID {e:?}"),
+            };
+            println!(
+                "{name} r={radius}: {valid}, {} polygons, {:.0} m² in {} components (largest {}) in {elapsed:.1?}; {repair:?}",
+                parts.iter().map(|p| p.0).sum::<usize>(),
+                area,
+                parts.len(),
+                largest.join(", "),
+            );
 
-        if args.gaps {
-            for i in 1..parts.len().min(4) {
-                let (x, y) = closest(&mesh, &parts[0].2, &parts[i].2);
-                println!(
-                    "  component 0 to {i}: {:.1} m apart, {x:.2} -> {y:.2} (height difference {:.2} m)",
-                    x.distance(y),
-                    y.y - x.y
-                );
+            if args.gaps {
+                for i in 1..parts.len().min(4) {
+                    let (x, y) = closest(&mesh, &parts[0].2, &parts[i].2);
+                    println!(
+                        "  component 0 to {i}: {:.1} m apart, {x:.2} -> {y:.2} (height difference {:.2} m)",
+                        x.distance(y),
+                        y.y - x.y
+                    );
+                }
             }
         }
     }

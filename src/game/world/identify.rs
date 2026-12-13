@@ -115,19 +115,18 @@ impl Succession<'_, '_> {
         if !self.leading.contains(gone) {
             return;
         }
-        let living =
-            || members.iter().filter(|&member| member != gone && self.fit.contains(member));
-        let mut best: Option<(Entity, u32)> = None;
-        for member in living() {
+        let mut first = None;
+        let mut best = None;
+        for member in members.iter().filter(|&member| member != gone) {
             let Ok((level, conditions)) = self.fit.get(member) else { continue };
-            let turned = !conditions.below(crate::game::characters::Condition::Turncoat);
-            if !turned && best.is_none_or(|(_, most)| level.0 > most) {
+            first.get_or_insert(member);
+            if conditions.below(crate::game::characters::Condition::Turncoat)
+                && best.is_none_or(|(_, most)| level.0 > most)
+            {
                 best = Some((member, level.0));
             }
         }
-        let Some(next) = best.map(|(member, _)| member).or_else(|| living().next()) else {
-            return;
-        };
+        let Some(next) = best.map(|(member, _)| member).or(first) else { return };
         self.commands.entity(next).insert(Leads(group));
         if let Ok(script) = self.scripts.get(gone) {
             self.commands.entity(next).insert(script.clone());

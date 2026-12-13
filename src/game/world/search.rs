@@ -167,7 +167,7 @@ pub fn search_pulse(
     hidden: Query<(Entity, &Transform), (With<Lying>, With<Hidden>)>,
     items: Items,
     obstacles: WorldObstacles,
-    content: If<Res<crate::game::data::Catalogs>>,
+    _content: If<Res<crate::game::data::Catalogs>>,
     mut news: MessageWriter<SearchNews>,
     mut commands: Commands,
 ) {
@@ -192,7 +192,6 @@ pub fn search_pulse(
         }
     }
     let Some((score, searcher)) = best else { return };
-    let catalog = &content.items;
     for (target, at) in &hidden {
         let to = at.translation;
         let distance = from.distance(to);
@@ -207,7 +206,7 @@ pub fn search_pulse(
         news.write(SearchNews::Spotted {
             target,
             member: searcher.name.clone(),
-            item: items.name(target, catalog, false).unwrap_or_default(),
+            item: items.name(target, false).unwrap_or_default(),
         });
     }
 }

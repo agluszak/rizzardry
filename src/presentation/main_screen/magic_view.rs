@@ -594,15 +594,15 @@ impl Sources<'_, '_> {
         Some(Offer { source, spell, available, silenced })
     }
 
-    fn label(&self, offer: &Offer, items: &crate::content::items::ItemCatalog) -> String {
+    fn label(&self, offer: &Offer) -> String {
         if let Some(source) = offer.source.item()
             && let Some(known) = self.held.known(source)
         {
             if let Some(uses) = self.held.charges(source) {
-                let name = self.held.name(source, items, false).unwrap_or_default();
+                let name = self.held.name(source, false).unwrap_or_default();
                 if known.identified { format!("{name} ({uses})") } else { format!("{name} (?)") }
             } else {
-                self.held.name(source, items, true).unwrap_or_default()
+                self.held.name(source, true).unwrap_or_default()
             }
         } else {
             format!("{} {}", glyph(offer.spell.targeting), offer.spell.name)
@@ -663,7 +663,7 @@ pub(super) fn draw_magic_view(
     sources: Sources,
     figures: Query<LearnedCaster>,
     occasion: Occasion,
-    content: If<Res<Catalogs>>,
+    _content: If<Res<Catalogs>>,
     (art, assets, strings): (
         Res<MagicViewArt>,
         Res<AssetServer>,
@@ -684,7 +684,6 @@ pub(super) fn draw_magic_view(
     time: Res<Time<Real>>,
 ) -> Result {
     let (mut view, scroll, target) = view.into_inner();
-    let items = &content.items;
     let context = occasion.context();
     if !fits(target, &occasion) {
         return Ok(());
@@ -784,7 +783,7 @@ pub(super) fn draw_magic_view(
                     || (String::new(), None),
                     |(offer, hovered)| {
                         let value = match (cost, view.items) {
-                            (false, _) => sources.label(offer, items),
+                            (false, _) => sources.label(offer),
                             (true, false) => offer.spell.cost.to_string(),
                             (true, true) => String::new(),
                         };
@@ -841,8 +840,7 @@ pub(super) fn draw_magic_view(
         let icon = view
             .choice
             .and_then(|choice| choice.source.item())
-            .and_then(|s| sources.held.id(s))
-            .map(|id| &items[id]);
+            .and_then(|item| sources.held.definition(item));
         for (mut picture, mut visibility) in &mut items_shown {
             visibility.set_if_neq(visible_if(icon.is_some()));
             if let Some(definition) = icon {

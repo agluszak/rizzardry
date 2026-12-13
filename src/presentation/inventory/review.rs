@@ -479,7 +479,7 @@ pub(super) fn refresh(
             {
                 continue;
             }
-            effects.push((held.name(item, catalog, false).unwrap_or_default(), true));
+            effects.push((held.name(item, false).unwrap_or_default(), true));
             if definition.hit_bonus != 0 {
                 effects.push((format!("{} {:+}", string(0x8b7), definition.hit_bonus), false));
             }

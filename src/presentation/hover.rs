@@ -104,7 +104,7 @@ pub fn show_tooltip(
             hovered.entity.filter(|_| hovered.held.elapsed_secs() >= TOOLTIP_DELAY).zip(cursor)?;
         let target = interface.as_ref()?.logical_target_size()? / scale.0;
         let sheet = sheets.get(&*font)?;
-        let text = if let Some(name) = items.name(entity, &content.items, true) {
+        let text = if let Some(name) = items.name(entity, true) {
             // "Bullets (Unidentified) (16)".
             name
         } else if let Ok((monster, vitals)) = monsters.get(entity) {
