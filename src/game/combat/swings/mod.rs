@@ -473,8 +473,8 @@ fn swing(world: &mut World, attack: Attack, surprise: &mut Surprise, tally: &mut
         return Ok(());
     };
     let answer = match world.run_system_cached_with(answer, (attack, victim, fate))? {
-        Some((actor, Some(strike))) => Some(attack::dealt(strike_now(world, strike, actor)?)),
-        Some((_, None)) => Some(attack::Dealt::default()),
+        Some(Some(strike)) => Some(attack::dealt(strike_now(world, strike, attack.actor)?)),
+        Some(None) => Some(attack::Dealt::default()),
         None => None,
     };
     let blow = if let Some(place) = through
@@ -852,7 +852,7 @@ fn answer(
     reductions: Query<&Reduction>,
     mut laying: Laying,
     mut rng: ResMut<GameRng>,
-) -> Result<Option<(Entity, Option<effects::Strike>)>> {
+) -> Result<Option<Option<effects::Strike>>> {
     if matches!(fate, Fate::Reached { lands: false, .. } | Fate::Missed) {
         return Ok(None);
     }
@@ -864,11 +864,11 @@ fn answer(
     let reduction = reductions.get(actor)?.0;
     let answer = attack::riposte(&mut rng, Some(dice), cloak.power, reduction);
     if answer == 0 {
-        return Ok(Some((actor, None)));
+        return Ok(Some(None));
     }
     let blow = Blow { damage: answer, effects: AttackEffects::default(), by_monster: false };
     let strike = effects::Strike::new(Rows::Blow(blow), Strength::default(), Some(victim));
-    Ok(Some((actor, Some(strike))))
+    Ok(Some(Some(strike)))
 }
 
 /// The blow of a swing that got through (section 5). Its dice are rolled
@@ -1009,7 +1009,6 @@ fn pay_for_swing(
 ) -> Result<bool> {
     let actor = with.actor;
     let arm = arms.get(with.actor)?.get(with.arm)?;
-    let loaded = arm.loaded.is_some();
     if let Ok((conditions, burden)) = attackers.get(actor)
         && let Some(burden) = burden.filter(|_| arm.grip.is_some())
     {
@@ -1021,15 +1020,16 @@ fn pay_for_swing(
         let stamina = burden.load.scale_fatigue(cost, slowed, laid.for_actor(actor).stride > 0.0);
         commands.run_system_cached_with(effort::tire, (actor, Err(stamina)));
     }
-    // A monster's natural attack has no grip, and shoots nothing.
-    let ranged = arm
-        .grip
-        .and_then(Grip::weapon)
-        .and_then(|item| held.definition(item))
-        .and_then(weapon_skill)
-        .is_some_and(|(_, ranged)| ranged);
-    let slot = if loaded { arm.hand.other() } else { arm.hand };
-    let Some(item) = held.worn(actor, slot.equip()).filter(|_| ranged) else { return Ok(false) };
+    let Some(Grip::Weapon { item: weapon, ammunition }) = arm.grip else { return Ok(false) };
+    if !held.definition(weapon).and_then(weapon_skill).is_some_and(|(_, ranged)| ranged) {
+        return Ok(false);
+    }
+    let loaded = arm.loaded.is_some();
+    let item = if loaded { ammunition.expect("a loaded arm has ammunition") } else { weapon };
+    // Razor Cloak or another consequence may have taken it before payment.
+    if held.id(item).is_none() {
+        return Ok(false);
+    }
     let kept = held.definition(item).is_some_and(|item| {
         (weapon_skill(item).is_some() && item.spell.is_some())
             || (missile(item) && item.never_depletes)

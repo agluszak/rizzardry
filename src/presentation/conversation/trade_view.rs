@@ -12,8 +12,7 @@ pub(super) fn gift_amount(text: &EditableText) -> u32 {
 pub(super) struct TradeWidgets<'w, 's> {
     lists: Query<'w, 's, (Entity, Option<&'static Children>), With<TradeList>>,
     row_data: Query<'w, 's, (&'static TradeRow, &'static Children)>,
-    offers: Query<'w, 's, Entity, With<Offer>>,
-    captions: Query<'w, 's, (Entity, Has<TradeCount>), Or<(With<TradeCount>, With<TradePrice>)>>,
+    captions: Query<'w, 's, (Entity, &'static TradeLabel)>,
     quantities: Query<'w, 's, (Entity, Has<InteractionDisabled>), With<QuantityControl>>,
     texts: Query<'w, 's, &'static mut BitmapText>,
     controls: Query<'w, 's, (Entity, Has<InteractionDisabled>), With<Confirm>>,
@@ -47,7 +46,6 @@ pub(super) fn sync_trade_rows(
     let TradeWidgets {
         lists,
         row_data,
-        offers,
         captions,
         quantities,
         mut texts,
@@ -109,36 +107,25 @@ pub(super) fn sync_trade_rows(
                 }
             }
         }
-        let selection = state.selection.filter(|chosen| {
-            chosen.source().is_some_and(|source| rows.iter().any(|r| r.source == source))
-        });
-        let selected = selection
+        let selected = state
+            .selection
             .and_then(Selection::source)
             .and_then(|source| rows.iter().find(|r| r.source == source));
+        let selection = state.selection.filter(|_| selected.is_some());
         let item = selected.map(|r| r.item);
         let units = selected.map_or(0, |r| r.units);
-        let offer = if let Some(Selection::Refused(error)) = state.selection {
-            format!("Trade unavailable: {error:?}")
-        } else if let Some(item) = item {
-            item.name.clone()
-        } else {
-            String::new()
-        };
-        for entity in &offers {
-            if let Ok(mut text) = texts.get_mut(entity)
-                && text.value != offer
-            {
-                text.value = offer.clone();
-            }
-        }
-        for (entity, count) in &captions {
+        for (entity, label) in &captions {
             if let Ok(mut text) = texts.get_mut(entity) {
-                let value = match selection {
-                    Some(Selection::Priced(q)) if count && units > 1 => {
+                let value = match (label, selection) {
+                    (TradeLabel::Item, _) => match state.selection {
+                        Some(Selection::Refused(error)) => format!("Trade unavailable: {error:?}"),
+                        _ => item.map_or_else(String::new, |item| item.name.clone()),
+                    },
+                    (TradeLabel::Count, Some(Selection::Priced(q))) if units > 1 => {
                         q.offer.quantity.to_string()
                     }
-                    Some(Selection::Priced(q)) if !count => format!("{}g", q.offer.gold),
-                    Some(Selection::Gift(_)) if count && units > 1 => "1".into(),
+                    (TradeLabel::Count, Some(Selection::Gift(_))) if units > 1 => "1".into(),
+                    (TradeLabel::Price, Some(Selection::Priced(q))) => format!("{}g", q.offer.gold),
                     _ => String::new(),
                 };
                 if text.value != value {

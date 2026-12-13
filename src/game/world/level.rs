@@ -327,9 +327,7 @@ fn build_world(
     path: &str,
     speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
 ) {
-    let props: Vec<_> =
-        geometry.props.iter().map(|_| commands.spawn(LevelOwned(root)).id()).collect();
-    spawn_devices(commands, root, geometry, &props, tables, path, speaker);
+    spawn_devices(commands, root, geometry, tables, path, speaker);
     let collider = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
         .expect("a level's collision builds");
     commands.entity(root).insert((
@@ -338,10 +336,6 @@ fn build_world(
         super::obstacles::scenery(),
         MapNotes::default(),
     ));
-    for (index, prop) in geometry.props.iter().enumerate() {
-        let door = prop.trigger.is_some_and(|index| geometry.triggers[index].door.is_some());
-        super::props::build_prop(&mut commands.entity(props[index]), index, prop, door);
-    }
     info!(
         "level built: {} props, {} collision triangles",
         geometry.props.len(),

@@ -19,7 +19,6 @@ pub fn spawn_devices(
     commands: &mut Commands,
     level: Entity,
     geometry: &LevelDefinition,
-    props: &[Entity],
     tables: &LootTables,
     path: &str,
     speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
@@ -27,9 +26,12 @@ pub fn spawn_devices(
     super::super::particles::spawn_emitters(commands, level, geometry);
     let mut attached = vec![None; geometry.triggers.len()];
     for (index, prop) in geometry.props.iter().enumerate() {
+        let mut entity = commands.spawn(LevelOwned(level));
+        let door = prop.trigger.is_some_and(|trigger| geometry.triggers[trigger].door.is_some());
+        super::super::props::build_prop(&mut entity, index, prop, door);
         if let Some(trigger) = prop.trigger {
             assert!(
-                attached[trigger].replace((props[index], prop)).is_none(),
+                attached[trigger].replace((entity.id(), prop)).is_none(),
                 "a trigger belongs to one prop"
             );
         }

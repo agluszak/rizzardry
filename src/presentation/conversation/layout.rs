@@ -266,20 +266,49 @@ fn build_actions(world: &mut World, group: Entity, trade: bool) {
         ));
     }
 }
+pub(super) fn number_field(
+    assets: &AssetServer,
+    value: String,
+    max_characters: usize,
+    node: Node,
+) -> impl Bundle {
+    (
+        TextInput,
+        EditableText {
+            max_characters: Some(max_characters),
+            allow_newlines: false,
+            ..EditableText::new(value)
+        },
+        bevy::text::EditableTextFilter::new(|c| c.is_ascii_digit()),
+        TextFont {
+            font: assets.load("retail://data/fonts/wiz_text_font.sti#font").into(),
+            font_size: 11.0.into(),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        TabIndex(0),
+        node,
+    )
+}
+
 /// The trade layout's right panel: the offer, its price and count, the gift
 /// of gold and the confirmation.
 fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     let right = panel(world, group, Vec2::new(476., 358.), Vec2::new(141., 92.), 6);
-    let offer = label(world, right, "", Vec2::new(4., 4.), 132.);
-    world.entity_mut(offer).insert(Offer);
-    world.get_mut::<BitmapText>(offer).unwrap().justify = bevy::text::Justify::Center;
+    for (x, y, width, role) in [
+        (4., 4., 132., TradeLabel::Item),
+        (5., 62., 45., TradeLabel::Count),
+        (83., 58., 51., TradeLabel::Price),
+    ] {
+        let entity = label(world, right, "", Vec2::new(x, y), width);
+        world.entity_mut(entity).insert(role);
+        world.get_mut::<BitmapText>(entity).unwrap().justify = if role == TradeLabel::Item {
+            bevy::text::Justify::Center
+        } else {
+            bevy::text::Justify::Right
+        };
+    }
     world.spawn((ItemPreview, Picture::default(), Visibility::Hidden, ChildOf(right)));
-    let count = label(world, right, "", Vec2::new(5., 62.), 45.);
-    world.entity_mut(count).insert(TradeCount);
-    world.get_mut::<BitmapText>(count).unwrap().justify = bevy::text::Justify::Right;
-    let price = label(world, right, "", Vec2::new(83., 58.), 51.);
-    world.entity_mut(price).insert(TradePrice);
-    world.get_mut::<BitmapText>(price).unwrap().justify = bevy::text::Justify::Right;
     world
         .spawn((
             QuantityControl,
@@ -300,24 +329,15 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     let gift_gold = world
         .spawn((
             GiftGold,
-            TextInput,
-            EditableText {
-                max_characters: Some(9),
-                allow_newlines: false,
-                ..EditableText::new("")
-            },
-            bevy::text::EditableTextFilter::new(|c| c.is_ascii_digit()),
-            TextFont {
-                font: world
-                    .resource::<AssetServer>()
-                    .load("retail://data/fonts/wiz_text_font.sti#font")
-                    .into(),
-                font_size: 11.0.into(),
-                ..default()
-            },
-            TextColor(Color::WHITE),
-            TabIndex(0),
-            Node { display: Display::None, ..absolute(Vec2::new(83., 58.), Vec2::new(51., 12.)) },
+            number_field(
+                world.resource::<AssetServer>(),
+                String::new(),
+                9,
+                Node {
+                    display: Display::None,
+                    ..absolute(Vec2::new(83., 58.), Vec2::new(51., 12.))
+                },
+            ),
             ChildOf(right),
         ))
         .id();

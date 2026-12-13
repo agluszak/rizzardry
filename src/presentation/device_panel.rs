@@ -187,35 +187,27 @@ fn open_panel(
             ))
             .id()
     };
-    let first = match &interaction.work {
+    use Control::*;
+    let mut first = None;
+    let actions: &[Control] = match &interaction.work {
         Work::Picking(picking) => {
             let tumblers = row(&mut commands);
-            let first: Vec<_> = (0..picking.tumblers.len())
-                .map(|index| button(&mut commands, tumblers, &font, Control::Tumbler(index)))
-                .collect();
-            let actions = row(&mut commands);
-            let force = button(&mut commands, actions, &font, Control::Force);
-            button(&mut commands, actions, &font, Control::Cast);
-            button(&mut commands, actions, &font, Control::UseItem);
-            button(&mut commands, actions, &font, Control::Leave);
-            first.first().copied().unwrap_or(force)
+            for index in 0..picking.tumblers.len() {
+                let key = button(&mut commands, tumblers, &font, Tumbler(index));
+                first.get_or_insert(key);
+            }
+            &[Force, Cast, UseItem, Leave]
         }
         Work::Disarming(_) => {
             let guess = row(&mut commands);
-            button(&mut commands, guess, &font, Control::PreviousTrap);
+            button(&mut commands, guess, &font, PreviousTrap);
             caption(&mut commands, guess, &font, Caption::Guess);
-            button(&mut commands, guess, &font, Control::NextTrap);
+            button(&mut commands, guess, &font, NextTrap);
             let components = row(&mut commands);
             for index in 0..COMPONENTS {
-                button(&mut commands, components, &font, Control::Component(index));
+                button(&mut commands, components, &font, Component(index));
             }
-            let actions = row(&mut commands);
-            let inspect = button(&mut commands, actions, &font, Control::Inspect);
-            button(&mut commands, actions, &font, Control::Cast);
-            button(&mut commands, actions, &font, Control::UseItem);
-            button(&mut commands, actions, &font, Control::Spring);
-            button(&mut commands, actions, &font, Control::Leave);
-            inspect
+            &[Inspect, Cast, UseItem, Spring, Leave]
         }
         Work::Looting => {
             commands.spawn((
@@ -223,15 +215,15 @@ fn open_panel(
                 Node { flex_direction: FlexDirection::Column, row_gap: px(2), ..default() },
                 ChildOf(body),
             ));
-            let actions = row(&mut commands);
-            let all = button(&mut commands, actions, &font, Control::All);
-            button(&mut commands, actions, &font, Control::TakeToParty);
-            button(&mut commands, actions, &font, Control::TakeToMember);
-            button(&mut commands, actions, &font, Control::Leave);
-            all
+            &[All, TakeToParty, TakeToMember, Leave]
         }
     };
-    if let Some(mut focus) = focus {
+    let actions_row = row(&mut commands);
+    for &action in actions {
+        let key = button(&mut commands, actions_row, &font, action);
+        first.get_or_insert(key);
+    }
+    if let (Some(mut focus), Some(first)) = (focus, first) {
         focus.set(first, bevy::input_focus::FocusCause::Navigated);
     }
 }
@@ -315,11 +307,11 @@ fn sync_loot_rows(
     let Ok(on) = attempts.get(panel_of.0) else { return };
     let stacks = held.stowed(on.0);
     let id_of = |e| rows.get(e).ok().map(|row| row.0);
-    panel.chosen.retain(|(id, _)| stacks.contains(id));
+    panel.chosen.retain(|&(id, _)| held.stowed_at(id) == Some(on.0));
     let focused = focus.as_ref().and_then(|f| f.get());
     let lost_focus_at = focused.and_then(|focused| {
         existing?.iter().filter_map(|row| Some((row, id_of(row)?))).position(|(row, id)| {
-            !stacks.contains(&id)
+            held.stowed_at(id) != Some(on.0)
                 && (focused == row || children.iter_descendants(row).any(|e| e == focused))
         })
     });
@@ -406,7 +398,6 @@ fn draw_device_panel(
     };
     let catalog = &content.items;
     let grade = guards.get(on.0).ok().and_then(interaction::Guarded::trap).map(|(_, grade)| grade);
-    let stacks = held.stowed(on.0);
     let percent = |value: Option<u32>| value.map_or("-".to_owned(), |v| format!("{v}%"));
 
     let text = |role: Caption, parent: Entity| -> String {
@@ -508,7 +499,7 @@ fn draw_device_panel(
             (Control::Inspect, _) => skill.is_some(),
             (Control::Cast | Control::UseItem, _) => able.is_some(),
             (Control::Less(id) | Control::More(id), _) => {
-                stacks.contains(&id) && held.units(id) > 1
+                held.stowed_at(id) == Some(on.0) && held.units(id) > 1
             }
             (Control::TakeToParty | Control::TakeToMember, _) => !panel.chosen.is_empty(),
             _ => true,
@@ -562,27 +553,16 @@ fn press(
                 );
             }
         }
-        Control::Tumbler(tumbler) => {
+        Control::Tumbler(_) | Control::Force | Control::Inspect | Control::Component(_) => {
             if let Some(actor) = actor {
-                commands
-                    .trigger(DeviceAction { attempt: on, action: Action::Pick { actor, tumbler } });
-            }
-        }
-        Control::Force => {
-            if let Some(actor) = actor {
-                commands.trigger(DeviceAction { attempt: on, action: Action::Force(actor) });
-            }
-        }
-        Control::Inspect | Control::Component(_) => {
-            if let Some(actor) = actor {
-                let component = match control {
-                    Control::Component(index) => Some(index),
-                    _ => None,
+                let action = match control {
+                    Control::Tumbler(tumbler) => Action::Pick { actor, tumbler },
+                    Control::Force => Action::Force(actor),
+                    Control::Inspect => Action::Inspect { actor, component: None },
+                    Control::Component(index) => Action::Inspect { actor, component: Some(index) },
+                    _ => unreachable!(),
                 };
-                commands.trigger(DeviceAction {
-                    attempt: on,
-                    action: Action::Inspect { actor, component },
-                });
+                commands.trigger(DeviceAction { attempt: on, action });
             }
         }
         Control::Spring => {
@@ -613,18 +593,18 @@ fn press(
             }
         }
         Control::All => {
-            let ids: Vec<(Entity, u16)> =
-                held.stowed(device).iter().map(|&item| (item, count(item))).collect();
-            panel.chosen = if panel.chosen.len() == ids.len() { vec![] } else { ids };
+            let items = held.stowed(device);
+            if panel.chosen.len() == items.len() {
+                panel.chosen.clear();
+            } else {
+                panel.chosen = items.iter().map(|&item| (item, count(item))).collect();
+            }
         }
         Control::TakeToParty | Control::TakeToMember => {
-            let to = match control {
-                Control::TakeToParty => None,
-                _ => match actor {
-                    Some(actor) => Some(actor),
-                    None => return Ok(()),
-                },
-            };
+            let to = actor.filter(|_| control == Control::TakeToMember);
+            if control == Control::TakeToMember && to.is_none() {
+                return Ok(());
+            }
             let picks = std::mem::take(&mut panel.chosen);
             commands.trigger(crate::game::world::containers::Take { attempt: on, picks, to });
         }

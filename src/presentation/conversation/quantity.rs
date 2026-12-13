@@ -1,7 +1,7 @@
 //! Retail split-item presentation. This edits a quote, never inventory itself.
 use super::*;
 use crate::game::npcs::trade;
-use bevy::text::{EditableTextFilter, TextEdit};
+use bevy::text::TextEdit;
 use bevy::ui_widgets::ModalDialog;
 
 #[derive(Component)]
@@ -155,22 +155,13 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     }
     let input = world
         .spawn((
-            TextInput,
+            layout::number_field(
+                &assets,
+                q.offer.quantity.to_string(),
+                5,
+                absolute(Vec2::new(189., 112.), Vec2::new(49., 12.)),
+            ),
             TextLayout::no_wrap(),
-            TabIndex(0),
-            EditableText {
-                max_characters: Some(5),
-                allow_newlines: false,
-                ..EditableText::new(q.offer.quantity.to_string())
-            },
-            EditableTextFilter::new(|c| c.is_ascii_digit()),
-            TextFont {
-                font: assets.load("retail://data/fonts/wiz_text_font.sti#font").into(),
-                font_size: 11.0.into(),
-                ..default()
-            },
-            TextColor(Color::WHITE),
-            absolute(Vec2::new(189., 112.), Vec2::new(49., 12.)),
             ZIndex(1),
             ChildOf(panel),
         ))

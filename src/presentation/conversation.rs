@@ -172,10 +172,6 @@ struct Confirm;
 #[derive(Component)]
 struct QuantityControl;
 #[derive(Component)]
-struct TradePrice;
-#[derive(Component)]
-struct TradeCount;
-#[derive(Component)]
 struct RadioMark;
 /// A text button's authored chrome is separate from its hit rectangle.
 #[derive(Component)]
@@ -192,8 +188,12 @@ struct Summary;
 struct TranscriptRow;
 #[derive(Component)]
 struct ScrollToNewest;
-#[derive(Component)]
-struct Offer;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum TradeLabel {
+    Item,
+    Count,
+    Price,
+}
 #[derive(Component, PartialEq)]
 struct Choices {
     font: Handle<SpriteSheet>,
