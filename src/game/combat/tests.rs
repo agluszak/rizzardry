@@ -20,7 +20,7 @@ use crate::game::magic::reach::Aim;
 use crate::game::party::body::{PartyBody, PartyMovement};
 use crate::game::party::roster;
 use crate::game::time::GameClock;
-use crate::game::world::hostility::{Allegiance, Stance};
+use crate::game::world::hostility::Stance;
 use crate::game::world::identify::{GroupMember, Identified, MonsterGroup};
 use crate::game::world::level::Level;
 use crate::game::world::navigation::{Walker, WalkerMotionConfig};
@@ -123,13 +123,6 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
             Vitals::full(20, 100),
             crate::game::actors::Frame { health: 20, stamina: 100 },
             Transform::from_xyz(0.0, 0.0, distance),
-            Allegiance {
-                faction: crate::game::factions::UNALIGNED,
-                disposition: Disposition::Hostile,
-                npc: false,
-                grudge: 0,
-                offence: None,
-            },
             Walker { speed: 1.0, float_height: 0.0 },
             Combatant(battle),
             GroupMember(group),
@@ -424,7 +417,7 @@ fn a_target_leaving_play_does_not_cancel_other_arrivals() {
 #[test]
 fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
     use crate::game::characters::{Condition, Lasting};
-    use crate::game::world::hostility::{Allegiance, Provocation, Stand};
+    use crate::game::world::hostility::{Provocation, Stand};
     use crate::game::world::level::LevelOwned;
     let (mut app, ..) = app();
     let world = app.world_mut();
@@ -435,7 +428,7 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
         let foe = monster(world, fight, 500.0);
         let group = world.get::<GroupMember>(foe).unwrap().0;
         world.entity_mut(group).insert(LevelOwned(level));
-        world.entity_mut(foe).remove::<Combatant>().insert(Allegiance::of(&Species::default()));
+        world.entity_mut(foe).remove::<Combatant>();
         world.trigger(Stand { group, stance: Some(Stance::Neutral) });
         world.flush();
         assert_eq!(own_side(world, foe), Stance::Neutral);
@@ -750,10 +743,10 @@ fn a_group_whose_spell_reaches_the_party_opens_a_fight() {
         let foe = monster(world, fight, 15.0);
         let group = world.get::<GroupMember>(foe).unwrap().0;
         world.entity_mut(group).insert(LevelOwned(level));
-        world.entity_mut(foe).remove::<Combatant>().insert((
-            crate::game::world::hostility::Allegiance::of(&Species::default()),
-            Walker { speed: 0.0, float_height: 0.0 },
-        ));
+        world
+            .entity_mut(foe)
+            .remove::<Combatant>()
+            .insert(Walker { speed: 0.0, float_height: 0.0 });
         world.get_mut::<Monster>(foe).unwrap().body.speed = 0.0;
         caster(world, foe, spells);
         world.despawn(fight);

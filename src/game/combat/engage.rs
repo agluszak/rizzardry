@@ -14,7 +14,7 @@ use crate::game::actors::{Level, Places};
 use crate::game::npcs::Embodies;
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::Party;
-use crate::game::world::hostility::{Allegiance, Allegiances, Sides, Stand};
+use crate::game::world::hostility::{Allegiances, Sides, Stand};
 use crate::game::world::identify::Leads;
 use crate::game::world::obstacles::WorldObstacles;
 use avian3d::prelude::Position;
@@ -27,7 +27,7 @@ use bevy::ecs::{entity::EntityHashSet, system::InMut};
 fn alert_factions(
     sides: Sides,
     leading: Query<
-        (Entity, &Leads, (&Allegiance, &Vitals, Allegiances), Has<Combatant>, &LevelOwned),
+        (Entity, &Leads, &Vitals, Allegiances, Has<Combatant>, &LevelOwned),
         With<Monster>,
     >,
     eyesight: Eyesight,
@@ -36,23 +36,22 @@ fn alert_factions(
 ) {
     let Some(root) = level.entity() else { return };
     let leaders = || {
-        leading
-            .iter()
-            .filter(|&(_, _, (_, vitals, _), _, owner)| owner.0 == root && !vitals.is_dead())
+        leading.iter().filter(|&(_, _, vitals, _, _, owner)| owner.0 == root && !vitals.is_dead())
     };
-    for (leader, &Leads(group), (allegiance, _, side), _, _) in leaders() {
-        let stirred = !allegiance.npc
+    for (leader, &Leads(group), _, side, _, _) in leaders() {
+        let Some(allegiance) = sides.species(&side) else { continue };
+        let stirred = allegiance.npc.is_none()
             && allegiance.faction != crate::game::factions::UNALIGNED
             && sides.own(&side) != Stance::Hostile
-            && leaders().any(
-                |(theirs, &Leads(other), (their_allegiance, _, their_side), fighting, _)| {
-                    other != group
-                        && fighting
-                        && sides.own(&their_side) == Stance::Hostile
-                        && their_allegiance.faction == allegiance.faction
-                        && eyesight.sees(leader, theirs)
-                },
-            );
+            && leaders().any(|(theirs, &Leads(other), _, their_side, fighting, _)| {
+                other != group
+                    && fighting
+                    && sides.own(&their_side) == Stance::Hostile
+                    && sides
+                        .species(&their_side)
+                        .is_some_and(|kind| kind.faction == allegiance.faction)
+                    && eyesight.sees(leader, theirs)
+            });
         if stirred {
             commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
         }
@@ -79,7 +78,7 @@ fn turn_by_radius(
         }
         let fighters = || monsters.iter_many(members.iter()).matched().filter(FighterItem::present);
         let Some(first) = fighters().next() else { continue };
-        let Some(radius) = first.allegiance.hostility_radius() else { continue };
+        let Some(radius) = sides.hostility_radius(&first.side) else { continue };
         let nearest =
             fighters().map(|m| places.gap(m.entity, *party)).fold(f32::INFINITY, f32::min);
         let sees = fighters().any(|m| making_out.contains(m.entity));
@@ -107,13 +106,12 @@ pub(super) fn engage(world: &mut World) -> Result {
 
 #[derive(bevy::ecs::query::QueryFilter)]
 struct Eligible {
-    fit: (With<Allegiance>, Without<Embodies>, Without<Combatant>),
+    fit: (With<Monster>, Without<Embodies>, Without<Combatant>),
 }
 
 #[derive(bevy::ecs::query::QueryData)]
 struct Fighter {
     entity: Entity,
-    allegiance: &'static Allegiance,
     side: Allegiances,
     vitals: &'static Vitals,
     conditions: &'static crate::game::characters::Conditions,
@@ -242,7 +240,7 @@ fn admit_groups(
         };
         if enters {
             if candidates().any(|m| {
-                sides.own(&m.side) == Stance::Neutral && m.allegiance.hostility_radius().is_some()
+                sides.own(&m.side) == Stance::Neutral && sides.hostility_radius(&m.side).is_some()
             }) {
                 commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
             }

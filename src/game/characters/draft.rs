@@ -305,22 +305,20 @@ impl LevelSourceItem<'_, '_> {
     }
 }
 
-/// The draft of a member gaining a level: a copy of what they are, made to
-/// follow their profession.
+/// A preview of the member's next level. Their identity stays on the member.
 fn advance(
     advance: On<Advance>,
     eligibility: Advancement,
-    members: Query<(&Identity, &Vitals, LevelSource)>,
+    members: Query<(&Vitals, LevelSource)>,
     mut commands: Commands,
 ) -> Result {
     let member = advance.member;
     if !eligibility.ready(member) {
         return Ok(());
     }
-    let (identity, vitals, source) = members.get(member)?;
+    let (vitals, source) = members.get(member)?;
     commands
         .spawn((
-            identity.clone(),
             *source.birth,
             vitals.clone(),
             Drafted,
@@ -493,7 +491,7 @@ impl Study<'_, '_> {
             }),
             standing,
             spell,
-        ) && left.clone().spend(&plan.calling, spell.books)
+        ) && left.can_spend(&plan.calling, spell.books)
     }
 
     pub fn budget(&self, plan: &LearningItem<'_, '_>, picked: &Picked) -> Option<SpellPicks> {

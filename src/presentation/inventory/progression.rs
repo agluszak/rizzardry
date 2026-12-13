@@ -402,7 +402,8 @@ fn refresh(
     mut commands: Commands,
     editor: Single<Ref<Editor>>,
     planning: Query<&Becoming>,
-    drafts: Query<(Learning, Ref<Picked>, Ref<Abilities>, Ref<UsableSkills>, Ref<Identity>)>,
+    drafts: Query<(Learning, Ref<Picked>, Ref<Abilities>, Ref<UsableSkills>)>,
+    identities: Query<Ref<Identity>>,
     study: Study,
     content: If<Res<Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
@@ -411,11 +412,12 @@ fn refresh(
     mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
 ) {
-    let Ok((plan, picked, abilities, usable, identity)) =
+    let Ok((plan, picked, abilities, usable)) =
         planning.get(editor.member).and_then(|draft| drafts.get(draft.draft()))
     else {
         return;
     };
+    let Ok(identity) = identities.get(editor.member) else { return };
     let changed = plan.changed()
         || picked.is_changed()
         || abilities.is_changed()

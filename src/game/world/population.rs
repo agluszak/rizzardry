@@ -289,7 +289,6 @@ pub(crate) fn embody(
     if let Some(group) = group {
         entity.insert(GroupMember(group));
     }
-    let allegiance = super::hostility::Allegiance::of(kind);
     entity.insert(made_of(kind));
     if kind.vulnerable_from_behind {
         entity.insert(crate::game::actors::VulnerableFromBehind);
@@ -300,7 +299,6 @@ pub(crate) fn embody(
             crate::content::characters::Trait::EffectiveWhileBlind.into(),
         ));
     }
-    entity.insert(allegiance);
     if kind.untargetable {
         entity.insert(Untargetable);
     }

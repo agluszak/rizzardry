@@ -6,9 +6,11 @@
 use bevy::prelude::*;
 
 use super::identify::{GroupMember, GroupMembers};
+use super::population::Monster;
 use crate::content::species::{Disposition, Species};
 use crate::game::actors::time::Elapsed;
 use crate::game::characters::{Condition, Conditions, Vitals};
+use crate::game::data::Catalogs;
 use crate::game::factions::{Factions, PARTY, UNALIGNED};
 use crate::game::time::GameClock;
 
@@ -35,8 +37,7 @@ impl Stance {
 pub struct Allegiances {
     member: Option<&'static GroupMember>,
     dead: Option<&'static crate::game::characters::Dead>,
-    allegiance: Option<&'static Allegiance>,
-    monster: Option<&'static super::population::Monster>,
+    monster: Option<&'static Monster>,
     party: Has<crate::game::party::roster::PartyMember>,
 }
 
@@ -60,11 +61,20 @@ impl StandingBodyItem<'_, '_> {
 pub struct Sides<'w, 's> {
     groups: Query<'w, 's, &'static SetStance>,
     factions: Option<Res<'w, Factions>>,
+    content: Option<Res<'w, Catalogs>>,
 }
 
 impl Sides<'_, '_> {
+    pub fn species(&self, actor: &AllegiancesItem) -> Option<&Species> {
+        species(self.content.as_deref(), actor.monster)
+    }
+
+    pub fn hostility_radius(&self, actor: &AllegiancesItem) -> Option<f32> {
+        hostility_radius(self.species(actor)?)
+    }
+
     pub fn own(&self, actor: &AllegiancesItem) -> Stance {
-        own(actor, &self.groups, self.factions.as_deref())
+        own(actor, &self.groups, self.factions.as_deref(), self.content.as_deref())
     }
 
     pub fn stance(&self, actor: &AllegiancesItem, conditions: &Conditions) -> Stance {
@@ -73,7 +83,7 @@ impl Sides<'_, '_> {
     }
 
     pub fn standing(&self, actor: &AllegiancesItem, conditions: &Conditions) -> Standing {
-        let loyalty = match (actor.monster, actor.allegiance) {
+        let loyalty = match (actor.monster, self.species(actor)) {
             (Some(monster), _) if monster.species == BYSTANDER_SPECIES => Loyalty::Bystander,
             (_, Some(own)) if own.faction != UNALIGNED && !conditions.has(Condition::Turncoat) => {
                 Loyalty::Faction(own.faction)
@@ -88,6 +98,7 @@ pub(crate) fn own(
     actor: &AllegiancesItem,
     groups: &Query<&SetStance>,
     factions: Option<&Factions>,
+    content: Option<&Catalogs>,
 ) -> Stance {
     if let Some(dead) = actor.dead {
         return dead.side;
@@ -99,7 +110,7 @@ pub(crate) fn own(
         .member
         .and_then(|m| groups.get(m.0).ok())
         .map(|set| set.stance)
-        .or_else(|| actor.allegiance.map(|a| a.default_stance(factions)))
+        .or_else(|| species(content, actor.monster).map(|kind| default_stance(kind, factions)))
         .unwrap_or_default()
 }
 
@@ -125,69 +136,36 @@ pub enum Loyalty {
 /// everyone, and only ever waiting in a fight.
 pub const BYSTANDER_SPECIES: u32 = 0x224;
 
-/// What a monster's side comes from when nothing has set one, written from
-/// its species as it is made.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Allegiance {
-    pub faction: i32,
-    pub disposition: Disposition,
-    /// NPCs keep to their dialogue and start neutral (retail reads their
-    /// disposition band; NPCs do not fight yet).
-    pub npc: bool,
-    /// How long it holds a stance set on its group outside a fight: its
-    /// Intelligence squared, in game minutes (retail
-    /// `RefreshMonsterGroupHostility`).
-    pub grudge: u64,
-    /// What its death costs its killers with its faction, where that is not
-    /// by how often they have offended.
-    pub offence: Option<i32>,
+fn species<'a>(content: Option<&'a Catalogs>, monster: Option<&Monster>) -> Option<&'a Species> {
+    content?.species.kind(monster?.species)
 }
 
-impl Allegiance {
-    pub fn of(species: &Species) -> Self {
-        let intelligence = u64::from(species.attributes.intelligence);
-        Allegiance {
-            faction: species.faction,
-            disposition: species.disposition,
-            npc: species.npc.is_some(),
-            grudge: intelligence * intelligence * crate::game::time::MINUTE_MS,
-            offence: species.offence,
-        }
+// An unaligned kind with a radius starts neutral until something turns it
+// hostile. NPCs use dialogue disposition rather than their faction here.
+fn default_stance(kind: &Species, factions: Option<&Factions>) -> Stance {
+    match (kind.npc.is_some(), kind.faction, kind.disposition) {
+        (true, ..) => Stance::Neutral,
+        (_, UNALIGNED, Disposition::Hostile) => Stance::Hostile,
+        (_, UNALIGNED, _) => Stance::Neutral,
+        (_, PARTY, _) => Stance::Friendly,
+        (_, faction, _) => factions.map_or(Stance::Neutral, |factions| factions.band(faction)),
     }
+}
 
-    /// Its side before anything sets one (retail
-    /// `MonsterGroupCalcDefaultDisposition`): the unaligned by their
-    /// authored disposition, which a hostility radius leaves neutral until
-    /// the party comes close; the party's own faction friendly; any other
-    /// faction by its band.
-    fn default_stance(&self, factions: Option<&Factions>) -> Stance {
-        match (self.npc, self.faction, self.disposition) {
-            (true, ..) => Stance::Neutral,
-            (_, UNALIGNED, Disposition::Hostile) => Stance::Hostile,
-            (_, UNALIGNED, _) => Stance::Neutral,
-            (_, PARTY, _) => Stance::Friendly,
-            (_, faction, _) => factions.map_or(Stance::Neutral, |factions| factions.band(faction)),
+fn hostility_radius(kind: &Species) -> Option<f32> {
+    match kind.disposition {
+        Disposition::HostileWithin(radius) if kind.npc.is_none() && kind.faction == UNALIGNED => {
+            Some(radius)
         }
+        _ => None,
     }
+}
 
-    /// How near the party must come to turn an unaligned kind's group
-    /// hostile (retail `RefreshMonsterGroupHostility`,
-    /// `CheckMonsterGroupsEnterCombat`); a kind with no such radius has none.
-    pub fn hostility_radius(&self) -> Option<f32> {
-        match self.disposition {
-            Disposition::HostileWithin(radius) if !self.npc && self.faction == UNALIGNED => {
-                Some(radius)
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether a stance set at `at` has worn off by `now`: its grudge has
-    /// run out, or its faction's band has moved since.
-    fn forgets(&self, at: u64, now: u64, factions: &Factions) -> bool {
-        now - at > self.grudge
-            || (self.faction != UNALIGNED && at < factions.band_changed_at(self.faction))
-    }
+// Holds for Intelligence squared game minutes, or until its faction's band moves.
+fn forgets(kind: &Species, at: u64, now: u64, factions: &Factions) -> bool {
+    let intelligence = u64::from(kind.attributes.intelligence);
+    now - at > intelligence * intelligence * crate::game::time::MINUTE_MS
+        || (kind.faction != UNALIGNED && at < factions.band_changed_at(kind.faction))
 }
 
 /// A stance something set on a group, and when (game milliseconds): the
@@ -222,18 +200,21 @@ fn stand(event: On<Stand>, clock: Res<GameClock>, mut commands: Commands) {
 fn forget(
     _: On<Elapsed>,
     groups: Query<(Entity, &SetStance, &GroupMembers)>,
-    monsters: Query<(&Allegiance, Has<crate::game::combat::Combatant>)>,
-    leaders: Query<&Allegiance, With<super::identify::Leads>>,
+    monsters: Query<(&Monster, Has<crate::game::combat::Combatant>, Has<super::identify::Leads>)>,
+    content: Option<Res<Catalogs>>,
     (factions, clock): (Res<Factions>, Res<GameClock>),
     mut commands: Commands,
 ) {
     for (group, set, members) in &groups {
-        let fighting = monsters.iter_many(members.iter()).matched().any(|(_, fighting)| fighting);
-        let forgets = leaders
-            .iter_many(members.iter())
-            .matched()
-            .any(|leader| leader.forgets(set.at, clock.ms, &factions));
-        if !fighting && forgets {
+        let mut expired = false;
+        let fighting =
+            monsters.iter_many(members.iter()).matched().any(|(monster, fighting, leader)| {
+                expired |= leader
+                    && species(content.as_deref(), Some(monster))
+                        .is_some_and(|kind| forgets(kind, set.at, clock.ms, &factions));
+                fighting
+            });
+        if !fighting && expired {
             commands.trigger(Stand { group, stance: None });
         }
     }
@@ -299,27 +280,29 @@ pub fn answer_for(
     died: On<Add<crate::game::characters::Dead>>,
     dead: Query<(
         &crate::game::characters::Dead,
-        Option<&Allegiance>,
+        Option<&Monster>,
         Has<crate::game::magic::pointcasts::SummonedBy>,
     )>,
     killers: Query<Allegiances>,
+    content: Option<Res<Catalogs>>,
     groups: Query<&SetStance>,
     (mut factions, clock): (ResMut<Factions>, Res<GameClock>),
     mut news: MessageWriter<crate::game::factions::FactionNews>,
 ) -> Result {
-    let (&crate::game::characters::Dead { by, .. }, allegiance, summoned) =
-        dead.get(died.entity)?;
+    let (&crate::game::characters::Dead { by, .. }, monster, summoned) = dead.get(died.entity)?;
     // A summoned one's death counts for nothing.
     if summoned {
         return Ok(());
     }
     // Only a death someone brought counts, of one owing a faction.
-    let (Some(killer), Some(allegiance)) = (by, allegiance) else { return Ok(()) };
-    let answers = killers
-        .get(killer)
-        .is_ok_and(|side| side.party || own(&side, &groups, Some(&factions)) == Stance::Friendly);
+    let (Some(killer), Some(kind)) = (by, species(content.as_deref(), monster)) else {
+        return Ok(());
+    };
+    let answers = killers.get(killer).is_ok_and(|side| {
+        side.party || own(&side, &groups, Some(&factions), content.as_deref()) == Stance::Friendly
+    });
     if answers {
-        news.write_batch(factions.record_offence(allegiance.faction, allegiance.offence, clock.ms));
+        news.write_batch(factions.record_offence(kind.faction, kind.offence, clock.ms));
     }
     Ok(())
 }
@@ -338,10 +321,10 @@ pub fn plugin(app: &mut App) {
 mod tests {
     use super::*;
 
-    fn allegiance(disposition: Disposition, faction: i32, intelligence: u8) -> Allegiance {
+    fn species_for(disposition: Disposition, faction: i32, intelligence: u8) -> Species {
         let mut species = Species { disposition, faction, ..default() };
         species.attributes.intelligence = intelligence;
-        Allegiance::of(&species)
+        species
     }
 
     /// Crabs keep to themselves until the party comes within their fifteen
@@ -349,18 +332,18 @@ mod tests {
     #[test]
     fn the_default_follows_the_record_and_the_faction_band() {
         let factions = Factions::default();
-        let crab = allegiance(Disposition::HostileWithin(15.0), UNALIGNED, 10);
-        assert_eq!(crab.default_stance(Some(&factions)), Stance::Neutral);
-        assert_eq!(crab.hostility_radius(), Some(15.0));
-        let slime = allegiance(Disposition::Hostile, UNALIGNED, 10);
-        assert_eq!(slime.default_stance(Some(&factions)), Stance::Hostile);
-        assert_eq!(slime.hostility_radius(), None, "only a radius promotes");
-        let rapax = allegiance(Disposition::Neutral, 15, 10);
-        assert_eq!(rapax.default_stance(Some(&factions)), Stance::Hostile, "common Rapax");
-        let umpani = allegiance(Disposition::Neutral, 4, 10);
-        assert_eq!(umpani.default_stance(Some(&factions)), Stance::Friendly);
-        let allies = allegiance(Disposition::Hostile, PARTY, 10);
-        assert_eq!(allies.default_stance(Some(&factions)), Stance::Friendly);
+        let crab = species_for(Disposition::HostileWithin(15.0), UNALIGNED, 10);
+        assert_eq!(default_stance(&crab, Some(&factions)), Stance::Neutral);
+        assert_eq!(hostility_radius(&crab), Some(15.0));
+        let slime = species_for(Disposition::Hostile, UNALIGNED, 10);
+        assert_eq!(default_stance(&slime, Some(&factions)), Stance::Hostile);
+        assert_eq!(hostility_radius(&slime), None, "only a radius promotes");
+        let rapax = species_for(Disposition::Neutral, 15, 10);
+        assert_eq!(default_stance(&rapax, Some(&factions)), Stance::Hostile, "common Rapax");
+        let umpani = species_for(Disposition::Neutral, 4, 10);
+        assert_eq!(default_stance(&umpani, Some(&factions)), Stance::Friendly);
+        let allies = species_for(Disposition::Hostile, PARTY, 10);
+        assert_eq!(default_stance(&allies, Some(&factions)), Stance::Friendly);
     }
 
     /// Turncoat swaps a monster's side, not a neutral's; monsters alike
@@ -389,13 +372,13 @@ mod tests {
     #[test]
     fn a_set_stance_wears_off_with_its_grudge_or_when_the_faction_moves() {
         let mut factions = Factions::default();
-        let crab = allegiance(Disposition::HostileWithin(15.0), UNALIGNED, 10);
+        let crab = species_for(Disposition::HostileWithin(15.0), UNALIGNED, 10);
         let hold = 10 * 10 * crate::game::time::MINUTE_MS;
-        assert!(!crab.forgets(1_000, 1_000 + hold, &factions));
-        assert!(crab.forgets(1_000, 1_001 + hold, &factions));
-        let mook = allegiance(Disposition::Neutral, crate::game::factions::MOOK, 10);
-        assert!(!mook.forgets(1_000, 2_000, &factions));
+        assert!(!forgets(&crab, 1_000, 1_000 + hold, &factions));
+        assert!(forgets(&crab, 1_000, 1_001 + hold, &factions));
+        let mook = species_for(Disposition::Neutral, crate::game::factions::MOOK, 10);
+        assert!(!forgets(&mook, 1_000, 2_000, &factions));
         assert!(factions.record_offence(crate::game::factions::MOOK, None, 1_500).is_some());
-        assert!(mook.forgets(1_000, 2_000, &factions), "the Mook band fell after it was set");
+        assert!(forgets(&mook, 1_000, 2_000, &factions), "the Mook band fell after it was set");
     }
 }

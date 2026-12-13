@@ -32,24 +32,33 @@ impl SpellPicks {
         self.general
             + calling.profession.row().books.iter().map(|book| self.books[book]).sum::<usize>()
     }
-    /// A pick is charged to a spell of these books: to one of the
-    /// profession's books with picks, else to the general picks, else, for a
-    /// profession that picks from any book, to any of its books.
-    pub fn spend(&mut self, calling: &super::Calling, books: EnumSet<Spellbook>) -> bool {
-        let active = calling.profession.row().books;
-        if let Some(book) = (active & books).iter().find(|&b| self.books[b] > 0) {
-            self.books[book] -= 1;
-        } else if self.general > 0 {
-            self.general -= 1;
-        } else if calling.profession.row().picks_from_any_book {
-            let Some(book) = active.iter().find(|&b| self.books[b] > 0) else {
-                return false;
-            };
-            self.books[book] -= 1;
-        } else {
-            return false;
+    pub fn can_spend(&self, calling: &Calling, books: EnumSet<Spellbook>) -> bool {
+        self.credit(calling, books).is_some()
+    }
+
+    pub fn spend(&mut self, calling: &Calling, books: EnumSet<Spellbook>) -> bool {
+        match self.credit(calling, books) {
+            Some(Some(book)) => self.books[book] -= 1,
+            Some(None) => self.general -= 1,
+            None => return false,
         }
         true
+    }
+
+    // Prefer a matching school, then a general pick, then a different
+    // active school if the profession accepts any book.
+    fn credit(&self, calling: &Calling, books: EnumSet<Spellbook>) -> Option<Option<Spellbook>> {
+        let row = calling.profession.row();
+        let has_pick = |&book: &Spellbook| self.books[book] > 0;
+        if let Some(book) = (row.books & books).iter().find(has_pick) {
+            Some(Some(book))
+        } else if self.general > 0 {
+            Some(None)
+        } else if row.picks_from_any_book {
+            row.books.iter().find(has_pick).map(Some)
+        } else {
+            None
+        }
     }
 }
 

@@ -91,8 +91,12 @@ impl NpcActors<'_, '_> {
             return true;
         }
         let Some(body) = self.active_body(person) else { return false };
-        hostility::own(&self.allegiances.get(body).expect("a body"), &self.groups, Some(factions))
-            != Stance::Hostile
+        hostility::own(
+            &self.allegiances.get(body).expect("a body"),
+            &self.groups,
+            Some(factions),
+            Some(&self.content),
+        ) != Stance::Hostile
     }
     pub fn turned(&self, person: Entity) -> bool {
         self.active_body(person).is_some_and(|body| {
