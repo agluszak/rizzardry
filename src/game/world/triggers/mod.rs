@@ -276,22 +276,30 @@ pub struct HurtParty(pub Dice);
 /// Something the story does to a named device or variable of the level
 /// the party is in (retail `FindTriggerByName`, `CreateLocationVar`). A name
 /// the level does not have is nothing to it.
-#[derive(Event, Clone, Debug, PartialEq, Eq)]
+#[derive(Event, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Bid {
+    #[serde(rename = "Trigger")]
     Run(String),
     /// Run it if it never has.
+    #[serde(rename = "TriggerOnce")]
     RunOnce(String),
+    #[serde(rename = "TriggerOff")]
     SwitchOff(String),
     /// Switch it on and run it.
+    #[serde(rename = "TriggerOn")]
     SwitchOn(String),
     /// Switch it on, without running it.
+    #[serde(rename = "TriggerEnabled")]
     Enable(String),
     /// Overcome its lock or trap, as if it had been picked or disarmed.
     Unlock(String),
+    #[serde(rename = "LevelVar")]
     Set(VariableName, i32),
     /// Set these bits of a variable, keeping the others.
+    #[serde(rename = "LevelVarOr")]
     SetBits(VariableName, i32),
     /// Move a variable on by one, back to nothing at a count.
+    #[serde(rename = "LevelVarStep")]
     Step(VariableName, i32),
 }
 

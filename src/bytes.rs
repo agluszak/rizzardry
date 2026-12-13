@@ -66,6 +66,14 @@ impl<'a> Bytes<'a> {
         Ok(self.take(N)?.try_into().unwrap())
     }
 
+    pub fn peek(&self) -> Result<u8, Truncated> {
+        self.data.get(self.offset).copied().ok_or(Truncated {
+            offset: self.offset,
+            needed: 1,
+            available: 0,
+        })
+    }
+
     pub fn u8(&mut self) -> Result<u8, Truncated> {
         Ok(self.array::<1>()?[0])
     }

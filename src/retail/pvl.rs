@@ -118,27 +118,25 @@ pub(super) fn material(bytes: &mut Bytes, with_modes: bool) -> Result<MaterialRe
     })
 }
 
-/// The material table shared by all meshes. The first record's version
-/// decides whether every record carries texture modes.
-pub fn read_materials(bytes: &mut Bytes) -> Result<Vec<MaterialRecord>, DecodeError> {
+/// The first material version determines the stride of the whole table.
+fn material_table(bytes: &mut Bytes) -> Result<(usize, bool), DecodeError> {
     let count = bytes.i16()?;
     if count < 1 {
         return Err(bytes.invalid("no materials"));
     }
     let count = count as usize;
-    if count * MATERIAL_RECORD > bytes.remaining() {
+    let with_modes = bytes.peek()? >= 4;
+    let stride = MATERIAL_RECORD + if with_modes { 16 } else { 0 };
+    if count * stride > bytes.remaining() {
         return Err(bytes.invalid("material count exceeds file"));
     }
-    let first = material(bytes, false)?;
-    let with_modes = first.version >= 4;
-    if with_modes {
-        bytes.take(16)?; // the first record's texture modes
-    }
-    let mut materials = vec![first];
-    for _ in 1..count {
-        materials.push(material(bytes, with_modes)?);
-    }
-    Ok(materials)
+    Ok((count, with_modes))
+}
+
+/// The material table shared by all meshes.
+pub fn read_materials(bytes: &mut Bytes) -> Result<Vec<MaterialRecord>, DecodeError> {
+    let (count, with_modes) = material_table(bytes)?;
+    (0..count).map(|_| material(bytes, with_modes)).collect()
 }
 
 fn index(value: i32, len: usize, what: &'static str, bytes: &Bytes) -> Result<u32, DecodeError> {
@@ -148,26 +146,69 @@ fn index(value: i32, len: usize, what: &'static str, bytes: &Bytes) -> Result<u3
     Ok(value as u32)
 }
 
+struct MeshLayout {
+    version: u8,
+    weighted: bool,
+    link: i32,
+    material: i32,
+    vertices: usize,
+    uvs: usize,
+    polygons: usize,
+}
+
+impl MeshLayout {
+    fn read(bytes: &mut Bytes) -> Result<Self, DecodeError> {
+        let packed = bytes.u32()?;
+        let [vertices, uvs, polygons, link, _next_link, material] = bytes.i32s()?;
+        let [Ok(vertices), Ok(uvs), Ok(polygons)] = [vertices, uvs, polygons].map(usize::try_from)
+        else {
+            return Err(bytes.invalid("negative mesh counts"));
+        };
+        Ok(Self {
+            version: (packed >> 8) as u8,
+            weighted: packed & 0xff != 0,
+            link,
+            material,
+            vertices,
+            uvs,
+            polygons,
+        })
+    }
+
+    fn skip(&self, bytes: &mut Bytes) -> Result<(), DecodeError> {
+        let vertex_materials = if self.material < 0 { 4 } else { 0 };
+        let sunlight = if self.version != 0 { 4 } else { 0 };
+        for (count, stride) in [
+            (self.vertices, 12 + vertex_materials + 12 + 12 + sunlight),
+            (self.uvs, 8),
+            (self.polygons, 12 + 12 + 4 + 16),
+        ] {
+            bytes.take(count * stride)?;
+        }
+        terminator(bytes, "mesh record has the wrong length")
+    }
+}
+
 fn compiled_mesh(
     bytes: &mut Bytes,
     mesh_index: usize,
     material_count: usize,
 ) -> Result<CompiledMesh, DecodeError> {
-    let packed = bytes.u32()?;
-    let [vertex_count, uv_count, polygon_count, link, _next_link, material] = bytes.i32s()?;
-    let weighted = packed & 0xff != 0;
-    let version = (packed >> 8) as u8;
-    if vertex_count < 0 || uv_count < 0 || polygon_count < 0 {
-        return Err(bytes.invalid("negative mesh counts"));
-    }
+    let MeshLayout {
+        version,
+        weighted,
+        link,
+        material,
+        vertices,
+        uvs: uv_count,
+        polygons: polygon_count,
+    } = MeshLayout::read(bytes)?;
     if material < -1 || material >= material_count as i32 {
         return Err(bytes.invalid("mesh material out of range"));
     }
     if link >= mesh_index as i32 || link < -1 {
         return Err(bytes.invalid("linked mesh does not precede it"));
     }
-    let (vertices, uv_count, polygon_count) =
-        (vertex_count as usize, uv_count as usize, polygon_count as usize);
 
     let positions = bytes.records(vertices, 12, |b| b.f32s())?;
     let uvs = bytes.records(uv_count, 8, |b| b.f32s())?;
@@ -185,9 +226,7 @@ fn compiled_mesh(
     let vertex_light = bytes.records(vertices, 12, |b| b.f32s())?;
     let planes = bytes.records(polygon_count, 16, |b| b.f32s())?;
     let sunlight = if version != 0 { Some(bytes.records(vertices, 4, |b| b.f32())?) } else { None };
-    if bytes.i32()? != TERMINATOR {
-        return Err(bytes.invalid("mesh record has the wrong length"));
-    }
+    terminator(bytes, "mesh record has the wrong length")?;
 
     let mut polygons = Vec::with_capacity(polygon_count);
     for i in 0..polygon_count {
@@ -223,59 +262,42 @@ fn compiled_mesh(
     })
 }
 
-pub fn read_compiled_level(data: &[u8]) -> Result<CompiledLevel, DecodeError> {
-    let mut bytes = Bytes::new(data);
-    let mesh_count = bytes.u32()? as usize;
-    let root_count = bytes.u32()? as usize;
-    if root_count > mesh_count || mesh_count > bytes.remaining() {
+fn terminator(bytes: &mut Bytes, what: &'static str) -> Result<(), DecodeError> {
+    if bytes.i32()? == TERMINATOR { Ok(()) } else { Err(bytes.invalid(what)) }
+}
+
+fn mesh_counts(bytes: &mut Bytes) -> Result<(usize, usize), DecodeError> {
+    let meshes = bytes.u32()? as usize;
+    let roots = bytes.u32()? as usize;
+    if roots > meshes || meshes > bytes.remaining() {
         return Err(bytes.invalid("invalid mesh or root count"));
     }
+    Ok((meshes, roots))
+}
+
+pub fn read_compiled_level(data: &[u8]) -> Result<CompiledLevel, DecodeError> {
+    let mut bytes = Bytes::new(data);
+    let (mesh_count, root_count) = mesh_counts(&mut bytes)?;
     let materials = read_materials(&mut bytes)?;
-    if bytes.i32()? != TERMINATOR {
-        return Err(bytes.invalid("material table has the wrong length"));
-    }
-    let mut meshes = Vec::with_capacity(mesh_count);
-    for mesh_index in 0..mesh_count {
-        meshes.push(compiled_mesh(&mut bytes, mesh_index, materials.len())?);
-    }
-    if bytes.i32()? != TERMINATOR {
-        return Err(bytes.invalid("mesh table has the wrong length"));
-    }
+    terminator(&mut bytes, "material table has the wrong length")?;
+    let meshes = (0..mesh_count)
+        .map(|index| compiled_mesh(&mut bytes, index, materials.len()))
+        .collect::<Result<_, _>>()?;
+    terminator(&mut bytes, "mesh table has the wrong length")?;
     Ok(CompiledLevel { materials, meshes, root_count, end: bytes.offset() })
 }
 
 /// Where the compiled geometry ends and the sections begin, without
-/// decoding the meshes.
+/// allocating render-only data.
 pub fn compiled_level_end(data: &[u8]) -> Result<usize, DecodeError> {
     let mut bytes = Bytes::new(data);
-    let mesh_count = bytes.u32()? as usize;
-    bytes.u32()?; // roots
-    if mesh_count > bytes.remaining() {
-        return Err(bytes.invalid("invalid mesh count"));
-    }
-    read_materials(&mut bytes)?;
-    if bytes.i32()? != TERMINATOR {
-        return Err(bytes.invalid("material table has the wrong length"));
-    }
+    let (mesh_count, _) = mesh_counts(&mut bytes)?;
+    let (count, with_modes) = material_table(&mut bytes)?;
+    bytes.take(count * (MATERIAL_RECORD + if with_modes { 16 } else { 0 }))?;
+    terminator(&mut bytes, "material table has the wrong length")?;
     for _ in 0..mesh_count {
-        let packed = bytes.u32()?;
-        let [vertices, uvs, polygons, _link, _next_link, material] = bytes.i32s()?;
-        let [Ok(vertices), Ok(uvs), Ok(polygons)] = [vertices, uvs, polygons].map(usize::try_from)
-        else {
-            return Err(bytes.invalid("negative mesh counts"));
-        };
-        let vertex_materials = if material < 0 { 4 } else { 0 };
-        let sunlight = if (packed >> 8) as u8 != 0 { 4 } else { 0 };
-        let per_vertex = 12 + vertex_materials + 12 + 12 + sunlight;
-        for (count, stride) in [(vertices, per_vertex), (uvs, 8), (polygons, 44)] {
-            bytes.take(count * stride)?;
-        }
-        if bytes.i32()? != TERMINATOR {
-            return Err(bytes.invalid("mesh record has the wrong length"));
-        }
+        MeshLayout::read(&mut bytes)?.skip(&mut bytes)?;
     }
-    if bytes.i32()? != TERMINATOR {
-        return Err(bytes.invalid("mesh table has the wrong length"));
-    }
+    terminator(&mut bytes, "mesh table has the wrong length")?;
     Ok(bytes.offset())
 }

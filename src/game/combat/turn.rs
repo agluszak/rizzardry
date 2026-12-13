@@ -1,14 +1,14 @@
 //! Turns in a round (`docs/rules/monsters.md`, "How this is built"). Taking
 //! up a turn writes its facts onto the actor: its next moment, the attacks
 //! each hand has left, the weapons it accepted them with; a member's order
-//! is locked. When its moment comes ([`Moment`]) it is revalidated and then
+//! is locked. When its moment comes it is revalidated and then
 //! decides by its kind: a member follows their order, a monster deliberates
 //! ([`super::monster`]). The accepted action runs immediately.
 
 use bevy::prelude::*;
 use enum_map::EnumMap;
 
-use super::action::{Acts, Attempt, Breathes, Fights};
+use super::action::{Attempt, Breathes, Fights, act};
 use super::attack::phase;
 use super::{ACTION_SECONDS, Battle, Combatant, PartyMove, Pause, Round};
 use crate::content::characters::Trait;
@@ -303,25 +303,19 @@ fn attacks_at(
     ))
 }
 
-/// An actor's moment has come: it acts now.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Moment {
-    #[event_target]
-    pub actor: Entity,
-}
-
 /// Its moment is revalidated (retail `ExecuteCharacterAction`,
 /// `StartMonsterCombatAction`): one no longer able to fight, or whose
 /// weapons changed since it accepted its attacks, is done for the round.
 /// One that took up no attacks (a member casting or breathing) has no
 /// weapons to keep.
-fn revalidate(
-    moment: On<Moment>,
+pub(super) fn take_turn(
+    In(actor): In<Entity>,
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AttacksLeft>)>,
     orders: Query<&Ordered>,
+    spells: crate::game::magic::castable::SpellSources,
+    monsters: Query<(&Arms, Option<&AttacksLeft>, Has<Moved>)>,
 ) -> Result {
-    let actor = moment.actor;
     let (can_fight, arms, accepted) = actors.get(actor)?;
     // The weapons accepted, or nothing where one was used up.
     let weapons_hold = accepted.is_none_or(|accepted| {
@@ -333,35 +327,35 @@ fn revalidate(
     });
     if !can_fight || !weapons_hold {
         finish(&mut commands, actor);
-    } else if let Ok(order) = orders.get(actor) {
-        commands.run_system_cached_with(follow_order, (actor, order.0));
-    } else {
-        commands.run_system_cached_with(decide_for_itself, actor);
+        return Ok(());
     }
-    Ok(())
-}
-
-fn follow_order(
-    In((actor, action)): In<(Entity, Order)>,
-    mut commands: Commands,
-    spells: crate::game::magic::castable::SpellSources,
-) {
-    match action {
-        Order::Attack | Order::Berserk => {
-            let action =
-                Attempt::Strike(Fights { waits: false, berserk: action == Order::Berserk });
-            commands.trigger(Acts { actor, action });
-        }
-        Order::Magic(choice) => {
+    let choice = match orders.get(actor).map(|order| order.0) {
+        Ok(Order::Attack) => Attempt::Strike(Fights { waits: false, berserk: false }),
+        Ok(Order::Berserk) => Attempt::Strike(Fights { waits: false, berserk: true }),
+        Ok(Order::Magic(choice)) => {
             let at_foes =
                 spells.spell(choice.castable).is_some_and(|spell| spell.aimed_at_enemies());
-            commands.trigger(Acts { actor, action: Attempt::Cast { choice, at_foes } });
+            Attempt::Cast { choice, at_foes }
         }
-        Order::Breathe(target) => {
+        Ok(Order::Breathe(target)) => {
             commands.run_system_cached_with(breathe_as_ordered, (actor, target));
+            return Ok(());
         }
-        Order::Defend => unreachable!("one defending takes no moment"),
-    }
+        Ok(Order::Defend) => unreachable!("one defending takes no moment"),
+        Err(_) => {
+            let (arms, left, moved) = monsters.get(actor)?;
+            let spent = left.is_some_and(|left| {
+                left.left[WeaponSlot::Primary] != arms.tempo().attacks[WeaponSlot::Primary]
+            });
+            if !spent && !moved {
+                commands.run_system_cached_with(super::monster::deliberate, actor);
+                return Ok(());
+            }
+            Attempt::Strike(Fights { waits: false, berserk: false })
+        }
+    };
+    commands.run_system_cached_with(act, (actor, choice));
+    Ok(())
 }
 
 /// A breath at the foe chosen costs a fifth of their stamina; one who has no
@@ -403,27 +397,7 @@ fn breathe_as_ordered(
         cost: vitals.stamina.max / 5,
         cooldown: 0,
     });
-    commands.trigger(Acts { actor, action });
-    Ok(())
-}
-
-/// A monster decides for itself: one going on with its turn after moving,
-/// or with attacks already spent, fights on; otherwise it deliberates.
-fn decide_for_itself(
-    In(monster): In<Entity>,
-    mut commands: Commands,
-    monsters: Query<(&Arms, Option<&AttacksLeft>, Has<Moved>)>,
-) -> Result {
-    let (arms, left, moved) = monsters.get(monster)?;
-    let spent = left.is_some_and(|left| {
-        left.left[WeaponSlot::Primary] != arms.tempo().attacks[WeaponSlot::Primary]
-    });
-    if spent || moved {
-        let action = Attempt::Strike(Fights { waits: false, berserk: false });
-        commands.trigger(Acts { actor: monster, action });
-    } else {
-        commands.trigger(super::monster::Deliberates { monster });
-    }
+    commands.run_system_cached_with(act, (actor, action));
     Ok(())
 }
 
@@ -438,5 +412,5 @@ pub(super) fn pause(mut pause: Single<&mut Pause, With<Battle>>) {
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(accept).add_observer(revalidate).add_observer(clear_fight);
+    app.add_observer(accept).add_observer(clear_fight);
 }

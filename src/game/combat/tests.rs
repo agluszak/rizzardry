@@ -197,10 +197,7 @@ fn an_ordered_melee_attack_lands_and_costs_stamina() {
     fist.swings.most = 1;
     fist.rolls.punch = Dice { count: 0, sides: 1, base: 6 };
     let stamina = world.get::<Vitals>(member).unwrap().stamina.current;
-    world.trigger(action::Acts {
-        actor: member,
-        action: action::Attempt::Strike(action::Fights { waits: false, berserk: false }),
-    });
+    let () = world.run_system_cached_with(turn::take_turn, member).unwrap();
     world.flush();
     assert!(world.get::<Vitals>(foe).unwrap().health.current < 20);
     assert!(world.get::<Vitals>(member).unwrap().stamina.current < stamina);

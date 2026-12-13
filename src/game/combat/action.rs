@@ -32,13 +32,6 @@ use crate::game::world::navigation::Walker;
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::Temper;
 
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Acts {
-    #[event_target]
-    pub actor: Entity,
-    pub action: Attempt,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum Attempt {
     Strike(Fights),
@@ -112,8 +105,8 @@ impl Interrupt {
 /// Ailments can replace or cancel an action before its effects begin.
 /// Each roll is made only if the corresponding condition applies.
 #[allow(clippy::type_complexity)]
-fn interrupt(
-    acts: On<Acts>,
+pub(super) fn act(
+    In((actor, action)): In<(Entity, Attempt)>,
     mut commands: Commands,
     mut actors: Query<(
         &mut Conditions,
@@ -128,7 +121,6 @@ fn interrupt(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let Acts { actor, action } = *acts;
     let (mut conditions, attributes, traits, berserk, monster, member, lure) =
         actors.get_mut(actor)?;
     let mut tell = |interrupt| {
@@ -162,7 +154,7 @@ fn interrupt(
     } else {
         if monster && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
             commands.entity(actor).insert(Fleeing);
-            commands.trigger(Retreat { actor, conduct: Conduct::Flee, quiet: true });
+            commands.run_system_cached_with(retreat, (actor, Conduct::Flee, true));
         } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
             tell(Interrupt::Lured);
             commands.run_system_cached_with(follow_lure, actor);
@@ -182,7 +174,7 @@ fn interrupt(
                     commands.run_system_cached_with(strikes, (actor, fights))
                 }
                 Attempt::Retreat(conduct) => {
-                    commands.trigger(Retreat { actor, conduct, quiet: false });
+                    commands.run_system_cached_with(retreat, (actor, conduct, false));
                 }
                 Attempt::Hold => {
                     commands.entity(actor).insert(Waited);
@@ -306,19 +298,8 @@ fn follow_lure(
 
 /// An actor runs or withdraws ([`retreat`]): as it decided, or as panic
 /// sends it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Retreat {
-    #[event_target]
-    pub actor: Entity,
-    pub conduct: Conduct,
-    pub quiet: bool,
-}
-
-/// Run or withdraw, the action holding the fight for its pause: a monster
-/// that cannot walk, or has moved this round, waits instead (retail falls
-/// back on `WAIT` when the move fails).
-pub(super) fn retreat(
-    retreat: On<Retreat>,
+fn retreat(
+    In((actor, conduct, quiet)): In<(Entity, Conduct, bool)>,
     laid: Laid,
     mut commands: Commands,
     actors: Query<(Option<&Walker>, Has<Moved>, &Nature, &Conditions)>,
@@ -326,7 +307,6 @@ pub(super) fn retreat(
     party: Single<Entity, With<Party>>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let Retreat { actor, conduct, quiet } = *retreat;
     let (walker, moved, nature, conditions) = actors.get(actor)?;
     super::turn::finish(&mut commands, actor);
     commands.run_system_cached(super::turn::pause);
@@ -437,5 +417,5 @@ pub(super) fn defend_instead(
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(interrupt).add_observer(retreat).add_observer(defend_instead);
+    app.add_observer(defend_instead);
 }

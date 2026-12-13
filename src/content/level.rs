@@ -428,6 +428,13 @@ impl From<&str> for VariableName {
     }
 }
 
+impl<'de> serde::Deserialize<'de> for VariableName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(Self::from(name.as_str()))
+    }
+}
+
 impl VariableName {
     pub fn numbered(&self, position: usize) -> Self {
         Self(format!("{}{position}", self.0))

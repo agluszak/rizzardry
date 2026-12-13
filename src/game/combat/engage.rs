@@ -236,8 +236,13 @@ fn look_to_open(
                 }))
         };
         if fighters().any(can_act) {
-            joined.extend(monsters.iter_many(members.iter()).matched()
-                .filter(FighterItem::present).map(|m| m.entity));
+            joined.extend(
+                monsters
+                    .iter_many(members.iter())
+                    .matched()
+                    .filter(FighterItem::present)
+                    .map(|m| m.entity),
+            );
         }
     }
 }
@@ -314,13 +319,18 @@ fn join(
             Stance::Friendly => false,
         };
         if enters {
-            if side == Stance::Neutral
-                && first.allegiance.hostility_radius().is_some()
-            {
+            if fighters().any(|m| {
+                sides.own(&m.side) == Stance::Neutral && m.allegiance.hostility_radius().is_some()
+            }) {
                 commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
             }
-            joined.extend(monsters.iter_many(members.iter()).matched()
-                .filter(FighterItem::present).map(|m| m.entity));
+            joined.extend(
+                monsters
+                    .iter_many(members.iter())
+                    .matched()
+                    .filter(FighterItem::present)
+                    .map(|m| m.entity),
+            );
         }
     }
 }

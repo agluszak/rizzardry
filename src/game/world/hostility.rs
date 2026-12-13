@@ -31,14 +31,10 @@ impl Stance {
     }
 }
 
-/// The side a corpse was on when it died.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LastSide(pub Stance);
-
 #[derive(bevy::ecs::query::QueryData)]
 pub struct Allegiances {
     member: Option<&'static GroupMember>,
-    last: Option<&'static LastSide>,
+    dead: Option<&'static crate::game::characters::Dead>,
     allegiance: Option<&'static Allegiance>,
     monster: Option<&'static super::population::Monster>,
     party: Has<crate::game::party::roster::PartyMember>,
@@ -73,7 +69,7 @@ impl Sides<'_, '_> {
 
     pub fn stance(&self, actor: &AllegiancesItem, conditions: &Conditions) -> Stance {
         let own = self.own(actor);
-        if actor.last.is_none() && conditions.has(Condition::Turncoat) { own.turned() } else { own }
+        if actor.dead.is_none() && conditions.has(Condition::Turncoat) { own.turned() } else { own }
     }
 
     pub fn standing(&self, actor: &AllegiancesItem, conditions: &Conditions) -> Standing {
@@ -93,8 +89,8 @@ pub(crate) fn own(
     groups: &Query<&SetStance>,
     factions: Option<&Factions>,
 ) -> Stance {
-    if let Some(last) = actor.last {
-        return last.0;
+    if let Some(dead) = actor.dead {
+        return dead.side;
     }
     if actor.party {
         return Stance::Friendly;
@@ -219,10 +215,6 @@ fn stand(event: On<Stand>, clock: Res<GameClock>, mut commands: Commands) {
     }
 }
 
-pub(super) fn raised(raised: On<Remove<crate::game::characters::Dead>>, mut commands: Commands) {
-    commands.entity(raised.entity).try_remove::<LastSide>();
-}
-
 /// As time passes ([`Elapsed`]), a stance set on a group wears off: once its leader's
 /// grudge has run out, or its faction's band has moved since. Never while
 /// the group fights (retail `RefreshMonsterGroupHostility`, which runs only
@@ -315,7 +307,8 @@ pub fn answer_for(
     (mut factions, clock): (ResMut<Factions>, Res<GameClock>),
     mut news: MessageWriter<crate::game::factions::FactionNews>,
 ) -> Result {
-    let (&crate::game::characters::Dead { by }, allegiance, summoned) = dead.get(died.entity)?;
+    let (&crate::game::characters::Dead { by, .. }, allegiance, summoned) =
+        dead.get(died.entity)?;
     // A summoned one's death counts for nothing.
     if summoned {
         return Ok(());
@@ -338,8 +331,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(forget)
         .add_observer(super::identify::first_leads)
         .add_observer(super::identify::succeed_the_dead)
-        .add_observer(super::identify::succeed_the_gone)
-        .add_observer(raised);
+        .add_observer(super::identify::succeed_the_gone);
 }
 
 #[cfg(test)]

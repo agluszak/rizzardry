@@ -23,22 +23,15 @@ pub mod spell;
 use bevy::prelude::*;
 
 use self::conduct::Conduct;
-use super::action::{Acts, Attempt};
+use super::action::{Attempt, act};
 use super::{Battle, Combatants};
 use crate::game::world::population::Temper;
 use crate::game::{characters::Vitals, rng::GameRng};
 
-/// A monster with no orders decides what to do with its moment.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Deliberates {
-    #[event_target]
-    pub monster: Entity,
-}
-
 /// Resolve conduct, special attacks, spells and ordinary actions in order.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn deliberate(
-    deliberates: On<Deliberates>,
+pub(super) fn deliberate(
+    In(monster): In<Entity>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     bodies: Query<&Vitals>,
     sides: crate::game::world::hostility::Sides,
@@ -59,7 +52,6 @@ fn deliberate(
     guards: guard::Guards,
     mut commands: Commands,
 ) -> Result {
-    let monster = deliberates.monster;
     let gap = places.gap(monster, *party);
     let (standing, temper, reach, fleeing, npc) = monsters.get(monster)?;
     let (conduct, runs_on) = conduct::conduct(
@@ -99,10 +91,6 @@ fn deliberate(
         Conduct::Hold => Attempt::Hold,
         _ => Attempt::Retreat(conduct),
     };
-    commands.trigger(Acts { actor: monster, action });
+    commands.run_system_cached_with(act, (monster, action));
     Ok(())
-}
-
-pub fn plugin(app: &mut App) {
-    app.add_observer(deliberate);
 }

@@ -1036,6 +1036,7 @@ fn regenerate(
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dead {
     pub by: Option<Entity>,
+    pub side: crate::game::world::hostility::Stance,
 }
 
 /// One who has cheated death in a fight, which only the first time in a
@@ -1150,10 +1151,10 @@ pub fn fall(
         if let Some(mut tally) = tally {
             tally.deaths += 1;
         }
-        let last = crate::game::world::hostility::LastSide(sides.stance(&side, &conditions));
+        let side = sides.stance(&side, &conditions);
         conditions.lift_all();
         vitals.stamina.current = 0;
-        commands.entity(fell.body).insert((last, Dead { by: vitals.fell_to }));
+        commands.entity(fell.body).insert(Dead { by: vitals.fell_to, side });
     }
     commands.trigger(Settled);
     Ok(())

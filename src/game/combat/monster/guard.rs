@@ -24,7 +24,7 @@ use crate::game::world::population::Temper;
 /// Otherwise it strikes.
 #[derive(bevy::ecs::system::SystemParam)]
 #[allow(clippy::type_complexity)]
-pub(super) struct Guards<'w, 's> {
+pub(in crate::game::combat) struct Guards<'w, 's> {
     monsters: Query<
         'w,
         's,

@@ -1766,33 +1766,17 @@ mod tests {
         for (id, definition) in definitions.iter_mut().enumerate() {
             definition.id = ItemId(id as u16);
         }
-        let mut world = World::new();
-        world.insert_resource(Catalogs { items: ItemCatalog(definitions), ..default() });
-        world.init_resource::<Messages<ItemNews>>();
-        world.init_resource::<Messages<Refused>>();
-        world.insert_resource(GameRng::seeded(1));
-        for observer in [
-            Observer::new(stack),
-            Observer::new(put),
-            Observer::new(load),
-            Observer::new(spend),
-            Observer::new(lose),
-            Observer::new(give),
-            Observer::new(swap),
-            Observer::new(pass),
-            Observer::new(throw),
-            Observer::new(merge),
-            Observer::new(identify),
-            Observer::new(outfit),
-            Observer::new(crate::game::world::containers::emptied),
-        ] {
-            world.spawn(observer);
-        }
+        let mut app = App::new();
+        app.add_plugins(plugin)
+            .add_observer(crate::game::world::containers::emptied)
+            .insert_resource(Catalogs { items: ItemCatalog(definitions), ..default() })
+            .insert_resource(GameRng::seeded(1));
+        let world = app.world_mut();
         let sheet =
             born("Vi", crate::content::characters::Race::Human, Gender::Female, Profession::Ranger);
         let party = world.spawn(crate::game::party::roster::Party).id();
         let member = world.spawn((sheet, PartyMember(party))).id();
-        (world, member, party)
+        (std::mem::take(world), member, party)
     }
 
     fn new(world: &mut World, id: ItemId, amount: u16) -> Entity {

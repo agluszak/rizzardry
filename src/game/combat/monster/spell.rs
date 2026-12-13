@@ -22,7 +22,7 @@ use crate::game::world::population::{CastChance, SpellBudget};
 
 #[derive(bevy::ecs::system::SystemParam)]
 #[allow(clippy::type_complexity)]
-pub(super) struct Spells<'w, 's> {
+pub(in crate::game::combat) struct Spells<'w, 's> {
     casters: Query<
         'w,
         's,

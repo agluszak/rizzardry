@@ -172,6 +172,7 @@ pub enum Consequence {
     Body(BodyAct),
     Story(StoryAct),
     Level(LevelAct),
+    Bid(Bid),
     Person(PersonAct),
     Party(PartyAct),
     Fit(FitAct),
@@ -216,19 +217,12 @@ pub enum StoryAct {
 #[derive(Clone, Debug, Deserialize)]
 pub enum LevelAct {
     Group(u32, Stance),
-    TriggerEnabled(String),
     FactionGone(Faction),
     GroupDrops(u32, u16),
-    LevelVarStep(String, i32),
     Travel(String),
     OneOf(Vec<Rows>),
     SpawnItemAt(u16, (f32, f32, f32)),
     ParticleOff(String),
-    Trigger(String),
-    TriggerOnce(String),
-    TriggerOff(String),
-    LevelVar(String, i32),
-    LevelVarOr(String, i32),
     SpawnItem(u16, String),
     SpawnMonster {
         species: u32,
@@ -248,8 +242,6 @@ pub enum LevelAct {
     GroupScript(u32, String),
     GroupGone(u32),
     GroupMoved(u32, String),
-    Unlock(String),
-    TriggerOn(String),
     GroupShows(u32, String),
     GroupShowsThen(u32, String, Rows),
     GroupDies(u32),
@@ -418,6 +410,7 @@ impl Consequence {
             }
             Self::Story(row) => commands.run_system_cached_with(befalls_the_story, row),
             Self::Level(row) => commands.run_system_cached_with(befalls_the_level, row),
+            Self::Bid(bid) => commands.trigger(bid),
             Self::Person(row) => commands.run_system_cached_with(befalls_someone, row),
             Self::Party(row) => commands.run_system_cached_with(scenes::befalls_the_party, row),
             Self::Fit(row) => commands.run_system_cached_with(scenes::befalls_the_fit, row),
@@ -819,21 +812,6 @@ pub(super) fn befalls_the_level(
     };
     match &row {
         LevelAct::HostilesDie => commands.run_system_cached(hostiles_die),
-        LevelAct::Trigger(name) => commands.trigger(Bid::Run(name.clone())),
-        LevelAct::TriggerOnce(name) => commands.trigger(Bid::RunOnce(name.clone())),
-        LevelAct::TriggerOff(name) => commands.trigger(Bid::SwitchOff(name.clone())),
-        LevelAct::TriggerOn(name) => commands.trigger(Bid::SwitchOn(name.clone())),
-        LevelAct::TriggerEnabled(name) => commands.trigger(Bid::Enable(name.clone())),
-        LevelAct::LevelVarStep(name, count) => {
-            commands.trigger(Bid::Step(name.as_str().into(), *count));
-        }
-        LevelAct::Unlock(name) => commands.trigger(Bid::Unlock(name.clone())),
-        LevelAct::LevelVar(name, value) => {
-            commands.trigger(Bid::Set(name.as_str().into(), *value));
-        }
-        LevelAct::LevelVarOr(name, bits) => {
-            commands.trigger(Bid::SetBits(name.as_str().into(), *bits));
-        }
         LevelAct::Group(species, stance) => {
             if let Some((_, _, member)) = first(species) {
                 commands.trigger(Stand { group: member.0, stance: Some(*stance) });

@@ -470,12 +470,6 @@ mod tests {
                     LevelAct::SpawnItem(_, spot)
                     | LevelAct::LookAtSpot(spot)
                     | LevelAct::GroupMoved(_, spot) => spots.push(spot),
-                    LevelAct::Trigger(name)
-                    | LevelAct::TriggerOnce(name)
-                    | LevelAct::TriggerOff(name)
-                    | LevelAct::TriggerOn(name)
-                    | LevelAct::TriggerEnabled(name)
-                    | LevelAct::Unlock(name) => devices.push(name),
                     LevelAct::Later(_, rows) => named(rows, spots, devices),
                     LevelAct::OneOf(choices) => {
                         for rows in choices {
@@ -484,6 +478,14 @@ mod tests {
                     }
                     _ => {}
                 },
+                Consequence::Bid(
+                    triggers::Bid::Run(name)
+                    | triggers::Bid::RunOnce(name)
+                    | triggers::Bid::SwitchOff(name)
+                    | triggers::Bid::SwitchOn(name)
+                    | triggers::Bid::Enable(name)
+                    | triggers::Bid::Unlock(name),
+                ) => devices.push(name.as_str()),
                 Consequence::Person(PersonAct::Moved(_, spot)) => spots.push(spot),
                 Consequence::Device(DeviceAct::Shoots { from, .. }) => {
                     spots.extend(from.iter().map(String::as_str))
