@@ -13,9 +13,7 @@ use bevy::prelude::*;
 
 use super::{Abilities, Attributes, Drained, Laying, Level, Traits};
 use crate::content::characters::{Attribute, Trait};
-use crate::game::characters::{
-    Calling, Condition, Conditions, Dead, Lasting, Recovering, Sickness, Vitals,
-};
+use crate::game::characters::{Calling, Condition, Conditions, Dead, Lasting, Sickness, Vitals};
 use crate::game::combat::Combatant;
 use crate::game::hits::Damaged;
 use crate::game::magic::SpellPoints;
@@ -309,7 +307,7 @@ fn sicken(
 fn mend(
     In(span): In<Span>,
     mut bodies: Query<
-        (&mut Vitals, &mut Recovering, &Conditions, &Mending, Timed, Option<&mut SpellPoints>),
+        (&mut Vitals, &Conditions, &Mending, Timed, Option<&mut SpellPoints>),
         InTime,
     >,
     roster: Option<Single<&PartyRoster, With<Party>>>,
@@ -325,11 +323,9 @@ fn mend(
                 })
         })
     });
-    for (mut vitals, mut parts, conditions, mending, timed, pool) in &mut bodies {
+    for (mut vitals, conditions, mending, timed, pool) in &mut bodies {
         let Some(pace) = timed.pace(&span, &vitals, conditions) else { continue };
-        let whole = vitals.health.current >= vitals.health.max
-            && vitals.stamina.current >= vitals.stamina.max
-            && *parts == Recovering::default();
+        let whole = !vitals.health.recovering() && !vitals.stamina.recovering();
         let boost = if timed.member.is_some() && tended { TENDED } else { 1.0 };
         let ill = if conditions.has(Condition::Diseased) { DISEASED } else { 1.0 };
         if !whole || mending.stamina < 0 {
@@ -352,7 +348,7 @@ fn mend(
                 (minutes, pace.mending() * ill)
             };
             if winds > 0 {
-                vitals.recover_stamina(&mut parts, winds, wind * boost);
+                vitals.stamina.recover(winds, wind * boost, 0.9);
             }
             if minutes > 0 {
                 let share = pace.mending() * ill;
@@ -360,7 +356,7 @@ fn mend(
                     Some(hale) => hale * if share == 0.0 { 0.5 } else { share },
                     None => share,
                 };
-                vitals.recover_health(&mut parts, minutes, share * boost);
+                vitals.health.recover(minutes, share * boost, 0.4);
             }
         }
         // Spell recovery follows health's share of the pace, never below a half.
@@ -422,7 +418,6 @@ mod tests {
         let mut vitals = world.get_mut::<Vitals>(body).unwrap();
         vitals.health.current = 1;
         vitals.stamina.current = 10;
-        world.entity_mut(body).insert(Recovering::default());
     }
 
     fn left(world: &World, body: Entity) -> (u32, u32) {

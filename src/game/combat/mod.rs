@@ -81,9 +81,7 @@ impl Plugin for CombatPlugin {
                     // The earliest moment comes: its actor decides and acts,
                     // and what the act did lands, its deaths settled, before
                     // the next moment. When none is left the round ends.
-                    (stop_party_move, begin_round, next_moment)
-                        .chain()
-                        .run_if(resource_exists::<Battle>),
+                    (begin_round, next_moment).chain().run_if(resource_exists::<Battle>),
                 )
                     .chain()
                     .in_set(GameplaySet::Combat)
@@ -449,24 +447,6 @@ fn credit_death(
     Ok(())
 }
 
-/// Starting the round while the party moves ends its move (retail
-/// `MGSKeyboard.cpp:568-573`).
-pub fn stop_party_move(
-    mut commands: Commands,
-    fight: Option<Single<&PartyMove, With<Battle>>>,
-    mut news: MessageWriter<CombatNews>,
-    mut starts: MessageReader<StartRound>,
-) {
-    let Some(party_move) = fight else {
-        starts.clear();
-        return;
-    };
-    if starts.read().count() > 0 && matches!(**party_move, PartyMove::Moving { .. }) {
-        commands.trigger(PartyMoveEnds);
-        news.write(CombatNews::PartyStops);
-    }
-}
-
 /// Start the round the player asks for, or in a continuous fight the next
 /// one once the last action's pause is over and nothing is in flight
 /// (retail `UpdateCombat`, `BeginCombatExecution`). Choosing the party's
@@ -474,19 +454,20 @@ pub fn stop_party_move(
 pub fn begin_round(
     mut commands: Commands,
     time: Res<Time>,
-    fight: Option<Single<(&mut Battle, &Round, &mut Pause)>>,
+    fight: Single<(&mut Battle, &Round, &mut Pause, &PartyMove)>,
     settings: Res<CombatSettings>,
     in_flight: Query<(), With<crate::game::hits::Deed>>,
     moving: Query<(), With<approach::CombatMove>>,
     mut starts: MessageReader<StartRound>,
     mut moves: MessageReader<CyclePartyMove>,
+    mut news: MessageWriter<CombatNews>,
 ) {
-    let Some((mut battle, round, mut pause)) = fight.map(Single::into_inner) else {
-        starts.clear();
-        moves.clear();
-        return;
-    };
+    let (mut battle, round, mut pause, party_move) = fight.into_inner();
     let start = starts.read().count() > 0;
+    if start && matches!(party_move, PartyMove::Moving { .. }) {
+        commands.trigger(PartyMoveEnds);
+        news.write(CombatNews::PartyStops);
+    }
     for _ in moves.read() {
         if !round.executing() {
             battle.party_pace = match battle.party_pace {

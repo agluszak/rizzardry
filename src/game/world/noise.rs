@@ -68,7 +68,7 @@ pub(super) fn hear(
 ) {
     for ((&Leads(group), monster, at, side), orders, fighting) in &leaders {
         let Ok(heard) = groups.get(group) else { continue };
-        let deaf = orders.is_some_and(|Orders(orders)| orders.deaf);
+        let deaf = orders.is_some_and(|orders| orders.authored.deaf);
         let passes = match noise.to {
             Hearers::Hostile => sides.own(&side) != Stance::Hostile,
             Hearers::All => fighting,

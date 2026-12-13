@@ -38,10 +38,6 @@ use crate::game::world::hostility::{self, Provocation, Sides, Stance, StandingBo
 use crate::game::world::navigation::Walker;
 use crate::game::world::obstacles::WorldObstacles;
 
-/// Set only while an attack's immediate effects are resolving.
-#[derive(Component)]
-pub(crate) struct Attacking;
-
 #[derive(Clone, Copy)]
 struct Attack {
     actor: Entity,
@@ -451,7 +447,6 @@ fn open(
 
 fn attack(world: &mut World, attack: Attack, most: u32, mut surprise: Surprise) -> Result {
     let actor = attack.actor;
-    world.entity_mut(actor).insert(Attacking);
     let mut tally = Tally::default();
     for _ in 0..most {
         if !world.get::<Vitals>(attack.target).is_some_and(|vitals| !vitals.is_dead())
@@ -467,11 +462,7 @@ fn attack(world: &mut World, attack: Attack, most: u32, mut surprise: Surprise) 
             Err(error) => error!("attack swing: {error}"),
         }
     }
-    let result = world.run_system_cached_with(finish_attack, (attack, tally));
-    if let Ok(mut actor) = world.get_entity_mut(actor) {
-        actor.remove::<Attacking>();
-    }
-    Ok(result?)
+    world.run_system_cached_with(finish_attack, (attack, tally))?
 }
 
 /// Each swing observes the previous one's effects before it starts.

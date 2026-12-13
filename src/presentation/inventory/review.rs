@@ -53,14 +53,17 @@ pub(super) struct StatsInfo {
     items: bool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum EffectFilter {
+pub(super) enum EffectFilter {
     #[default]
     All,
     Beneficial,
     Detrimental,
 }
 #[derive(Component)]
-pub(super) struct EffectButton(usize);
+pub(super) enum EffectButton {
+    Filter(EffectFilter),
+    Items,
+}
 #[derive(Component)]
 pub(super) struct StatsScroll;
 #[derive(Component)]
@@ -296,11 +299,18 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
             0,
         );
     }
-    for (i, y) in [25.0, 49.0, 78.0].into_iter().enumerate() {
+    for (i, (y, button)) in [
+        (25., EffectButton::Filter(EffectFilter::Beneficial)),
+        (49., EffectButton::Filter(EffectFilter::Detrimental)),
+        (78., EffectButton::Items),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let at = Vec2::new(316.0, y);
         commands
             .spawn((
-                EffectButton(i),
+                button,
                 button_art(
                     art.effect_filters.clone(),
                     at,
@@ -398,22 +408,11 @@ fn select_filter(
     mut commands: Commands,
 ) {
     if let Ok(button) = buttons.get(click.entity) {
-        match button.0 {
-            0 => {
-                info.filter = if info.filter == EffectFilter::Beneficial {
-                    EffectFilter::All
-                } else {
-                    EffectFilter::Beneficial
-                }
+        match *button {
+            EffectButton::Filter(filter) => {
+                info.filter = if info.filter == filter { EffectFilter::All } else { filter };
             }
-            1 => {
-                info.filter = if info.filter == EffectFilter::Detrimental {
-                    EffectFilter::All
-                } else {
-                    EffectFilter::Detrimental
-                }
-            }
-            _ => info.items = !info.items,
+            EffectButton::Items => info.items = !info.items,
         }
         commands
             .trigger(SetSliderValue { entity: *slider, change: SliderValueChange::Absolute(0.0) });
@@ -764,10 +763,9 @@ pub(super) fn style_effect_buttons(
     buttons: Query<(Entity, &EffectButton, Has<Selected>)>,
 ) {
     for (entity, button, selected) in &buttons {
-        let active = match button.0 {
-            0 => info.filter == EffectFilter::Beneficial,
-            1 => info.filter == EffectFilter::Detrimental,
-            _ => info.items,
+        let active = match *button {
+            EffectButton::Filter(filter) => info.filter == filter,
+            EffectButton::Items => info.items,
         };
         crate::presentation::retail_controls::set_selected(&mut commands, entity, active, selected);
     }

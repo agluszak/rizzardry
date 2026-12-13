@@ -36,15 +36,14 @@ pub struct Dealt {
 
 /// Sort what a blow did into the health it took (after Guardian Angel) and the
 /// rest.
-pub fn dealt(effects: impl IntoIterator<Item = Effect>) -> Dealt {
-    let (damage, rest): (Vec<Effect>, Vec<Effect>) =
-        effects.into_iter().partition(|effect| matches!(effect, Effect::Damaged { .. }));
-    let damage = damage
-        .iter()
-        .map(|effect| match effect {
-            Effect::Damaged { amount, .. } => *amount,
-            _ => 0,
-        })
-        .sum();
-    Dealt { damage, rest }
+pub fn dealt(mut effects: Vec<Effect>) -> Dealt {
+    let mut damage = 0;
+    effects.retain(|effect| match effect {
+        Effect::Damaged { amount, .. } => {
+            damage += amount;
+            false
+        }
+        _ => true,
+    });
+    Dealt { damage, rest: effects }
 }

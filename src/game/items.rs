@@ -408,6 +408,19 @@ impl Items<'_, '_> {
         self.carried.get(item).ok().map(|held| (held.member, held.at))
     }
 
+    /// The item occupying a party inventory destination.
+    pub fn at(&self, party: Entity, place: Place) -> Option<Entity> {
+        match place {
+            Place::Carried { member, at: CarriedAt::Worn(slot) } => self.worn(member, slot),
+            Place::Carried { member, at: CarriedAt::Packed(slot) } => {
+                self.pack(member).get(slot).copied().flatten()
+            }
+            Place::Pool { row } => self.pool(party).get(row).copied(),
+            Place::Hand => self.held(party),
+            _ => None,
+        }
+    }
+
     /// The UI position of an item held by the party.
     pub fn place(&self, item: Entity) -> Option<Place> {
         if let Some((member, at)) = self.carried_at(item) {
@@ -1076,8 +1089,7 @@ fn swap(
     let held = items.held(party);
     let outcome = match at {
         Place::Pool { row } => {
-            let rows = items.pool(party);
-            match (held, rows.get(row).copied()) {
+            match (held, items.at(party, at)) {
                 (None, None) => Err(Refusal::Nothing),
                 (None, Some(there)) => {
                     commands.trigger(Put { item: there, at: Place::Hand });
@@ -1133,11 +1145,9 @@ fn carry(
     let (character, attributes, skills, vitals) =
         members.get(member).map_err(|_| Refusal::Nothing)?;
     let admits = |item: &ItemDefinition| item.admits(character, attributes, skills);
-    let (slot, there) = match at {
-        Place::Carried { at: CarriedAt::Worn(slot), .. } => (Some(slot), items.worn(member, slot)),
-        Place::Carried { at: CarriedAt::Packed(slot), .. } => (None, items.pack(member)[slot]),
-        _ => unreachable!("a member carries in slots and their pack"),
-    };
+    let there = items.at(party, at);
+    let slot =
+        if let Place::Carried { at: CarriedAt::Worn(slot), .. } = at { Some(slot) } else { None };
     if held.is_none() && there.is_none() {
         return Err(Refusal::Nothing);
     }
@@ -1310,10 +1320,6 @@ pub enum ItemNews {
     SwapsBlocked,
     /// Every member swapped weapon sets (`0x1ed`).
     AllSwapped,
-    /// A member in the middle of an attack does not swap (`0x1f7`).
-    SwapWhileAttacking {
-        member: String,
-    },
     /// What came of swapping a member's weapon sets.
     WeaponSets {
         member: String,

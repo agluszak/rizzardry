@@ -398,7 +398,7 @@ fn statue(race: Race, gender: Gender) -> String {
 }
 
 /// A place an item can be clicked in or out of.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 enum Cell {
     /// A slot the member wears things in.
     Slot(EquipSlot),
@@ -418,21 +418,6 @@ impl Cell {
         }
     }
 
-    /// The item in the cell, if any.
-    fn item(
-        self,
-        held: &Items,
-        member: Entity,
-        party: Entity,
-        pool_start: usize,
-    ) -> Option<Entity> {
-        match self {
-            Self::Slot(slot) => held.worn(member, slot),
-            Self::Pack(slot) => held.pack(member)[slot],
-            Self::Pool(index) => held.pool(party).get(pool_start + index).copied(),
-        }
-    }
-
     /// Where the cell is and its size.
     fn area(self) -> Rect {
         match self {
@@ -441,11 +426,6 @@ impl Cell {
             Cell::Pool(i) => Rect::from_corners(grid(512.0, i), grid(512.0, i) + CELL),
         }
     }
-}
-
-#[derive(Component)]
-struct ItemCell {
-    cell: Cell,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -599,7 +579,7 @@ fn cell_controls(cell: Cell, art: &InventoryArt) -> impl Scene {
         _ => 0,
     };
     bsn! {
-        node template(move |_|Ok(ItemCell{cell}))
+        node template(move |_|Ok(cell))
         UiButton TabIndex(0) Pickable::default()
         FocusRing
         on(click_cell)
@@ -984,7 +964,6 @@ fn draw_gold(
 fn draw_cells(
     screen: Single<&InventoryScreen>,
     assets: Res<AssetServer>,
-    content: If<Res<Catalogs>>,
     members: Query<(
         (&crate::game::characters::Calling, &crate::game::characters::Birth),
         &crate::game::actors::Attributes,
@@ -993,7 +972,7 @@ fn draw_cells(
     party: Single<Entity, With<PartyRoster>>,
     held: Items,
     pool_scroll: Option<Single<&bevy::ui_widgets::SliderValue, With<pool_scroll::PoolScroll>>>,
-    cells: Query<(&ItemCell, &Children)>,
+    cells: Query<(&Cell, &Children)>,
     mut displays: Query<(
         &CellPart,
         &mut Visibility,
@@ -1001,13 +980,16 @@ fn draw_cells(
         Option<&mut BitmapText>,
     )>,
 ) {
-    let catalog = &content.items;
     let (users, attributes, skills) = members.get(screen.member).unwrap();
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
-    for (cell, children) in &cells {
-        let item = cell.cell.item(&held, screen.member, *party, pool_start);
-        let definition = item.and_then(|i| Some((i, &catalog[held.id(i)?])));
-        let grid = !matches!(cell.cell, Cell::Slot(_));
+    let pack = held.pack(screen.member);
+    for (&cell, children) in &cells {
+        let item = match cell {
+            Cell::Pack(slot) => pack[slot],
+            _ => held.at(*party, cell.place(screen.member, pool_start)),
+        };
+        let definition = item.and_then(|i| Some((i, held.definition(i)?)));
+        let grid = !matches!(cell, Cell::Slot(_));
         let count = definition.and_then(|(i, d)| count_label(&held, i, d.quantity));
         for child in children.iter() {
             let Ok((part, mut visible, picture, label)) = displays.get_mut(child) else { continue };
@@ -1032,13 +1014,6 @@ fn draw_cells(
                             &assets,
                             crate::content::paths::retail(&definition.image),
                         );
-                        let at = picture.at;
-                        picture.set_if_neq(Picture {
-                            sheet: picture.sheet.clone(),
-                            frame: if grid { 0 } else { 1 },
-                            at,
-                            bounds: None,
-                        });
                     }
                 }
                 CellPart::Count => {
@@ -1064,7 +1039,7 @@ fn draw_cells(
 /// Shift-clicking a single unit and manual reloading are not wired to UI yet.
 fn click_cell(
     click: On<Activate>,
-    cells: Query<&ItemCell>,
+    cells: Query<&Cell>,
     screen: Single<(&InventoryScreen, &mut ItemAction)>,
     party: Single<Entity, With<PartyRoster>>,
     held: Items,
@@ -1093,7 +1068,8 @@ fn click_cell(
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
     let (member, party) = (screen.member, *party);
     // An armed action takes the click; an empty cell disarms it.
-    let target = cell.cell.item(&held, member, party, pool_start);
+    let at = cell.place(member, pool_start);
+    let target = held.at(party, at);
     match *action {
         ItemAction::Identify => {
             if let Some(item) = target {
@@ -1113,7 +1089,7 @@ fn click_cell(
         }
         _ => {}
     }
-    commands.trigger(Swap(cell.cell.place(member, pool_start)));
+    commands.trigger(Swap(at));
     Ok(())
 }
 

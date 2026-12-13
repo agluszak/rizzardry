@@ -660,16 +660,45 @@ pub fn capacity(a: &Attributes, carry_factor: u32) -> u32 {
     (a[Attribute::Vitality] + 2 * a[Attribute::Strength]) * carry_factor
 }
 
-/// Health or stamina: what is left and the most there can be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Health or stamina, including the fraction left from its last recovery tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pool {
     pub current: u32,
     pub max: u32,
+    fraction: f32,
 }
 
 impl Pool {
     pub fn full(max: u32) -> Self {
-        Self { current: max, max }
+        Self::new(max, max)
+    }
+
+    pub fn new(current: u32, max: u32) -> Self {
+        Self { current, max, fraction: 0.0 }
+    }
+
+    pub(crate) fn recovering(&self) -> bool {
+        self.current < self.max || self.fraction != 0.0
+    }
+
+    fn replenish(&mut self, amount: u32) -> u32 {
+        let added = amount.min(self.max.saturating_sub(self.current));
+        self.current += added;
+        added
+    }
+
+    pub(crate) fn recover(&mut self, ticks: u32, scale: f32, factor: f32) {
+        if scale <= 0.0 || self.current >= self.max {
+            self.fraction = 0.0;
+            return;
+        }
+        self.fraction += ticks as f32 * (factor * self.max as f32 + 20.0) / 240.0 * scale;
+        let whole = self.fraction.trunc();
+        self.fraction -= whole;
+        self.replenish(whole as u32);
+        if self.current == self.max {
+            self.fraction = 0.0;
+        }
     }
 
     /// The share spent, in percent.
@@ -695,7 +724,6 @@ impl Pool {
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 #[require(
     Conditions,
-    Recovering,
     // A body is made fit for everything; what ails it takes that away.
     crate::game::actors::CanAct,
     crate::game::actors::CanFight,
@@ -959,73 +987,13 @@ impl Vitals {
         if self.is_dead() {
             return 0;
         }
-        let before = self.stamina.current;
-        self.stamina.current = (before + amount).min(self.stamina.max);
-        self.stamina.current - before
+        self.stamina.replenish(amount)
     }
 
     /// Heal up to the maximum. Healing does not raise the dead. What it gave.
     pub fn heal(&mut self, amount: u32) -> u32 {
-        if self.is_dead() {
-            return 0;
-        }
-        let before = self.health.current;
-        self.health.current = (before + amount).min(self.health.max);
-        self.health.current - before
+        if self.is_dead() { 0 } else { self.health.replenish(amount) }
     }
-
-    /// Passive stamina recovery over `ticks`, at `(0.9 x most + 20) / 240`
-    /// a tick times `scale` (retail `RegenCharacterStamina`).
-    pub fn recover_stamina(&mut self, parts: &mut Recovering, ticks: u32, scale: f32) {
-        let (dead, pool) = (self.is_dead(), self.stamina);
-        if let Some(whole) = regenerate(dead, pool, &mut parts.stamina, ticks, scale, 0.9) {
-            self.rest(whole);
-            if self.stamina.current >= self.stamina.max {
-                parts.stamina = 0.0;
-            }
-        }
-    }
-
-    /// Passive healing over `ticks`, at `(0.4 x most + 20) / 240` a tick
-    /// times `scale` (retail aging).
-    pub fn recover_health(&mut self, parts: &mut Recovering, ticks: u32, scale: f32) {
-        let (dead, pool) = (self.is_dead(), self.health);
-        if let Some(whole) = regenerate(dead, pool, &mut parts.health, ticks, scale, 0.4) {
-            self.heal(whole);
-            if self.health.current >= self.health.max {
-                parts.health = 0.0;
-            }
-        }
-    }
-}
-
-/// What a body has regained of health and stamina in parts not yet whole
-/// points, kept between ticks as the original keeps them.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub struct Recovering {
-    pub health: f32,
-    pub stamina: f32,
-}
-
-/// Regeneration over `ticks` at `(factor x most + 20) / 240` a tick times
-/// `scale`: the whole points now due, carrying the rest in `fraction`; none,
-/// with the fraction dropped, for the dead, at no rate, or when full.
-fn regenerate(
-    dead: bool,
-    pool: Pool,
-    fraction: &mut f32,
-    ticks: u32,
-    scale: f32,
-    factor: f32,
-) -> Option<u32> {
-    if dead || scale <= 0.0 || pool.current >= pool.max {
-        *fraction = 0.0;
-        return None;
-    }
-    *fraction += ticks as f32 * (factor * pool.max as f32 + 20.0) / 240.0 * scale;
-    let whole = fraction.trunc();
-    *fraction -= whole;
-    Some(whole as u32)
 }
 
 /// A body whose health has run out, a party member's or a monster's. What

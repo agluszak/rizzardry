@@ -260,8 +260,6 @@ pub struct Turning {
     to: Vec2,
     duration: f32,
     elapsed: f32,
-    /// Where this turn last left the party.
-    last: Vec2,
 }
 
 /// Retail's turn takes ten seconds per half turn of the larger angle.
@@ -270,6 +268,14 @@ const SECONDS_PER_RADIAN: f32 = 10.0 / std::f32::consts::PI;
 /// An angle brought within half a turn either way.
 fn wrapped(angle: f32) -> f32 {
     (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+impl Turning {
+    fn angle(&self) -> Vec2 {
+        let share = (self.elapsed / self.duration.max(f32::EPSILON)).min(1.0);
+        let eased = (1.0 - (share * std::f32::consts::PI).cos()) / 2.0;
+        self.from + (self.to - self.from) * eased
+    }
 }
 
 /// Accept a requested turn and carry it on, easing in and out, until it is
@@ -298,25 +304,22 @@ pub fn turn_party(
             } else {
                 0.0
             };
-            Turning { from: now, to, duration, elapsed: 0.0, last: now }
+            Turning { from: now, to, duration, elapsed: 0.0 }
         }
         None => match turning.as_deref() {
             Some(&turn) => turn,
             None => return,
         },
     };
-    if (now - turn.last).abs().max_element() > 1e-4 {
+    if (now - turn.angle()).abs().max_element() > 1e-4 {
         commands.entity(entity).remove::<Turning>();
         return;
     }
     if freedom.free() {
         turn.elapsed += time.delta_secs();
-        let share = (turn.elapsed / turn.duration.max(f32::EPSILON)).min(1.0);
-        let eased = (1.0 - (share * std::f32::consts::PI).cos()) / 2.0;
-        let wanted = turn.from + (turn.to - turn.from) * eased;
+        let wanted = turn.angle();
         (body.yaw, body.pitch) = (wanted.x, wanted.y);
-        turn.last = wanted;
-        if share >= 1.0 {
+        if turn.elapsed >= turn.duration.max(f32::EPSILON) {
             commands.entity(entity).remove::<Turning>();
             return;
         }

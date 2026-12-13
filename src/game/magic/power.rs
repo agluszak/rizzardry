@@ -268,8 +268,8 @@ mod tests {
     fn victim(member: bool, health: (u32, u32), stamina: (u32, u32), c: &Conditions) -> Victim<'_> {
         Victim {
             member,
-            health: Pool { current: health.0, max: health.1 },
-            stamina: Pool { current: stamina.0, max: stamina.1 },
+            health: Pool::new(health.0, health.1),
+            stamina: Pool::new(stamina.0, stamina.1),
             conditions: c,
         }
     }
