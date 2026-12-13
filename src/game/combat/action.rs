@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::effort::{Effort, Exerted};
+use super::effort::{self, Effort};
 use super::monster::close;
 use super::monster::conduct::Conduct;
 use super::swings::strike_with;
@@ -30,7 +30,7 @@ use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
 use crate::game::world::navigation::Walker;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::Temper;
+use crate::game::world::population::Monster;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Attempt {
@@ -112,7 +112,7 @@ pub(super) fn act(
         &Attributes,
         &Traits,
         Has<Berserk>,
-        Has<Temper>,
+        Has<Monster>,
         Has<PartyMember>,
         Option<&LureInfluence>,
     )>,
@@ -180,7 +180,7 @@ pub(super) fn act(
                 Attempt::Hold => {
                     commands.entity(actor).insert(Waited);
                     super::turn::finish(&mut commands, actor);
-                    commands.trigger(Exerted { actor, effort: Effort::Wait });
+                    effort::exert(&mut commands, actor, Effort::Wait);
                 }
                 Attempt::Guard(ward) => {
                     let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
@@ -293,7 +293,7 @@ fn follow_lure(
             },
         ));
     }
-    commands.trigger(Exerted { actor, effort: Effort::Wait });
+    effort::exert(&mut commands, actor, Effort::Wait);
     super::turn::finish(&mut commands, actor);
     commands.run_system_cached(super::turn::pause);
     Ok(())
@@ -315,11 +315,11 @@ fn retreat(
     commands.run_system_cached(super::turn::pause);
     if !walker.is_some_and(|w| w.speed > 0.0) || moved {
         commands.entity(actor).insert(Waited);
-        commands.trigger(Exerted { actor, effort: Effort::Wait });
+        effort::exert(&mut commands, actor, Effort::Wait);
         return Ok(());
     }
     let effort = if conduct == Conduct::Flee { Effort::Run } else { Effort::Return };
-    commands.trigger(Exerted { actor, effort });
+    effort::exert(&mut commands, actor, effort);
     // A flight never charges.
     let metres = close::distance(
         nature.stride.unwrap_or(0.0),

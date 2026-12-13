@@ -12,7 +12,7 @@ use crate::game::party::roster::{Party, PartyRoster};
 use crate::game::world::hostility::{Allegiances, Sides, Stance};
 use crate::game::world::level::PlayedLevel;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::{Monster, Temper};
+use crate::game::world::population::Monster;
 
 /// How far from the party a group still takes part (retail's 50 m).
 pub const ENGAGEMENT_RANGE: f32 = 50.0;
@@ -143,7 +143,8 @@ pub fn look(
 /// hostiles fighting stand.
 pub fn reinforce(
     sides: Sides,
-    monsters: Query<(Entity, &Temper, Has<InPartyView>, Has<Reinforces>), With<Monster>>,
+    monsters: Query<(Entity, &Monster, Has<InPartyView>, Has<Reinforces>)>,
+    content: Res<crate::game::data::Catalogs>,
     fighting: Query<
         (Entity, &Vitals, Allegiances),
         (With<InPartyView>, With<crate::game::combat::Combatant>),
@@ -158,11 +159,11 @@ pub fn reinforce(
         .map(|(hostile, ..)| hostile)
         .collect();
     let party_gap = |body| places.gap(body, *party);
-    for (monster, temper, in_view, was) in &monsters {
+    for (monster, body, in_view, was) in &monsters {
         let gap = party_gap(monster);
         let feet = places.of(monster).feet;
         let now = in_view
-            && !temper.0.camouflaged
+            && !content.species[body.species].temper.camouflaged
             && gap <= ENGAGEMENT_RANGE
             && hostiles.iter().filter(|&&h| h != monster).any(|&hostile| {
                 let theirs = party_gap(hostile);

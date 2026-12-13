@@ -51,8 +51,6 @@ impl Plugin for CombatPlugin {
             .add_observer(count_cast)
             .add_observer(join_party)
             .add_observer(approach::stop_walking)
-            .add_observer(effort::tire)
-            .add_observer(effort::tires)
             .add_observer(summon::summon)
             .add_message::<CombatNews>()
             .add_message::<CyclePartyMove>()
@@ -406,20 +404,20 @@ pub fn settle_defeat(
 }
 
 /// Settle a combat death once: news for anyone, spoils for a hostile
-/// with a worth, and credit to a party member who killed it.
+/// monster, and credit to a party member who killed it.
 fn credit_death(
     died: On<Add<Dead>>,
     killed: Query<
         (
             &Dead,
             &crate::game::actors::Level,
-            Option<&crate::game::world::population::Worth>,
-            Has<crate::game::world::population::Notable>,
+            Option<&Monster>,
             Has<crate::game::magic::pointcasts::SummonedBy>,
         ),
         With<Combatant>,
     >,
     mut spoils: Single<&mut Spoils, With<Battle>>,
+    content: Option<Res<crate::game::data::Catalogs>>,
     mut members: Query<
         (&mut crate::game::characters::Tally, &crate::game::actors::Level),
         With<crate::game::party::roster::PartyMember>,
@@ -427,20 +425,25 @@ fn credit_death(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let actor = died.entity;
-    let Ok((&Dead { by, side }, level, worth, notable, summoned)) = killed.get(actor) else {
+    let Ok((&Dead { by, side }, level, monster, summoned)) = killed.get(actor) else {
         return Ok(());
     };
     news.write(CombatNews::Killed { actor });
-    let Some(worth) = worth.filter(|_| side == Stance::Hostile) else { return Ok(()) };
+    let Some(kind) = monster
+        .filter(|_| side == Stance::Hostile)
+        .and_then(|monster| content.as_ref()?.species.kind(monster.species))
+    else {
+        return Ok(());
+    };
     spoils.kills += 1;
     if !summoned {
-        spoils.experience += worth.0;
+        spoils.experience += kind.experience;
     }
     let Some(killer) = by.filter(|&killer| members.contains(killer)) else { return Ok(()) };
     let (sum, count) =
         members.iter().fold((0, 0), |(sum, count), (_, level)| (sum + level.0, count + 1));
     members.get_mut(killer)?.0.kills += 1;
-    if notable && sum / count + 2 <= level.0 {
+    if kind.notable && sum / count + 2 <= level.0 {
         news.write(CombatNews::Feat { member: killer });
     }
     Ok(())

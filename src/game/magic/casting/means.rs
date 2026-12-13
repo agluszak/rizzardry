@@ -11,7 +11,7 @@ use super::{MagicChoice, Outcome, Report, Source, pay};
 use crate::content::characters::{Realm, Skill};
 use crate::content::items::{ItemDefinition, UseType};
 use crate::content::spells::{PowerChoice, SpellDefinition, Working};
-use crate::game::actors::{CanFight, KeepsAlchemy, Laid, Skills, UsableSkills};
+use crate::game::actors::{CanFight, Laid, Skills, UsableSkills};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
 };
@@ -69,18 +69,15 @@ pub struct PlayedBadly {
 #[derive(SystemParam)]
 pub struct Means<'w, 's> {
     known: Query<'w, 's, &'static Learned>,
-    slots: Query<'w, 's, &'static crate::game::combat::monster::slot::Slots>,
+    monsters: Query<'w, 's, &'static crate::game::world::population::Monster>,
+    content: Res<'w, crate::game::data::Catalogs>,
     learned_casters: Query<'w, 's, LearnedCaster>,
     monster_casters: Query<
         'w,
         's,
         (&'static crate::game::actors::Level, &'static crate::game::world::population::SpellBudget),
     >,
-    casters: Query<
-        'w,
-        's,
-        (Has<CanFight>, Has<PartyMember>, &'static Conditions, Has<KeepsAlchemy>, &'static Skills),
-    >,
+    casters: Query<'w, 's, (Has<CanFight>, Has<PartyMember>, &'static Conditions, &'static Skills)>,
     users: Query<
         'w,
         's,
@@ -167,22 +164,29 @@ impl Means<'_, '_> {
         let source = choice.castable;
         let known = match source {
             Source::Learned(id) => self.known.get(caster).is_ok_and(|known| known.0.contains(&id)),
-            Source::Monster(id) => self
-                .slots
-                .get(caster)
-                .is_ok_and(|slots| slots.0.iter().any(|&(spell, _)| spell == id)),
+            Source::Monster(id) => self.monsters.get(caster).is_ok_and(|monster| {
+                let kind = &self.content.species[monster.species];
+                crate::game::combat::monster::slot::ready((kind, &self.content.spells))
+                    .any(|(_, spell)| spell.id == id)
+            }),
             Source::Item(_) => true,
         };
         if !known {
             return Some(Refusal::NoItem);
         }
-        let Ok((can_fight, member, conditions, natural, skills)) = self.casters.get(caster) else {
+        let Ok((can_fight, member, conditions, skills)) = self.casters.get(caster) else {
             return Some(Refusal::CannotAct);
         };
         let monster = matches!(source, Source::Monster(_));
         if !can_fight || (!monster && !member) {
             return Some(Refusal::CannotAct);
         }
+        let natural = self
+            .monsters
+            .get(caster)
+            .ok()
+            .and_then(|body| self.content.species.kind(body.species))
+            .is_some_and(|kind| crate::game::magic::castable::keeps_alchemy(kind.kind));
         let silenced =
             silenced(spell, conditions, natural || (member && skills[Skill::Alchemy] > 0));
         let context = self.context();

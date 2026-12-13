@@ -24,7 +24,7 @@ use crate::game::world::hostility::{Allegiance, Stance};
 use crate::game::world::identify::{GroupMember, Identified, MonsterGroup};
 use crate::game::world::level::Level;
 use crate::game::world::navigation::{Walker, WalkerMotionConfig};
-use crate::game::world::population::{ScaledBody, Worth};
+use crate::game::world::population::ScaledBody;
 use avian3d::prelude::Position;
 
 fn app() -> (App, Entity, Entity) {
@@ -56,6 +56,7 @@ fn app() -> (App, Entity, Entity) {
     let kind = Species {
         disposition: Disposition::Hostile,
         faction: crate::game::factions::UNALIGNED,
+        experience: 120,
         attacks_per_round: 1,
         swings_per_round: 1,
         combat_move_range: 2.0,
@@ -132,7 +133,6 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
             Walker { speed: 1.0, float_height: 0.0 },
             Combatant(battle),
             GroupMember(group),
-            Worth(120),
         ))
         .id();
     // An actor of the level being played, as every monster is.
@@ -426,7 +426,6 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
     use crate::game::characters::{Condition, Lasting};
     use crate::game::world::hostility::{Allegiance, Provocation, Stand};
     use crate::game::world::level::LevelOwned;
-    use crate::game::world::population::{CastChance, Special, Temper};
     let (mut app, ..) = app();
     let world = app.world_mut();
     let level = world.query_filtered::<Entity, With<Level>>().single(world).unwrap();
@@ -436,12 +435,7 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
         let foe = monster(world, fight, 500.0);
         let group = world.get::<GroupMember>(foe).unwrap().0;
         world.entity_mut(group).insert(LevelOwned(level));
-        world.entity_mut(foe).remove::<Combatant>().insert((
-            Allegiance::of(&Species::default()),
-            Temper(default()),
-            Special(default()),
-            CastChance(0),
-        ));
+        world.entity_mut(foe).remove::<Combatant>().insert(Allegiance::of(&Species::default()));
         world.trigger(Stand { group, stance: Some(Stance::Neutral) });
         world.flush();
         assert_eq!(own_side(world, foe), Stance::Neutral);
@@ -721,23 +715,18 @@ fn an_instruments_toll_is_scaled_like_other_fatigue() {
 /// A monster that casts, with its spells in its slots and a budget, of a
 /// kind that neither runs nor breathes.
 fn caster(world: &mut World, monster: Entity, spells: &[SpellId]) {
-    use crate::game::world::population::{CastChance, Special, SpellBudget, Temper};
-    let mut kind = Species::default();
+    use crate::game::world::population::SpellBudget;
+    let mut content = world.resource_mut::<Catalogs>();
+    let mut kind = content.species.0[0].clone();
+    kind.magic.chance = 100;
     for (slot, &spell) in kind.magic.spells.iter_mut().zip(spells) {
-        let mut catalog = std::mem::take(&mut world.resource_mut::<Catalogs>().spells.0);
-        catalog[spell.0 as usize].monsters_cast = true;
-        world.resource_mut::<Catalogs>().spells = SpellCatalog::new(catalog);
+        content.spells.0[spell.0 as usize].monsters_cast = true;
         *slot = Some(spell);
     }
-    let slots =
-        crate::game::combat::monster::slot::of_kind(&kind, &world.resource::<Catalogs>().spells);
-    world.entity_mut(monster).insert((
-        Temper(default()),
-        Special(default()),
-        CastChance(100),
-        SpellBudget(100),
-        slots,
-    ));
+    let species = content.species.0.len() as u32;
+    content.species.0.push(kind);
+    world.get_mut::<Monster>(monster).unwrap().species = species;
+    world.entity_mut(monster).insert(SpellBudget(100));
 }
 
 /// A group out of a fight, whose only way to reach the party is a spell,

@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::action::Fights;
 use super::approach::{CombatMove, MoveGoal};
 use super::attack::{self, Surprise};
-use super::effort::{Effort, Exerted, Tires};
+use super::effort::{self, Effort};
 use super::monster::close;
 use super::turn::{
     AttacksLeft, Berserk, Guards, Interceptions, Lightning, Moved, NextMoment, Ordered, Waited,
@@ -324,7 +324,7 @@ fn seek(
 fn wait(In(actor): In<Entity>, mut commands: Commands) {
     commands.entity(actor).insert(Waited);
     super::turn::finish(&mut commands, actor);
-    commands.trigger(Exerted { actor, effort: Effort::Wait });
+    effort::exert(&mut commands, actor, Effort::Wait);
 }
 
 /// With nobody to strike, one that walks and has not moved closes in: on
@@ -383,7 +383,7 @@ fn close_in(
     ));
     news.write(CombatNews::Moves { monster: actor, charge: charges });
     let effort = if charges { Effort::Charge } else { Effort::Approach };
-    commands.trigger(Exerted { actor, effort });
+    effort::exert(&mut commands, actor, effort);
     Ok(())
 }
 
@@ -1028,7 +1028,7 @@ fn pay_for_swing(
             * if conditions.has(Condition::Diseased) { 2 } else { 1 };
         let slowed = conditions.has(Condition::Slowed);
         let stamina = burden.load.scale_fatigue(cost, slowed, laid.for_actor(actor).stride > 0.0);
-        commands.trigger(Tires { actor, stamina });
+        commands.run_system_cached_with(effort::tire, (actor, Err(stamina)));
     }
     // A monster's natural attack has no grip, and shoots nothing.
     let ranged = arm
@@ -1067,7 +1067,7 @@ fn finish_attack(
     let Attack { actor, target, .. } = with;
     let effort =
         if with.fury || with.mode == AttackMode::Berserk { Effort::Fury } else { Effort::Attack };
-    commands.trigger(Exerted { actor, effort });
+    effort::exert(&mut commands, actor, effort);
     let (hits, damage) = (tally.hits, tally.damage);
     news.write(CombatNews::Result { attacker: actor, target, hits, damage });
     if !tally.effects.is_empty() {

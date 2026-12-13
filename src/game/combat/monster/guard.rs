@@ -13,7 +13,7 @@ use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Attempt, Fights};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
-use crate::game::world::population::Temper;
+use crate::game::world::population::Monster;
 
 /// One with no attack, or one blind (and not fighting blind) with nothing in
 /// reach, withdraws. One with someone in reach of the party may guard, or
@@ -28,12 +28,13 @@ pub(in crate::game::combat) struct Guards<'w, 's> {
         'w,
         's,
         (
-            (&'static Temper, &'static Attributes, &'static Conditions, &'static Level),
+            (&'static Monster, &'static Attributes, &'static Conditions, &'static Level),
             (&'static Arms, &'static Traits, &'static Vitals),
         ),
     >,
     fellows: Query<'w, 's, (&'static Vitals, &'static Level)>,
     places: crate::game::actors::Places<'w, 's>,
+    content: Res<'w, crate::game::data::Catalogs>,
 }
 
 impl Guards<'_, '_> {
@@ -44,8 +45,7 @@ impl Guards<'_, '_> {
         viewed: &Views,
         rng: &mut GameRng,
     ) -> Result<Attempt> {
-        let ((temper, a, conditions, level), (reach, traits, vitals)) =
-            self.monsters.get(monster)?;
+        let ((body, a, conditions, level), (reach, traits, vitals)) = self.monsters.get(monster)?;
         let blind = conditions.has(Condition::Blind) && !traits.has(Trait::EffectiveWhileBlind);
         if reach.longest().is_none() || (blind && !reach.reaches(gap)) {
             return Ok(Attempt::Retreat(Conduct::Withdraw));
@@ -54,7 +54,7 @@ impl Guards<'_, '_> {
         if !reach.reaches(gap) {
             return Ok(strikes(false));
         }
-        let temper = &temper.0;
+        let temper = &self.content.species[body.species].temper;
         let intelligence = a[Attribute::Intelligence];
         let wards: Vec<Entity> = match reach.guard_reach() {
             Some(guards)

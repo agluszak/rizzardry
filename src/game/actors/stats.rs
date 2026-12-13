@@ -109,11 +109,6 @@ pub fn fatigue(percent: u32) -> i32 {
     }
 }
 
-/// A silence leaves it its Alchemy (retail `IsSpellBlockedForMonster`): a
-/// member with the skill, a monster of a kind that keeps it.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KeepsAlchemy;
-
 /// The level the strength of an actor's traits grows with: a monster's own
 /// level, written as it is made; the level in the profession followed now
 /// for one who trained (retail `ScaleValueByMonsterLevel`,

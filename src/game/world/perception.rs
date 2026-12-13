@@ -6,10 +6,7 @@ use crate::{
         actors::Level,
         characters::{Condition, Vitals},
         combat::monster::noticing::{Noticing, notices},
-        world::{
-            obstacles::WorldObstacles,
-            population::{Camouflage, Monster},
-        },
+        world::{obstacles::WorldObstacles, population::Monster},
     },
 };
 use bevy::prelude::*;
@@ -65,7 +62,7 @@ impl View {
         >,
         shadow_hound: bool,
         (monster, body): (&Monster, &Vitals),
-        (level, camouflage): (Level, Option<Camouflage>),
+        (level, camouflage): (Level, u8),
         feet: Vec3,
         in_combat: bool,
         obstacles: &WorldObstacles,
@@ -78,7 +75,7 @@ impl View {
         } else {
             self.forward.with_y(0.0).angle_between((feet - self.eye).with_y(0.0))
         };
-        let concealment = if in_combat { 0 } else { camouflage.map_or(0, |c| u32::from(c.0)) };
+        let concealment = if in_combat { 0 } else { u32::from(camouflage) };
         let gap = party_distance(self.eye, monster, feet);
         let level = level.0 as i32;
         members.any(|(profile, conditions, attributes, skills)| {

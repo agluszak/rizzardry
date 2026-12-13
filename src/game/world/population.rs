@@ -10,7 +10,6 @@ use super::identify::{GroupMember, MonsterGroup};
 use crate::content::level::LevelDefinition;
 use crate::content::monster::MonsterBody;
 use crate::content::species::MonsterCatalog;
-use crate::content::spells::SpellCatalog;
 use crate::game::data::Catalogs;
 use crate::game::rng::GameRng;
 use crate::game::world::items::place_item;
@@ -198,34 +197,6 @@ impl MonsterBodies {
 #[derive(Component, Debug)]
 pub struct Untargetable;
 
-/// How well a monster's kind hides outside a fight: the rating the Monster
-/// Editor gives it (retail record 0x248). The party makes it out less far for
-/// each point (`docs/rules/monsters.md` section 2).
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Camouflage(pub u8);
-
-/// What a monster's death is worth in experience to a fight: its species'.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Worth(pub u32);
-
-/// Killing it is something for its killer to speak of.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Notable;
-
-/// How a body carries itself in a fight when it decides for itself: its
-/// species' temper.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Temper(pub crate::content::species::Temper);
-
-/// The special attack a body may make at its turn: its species'.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Special(pub crate::content::species::SpecialAttack);
-
-/// The chance in percent a body casts at its turn when it decides for
-/// itself and has a spell worth casting.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct CastChance(pub u8);
-
 /// What a species makes one of its own of: its abilities, level, kind and
 /// what that lets it do, its natural guard, resistances and mending, and
 /// what it strikes with. Written once, as the monster is made.
@@ -306,7 +277,7 @@ pub(crate) fn embody(
     entity: &mut EntityCommands,
     root: Entity,
     (feet, yaw, body): (Vec3, f32, ScaledBody),
-    (group, kind, spells): (Option<Entity>, &crate::content::species::Species, &SpellCatalog),
+    (group, kind): (Option<Entity>, &crate::content::species::Species),
     (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
 ) {
     let ScaledBody { radius, speed, .. } = body;
@@ -329,27 +300,7 @@ pub(crate) fn embody(
             crate::content::characters::Trait::EffectiveWhileBlind.into(),
         ));
     }
-    entity.insert((
-        allegiance,
-        Worth(kind.experience),
-        crate::game::combat::effort::Labours,
-        Camouflage(kind.camouflage),
-        Temper(kind.temper),
-        Special(kind.special),
-        CastChance(kind.magic.chance),
-        crate::game::combat::monster::slot::of_kind(kind, spells),
-    ));
-    if matches!(
-        kind.kind,
-        crate::content::species::MonsterKind::Ranger
-            | crate::content::species::MonsterKind::Alchemist
-            | crate::content::species::MonsterKind::Ninja
-    ) {
-        entity.insert(crate::game::actors::KeepsAlchemy);
-    }
-    if kind.notable {
-        entity.insert(Notable);
-    }
+    entity.insert(allegiance);
     if kind.untargetable {
         entity.insert(Untargetable);
     }
@@ -462,7 +413,7 @@ impl Newborn {
         if let Some(script) = script {
             entity.insert((super::bidden::Script(script), super::bidden::Home(feet)));
         }
-        embody(&mut entity, root, (feet, yaw, body), (group, kind, &content.spells), navigation);
+        embody(&mut entity, root, (feet, yaw, body), (group, kind), navigation);
         entity
     }
 }

@@ -197,12 +197,13 @@ pub fn update_radar(
     monsters: Query<(
         Entity,
         (&crate::game::world::population::Monster, &crate::game::characters::Vitals),
-        (&crate::game::actors::Level, Option<&crate::game::world::population::Camouflage>),
+        &crate::game::actors::Level,
         crate::game::world::ActorPose,
         Option<&crate::game::world::navigation::Walker>,
         Has<crate::game::combat::Combatant>,
         &crate::game::world::level::LevelOwned,
     )>,
+    content: Option<Res<crate::game::data::Catalogs>>,
     views: Query<&RadarView>,
     mut blips: Query<(Entity, &mut Node, &mut BackgroundColor, &mut Visibility), With<RadarBlip>>,
     (mut items, obstacles): (
@@ -263,7 +264,7 @@ pub fn update_radar(
         searching: search.as_ref().is_some_and(|s| s.on(battle.is_some())),
     };
     let shadow_hound = laid.has(effects, crate::content::spells::SpellId::SHADOW_HOUND);
-    for (entity, monster, (level, camouflage), at, walker, in_combat, owner) in &monsters {
+    for (entity, monster, level, at, walker, in_combat, owner) in &monsters {
         let Some(roster) = roster else { continue };
         let feet = crate::game::world::navigation::feet(at.translation(), walker);
         if !levels.contains(owner.0) || !view.in_range(monster, feet) {
@@ -274,7 +275,13 @@ pub fn update_radar(
                 members.iter_many(roster.iter()).matched(),
                 shadow_hound,
                 monster,
-                (*level, camouflage.copied()),
+                (
+                    *level,
+                    content
+                        .as_ref()
+                        .and_then(|c| c.species.kind(monster.0.species))
+                        .map_or(0, |kind| kind.camouflage),
+                ),
                 feet,
                 in_combat,
                 &obstacles,

@@ -9,31 +9,20 @@
 use bevy::prelude::*;
 
 use super::aim::{Aiming, Views};
-use super::slot::Slots;
 use crate::content::spells::{MAX_POWER, SpellDefinition};
-use crate::game::actors::{KeepsAlchemy, arm::Arms};
+use crate::game::actors::arm::Arms;
 use crate::game::characters::Conditions;
 use crate::game::combat::action::Attempt;
 use crate::game::magic::castable::{Source, silenced};
 use crate::game::magic::casting::MagicChoice;
 use crate::game::magic::roll::spell_failure;
 use crate::game::rng::{GameRng, weighted};
-use crate::game::world::population::{CastChance, SpellBudget};
+use crate::game::world::population::{Monster, SpellBudget};
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(in crate::game::combat) struct Spells<'w, 's> {
-    casters: Query<
-        'w,
-        's,
-        (
-            &'static CastChance,
-            &'static Arms,
-            &'static SpellBudget,
-            &'static Slots,
-            &'static Conditions,
-            Has<KeepsAlchemy>,
-        ),
-    >,
+    casters:
+        Query<'w, 's, (&'static Monster, &'static Arms, &'static SpellBudget, &'static Conditions)>,
     content: Res<'w, crate::game::data::Catalogs>,
 }
 
@@ -45,18 +34,22 @@ impl Spells<'_, '_> {
         aiming: &'a Aiming,
     ) -> impl Iterator<Item = (u32, &'a SpellDefinition, Vec<crate::game::magic::reach::Aim>)> + 'a
     {
-        self.casters.get(monster).ok().filter(|(chance, ..)| chance.0 != 0).into_iter().flat_map(
-            move |(_, _, _, owned, conditions, keeps)| {
-                owned.0.iter().filter_map(move |&(id, weight)| {
-                    let spell = self.content.spells.get(id)?;
-                    if silenced(spell, conditions, keeps) {
+        self.casters.get(monster).ok().into_iter().flat_map(move |(body, _, _, conditions)| {
+            let kind = &self.content.species[body.species];
+            super::slot::ready((kind, &self.content.spells))
+                .filter(move |_| kind.magic.chance != 0)
+                .filter_map(move |(weight, spell)| {
+                    if silenced(
+                        spell,
+                        conditions,
+                        crate::game::magic::castable::keeps_alchemy(kind.kind),
+                    ) {
                         return None;
                     }
                     let aims = aiming.aims(spell, false, monster, views);
                     (!aims.is_empty()).then_some((weight, spell, aims))
                 })
-            },
-        )
+        })
     }
 
     pub(super) fn choose(
@@ -67,9 +60,13 @@ impl Spells<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (chance, reach, &SpellBudget(budget), ..) = self.casters.get(monster).ok()?;
+        let (body, reach, &SpellBudget(budget), ..) = self.casters.get(monster).ok()?;
         let usable: Vec<_> = self.offers(monster, views, aiming).collect();
-        let chance = if reach.reaches(gap) { u32::from(chance.0) } else { 100 };
+        let chance = if reach.reaches(gap) {
+            u32::from(self.content.species[body.species].magic.chance)
+        } else {
+            100
+        };
         if usable.is_empty() || rng.below(100) >= chance {
             return None;
         }

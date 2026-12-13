@@ -17,7 +17,6 @@ use crate::game::party::roster::Party;
 use crate::game::world::hostility::{Allegiance, Allegiances, Sides, Stand};
 use crate::game::world::identify::Leads;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::Camouflage;
 use avian3d::prelude::Position;
 use bevy::ecs::{entity::EntityHashSet, system::InMut};
 
@@ -163,10 +162,10 @@ fn admit_groups(
         &Monster,
         &crate::game::actors::arm::Arms,
         &crate::game::actors::Nature,
-        &crate::game::world::population::Temper,
         Has<crate::game::actors::CanFight>,
         Has<InPartyView>,
     )>,
+    content: Res<crate::game::data::Catalogs>,
     spells: super::monster::spell::Spells,
     special: special::Specials,
     perception: aim::Perception,
@@ -205,13 +204,13 @@ fn admit_groups(
                 .is_some_and(|walked| walked <= reach)
     };
     let near_in_view = |fighter| {
-        let (_, _, _, temper, _, in_view) = bodies.get(fighter).expect("a fighter is a monster");
+        let (monster, _, _, _, in_view) = bodies.get(fighter).expect("a fighter is a monster");
         in_view
-            && !temper.0.camouflaged
+            && !content.species[monster.species].temper.camouflaged
             && places.gap(fighter, party) <= crate::content::species::Reach::Extreme.metres()
     };
     let can_open = |fighter| {
-        let (monster, arms, _, _, fit, _) = bodies.get(fighter).expect("a fighter is a monster");
+        let (monster, arms, _, fit, _) = bodies.get(fighter).expect("a fighter is a monster");
         let close = arms.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
         fit && (arms.reaches(places.gap(fighter, party))
             || (close && monster.body.speed > 0.0)
@@ -265,7 +264,7 @@ fn open_battle(
     battle: Option<Single<Entity, With<Battle>>>,
     camp: Option<Res<crate::game::camp::Camp>>,
     search: Res<crate::game::world::search::Search>,
-    monsters: Query<(&Monster, &Vitals, &Level, Option<&Camouflage>)>,
+    monsters: Query<(&Monster, &Vitals, &Level)>,
     (laid, places): (crate::game::actors::Laid, Places),
     party: Single<(
         &Position,
@@ -287,6 +286,7 @@ fn open_battle(
     level: PlayedLevel,
     obstacles: WorldObstacles,
     mut recognition: GroupRecognition,
+    content: Res<crate::game::data::Catalogs>,
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
 ) {
@@ -310,12 +310,12 @@ fn open_battle(
     let view = crate::game::world::perception::View { eye, forward, far, searching };
     let members = || members.iter_many(roster.iter()).matched();
     let seen = joined.iter().any(|&entity| {
-        let (monster, vitals, level, camouflage) = monsters.get(entity).unwrap();
+        let (monster, vitals, level) = monsters.get(entity).unwrap();
         view.sees(
             members(),
             shadow_hound,
             (monster, vitals),
-            (*level, camouflage.copied()),
+            (*level, content.species[monster.species].camouflage),
             places.of(entity).feet,
             false,
             &obstacles,

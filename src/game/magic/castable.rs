@@ -51,6 +51,11 @@ impl SpellSources<'_, '_> {
     }
 }
 
+pub(crate) fn keeps_alchemy(kind: crate::content::species::MonsterKind) -> bool {
+    use crate::content::species::MonsterKind::*;
+    matches!(kind, Ranger | Alchemist | Ninja)
+}
+
 pub fn silenced(spell: &SpellDefinition, conditions: &Conditions, keeps_alchemy: bool) -> bool {
     conditions.has(Condition::Silenced) && may::silence_stops(spell, keeps_alchemy)
 }

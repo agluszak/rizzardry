@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use self::conduct::Conduct;
 use super::action::{Attempt, act};
 use super::{Battle, Combatants};
-use crate::game::world::population::Temper;
+use crate::game::world::population::Monster;
 use crate::game::{characters::Vitals, rng::GameRng};
 
 /// Resolve conduct, special attacks, spells and ordinary actions in order.
@@ -36,7 +36,7 @@ pub(super) fn deliberate(
     sides: crate::game::world::hostility::Sides,
     monsters: Query<(
         crate::game::world::hostility::StandingBody,
-        &Temper,
+        &Monster,
         &crate::game::actors::arm::Arms,
         Has<super::turn::Fleeing>,
         Has<crate::game::npcs::Embodies>,
@@ -50,9 +50,11 @@ pub(super) fn deliberate(
     spells: spell::Spells,
     guards: guard::Guards,
     mut commands: Commands,
+    content: Res<crate::game::data::Catalogs>,
 ) -> Result {
     let gap = places.gap(monster, *party);
-    let (standing, temper, reach, fleeing, npc) = monsters.get(monster)?;
+    let (standing, body, reach, fleeing, npc) = monsters.get(monster)?;
+    let temper = &content.species[body.species].temper;
     let (conduct, runs_on) = conduct::conduct(
         (standing.standing(&sides), bodies.get(monster)?, temper),
         (gap, fleeing, npc),
@@ -73,8 +75,7 @@ pub(super) fn deliberate(
                 .copied()
                 .filter(|&body| bodies.get(body).is_ok_and(|vitals| !vitals.is_dead()));
             let views = perception.view(monster, living);
-            let closes =
-                !temper.0.prefers_range && reach.longest().is_some() && !reach.reaches(gap);
+            let closes = !temper.prefers_range && reach.longest().is_some() && !reach.reaches(gap);
             let chosen = if closes {
                 None
             } else {

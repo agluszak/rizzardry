@@ -7,11 +7,6 @@ use bevy::prelude::*;
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::rng::GameRng;
 
-/// One that tires by what it does in a fight, not by what it swings: a
-/// monster, marked as it is made.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Labours;
-
 /// Something done in a fight that takes effort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
 pub enum Effort {
@@ -44,43 +39,29 @@ static COSTS: std::sync::LazyLock<std::collections::HashMap<Effort, Cost>> =
             .expect("assets/tables/efforts.ron is a table of efforts")
     });
 
-/// An actor did something in a fight that took effort.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Exerted {
-    #[event_target]
-    pub actor: Entity,
-    pub effort: Effort,
-}
-
-/// Something an actor did cost it stamina: a swing, or stepping in to take
-/// a blow.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Tires {
-    #[event_target]
-    pub actor: Entity,
-    pub stamina: u32,
-}
-
-pub(super) fn tires(tires: On<Tires>, mut actors: Query<&mut Vitals>) {
-    if let Ok(mut vitals) = actors.get_mut(tires.actor) {
-        vitals.tire(tires.stamina);
-    }
-}
-
-/// One that tires by what it does pays for it, twice over when diseased.
+/// A swing pays its calculated stamina cost; a monster's whole action
+/// instead rolls its effort cost, doubled by disease.
 pub(super) fn tire(
-    exerted: On<Exerted>,
-    mut actors: Query<(&mut Vitals, &Conditions, Has<Labours>)>,
+    In((actor, cost)): In<(Entity, Result<Effort, u32>)>,
+    mut actors: Query<(&mut Vitals, &Conditions, Has<crate::game::world::population::Monster>)>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let (mut vitals, conditions, labours) = actors.get_mut(exerted.actor)?;
-    if !labours {
-        return Ok(());
-    }
-    let Cost { below, add } = COSTS[&exerted.effort];
-    let cost = rng.below(below) + add;
-    vitals.tire(if conditions.has(Condition::Diseased) { cost * 2 } else { cost });
+    let (mut vitals, conditions, monster) = actors.get_mut(actor)?;
+    let cost = match cost {
+        Err(stamina) => stamina,
+        Ok(effort) if monster => {
+            let Cost { below, add } = COSTS[&effort];
+            let cost = rng.below(below) + add;
+            if conditions.has(Condition::Diseased) { cost * 2 } else { cost }
+        }
+        Ok(_) => return Ok(()),
+    };
+    vitals.tire(cost);
     Ok(())
+}
+
+pub(super) fn exert(commands: &mut Commands, actor: Entity, effort: Effort) {
+    commands.run_system_cached_with(tire, (actor, Ok(effort)));
 }
 
 #[cfg(test)]
@@ -94,21 +75,18 @@ mod tests {
     fn a_monsters_attack_tires_it_and_twice_as_much_diseased() {
         let mut world = World::new();
         world.insert_resource(GameRng::default());
-        world.add_observer(tire);
-        let monster = world
-            .spawn((
-                Vitals::full(10, 100),
-                crate::game::actors::Frame { health: 10, stamina: 100 },
-                Labours,
-            ))
-            .id();
-        let sick = world
-            .spawn((
-                Vitals::full(10, 100),
-                crate::game::actors::Frame { health: 10, stamina: 100 },
-                Labours,
-            ))
-            .id();
+        let body = crate::game::world::population::Monster {
+            species: 0,
+            placement: None,
+            body: crate::game::world::population::ScaledBody {
+                scale: 1.0,
+                radius: 1.0,
+                eye_height: 1.0,
+                speed: 1.0,
+            },
+        };
+        let mut spawn = || world.spawn((Vitals::full(10, 100), body.clone())).id();
+        let [monster, sick] = [spawn(), spawn()];
         world
             .get_mut::<Conditions>(sick)
             .unwrap()
@@ -117,7 +95,7 @@ mod tests {
             .spawn((Vitals::full(10, 100), crate::game::actors::Frame { health: 10, stamina: 100 }))
             .id();
         for actor in [monster, sick, member] {
-            world.trigger(Exerted { actor, effort: Effort::Attack });
+            let () = world.run_system_cached_with(tire, (actor, Ok(Effort::Attack))).unwrap();
         }
         let spent = |actor| 100 - world.get::<Vitals>(actor).unwrap().stamina.current;
         assert!((2..=4).contains(&spent(monster)), "{}", spent(monster));

@@ -213,7 +213,7 @@ pub struct GroupRecognition<'w, 's> {
         's,
         (
             (&'static Monster, &'static Vitals),
-            (&'static crate::game::actors::Level, Option<&'static super::population::Camouflage>),
+            &'static crate::game::actors::Level,
             ActorPose,
             Option<&'static super::navigation::Walker>,
         ),
@@ -277,8 +277,7 @@ impl GroupRecognition<'_, '_> {
             }
             let (mut species_id, mut count, mut in_view) = (None, 0usize, false);
             for member in membership.iter() {
-                let ((monster, vitals), (level, camouflage), at, walker) =
-                    monsters.get(member).unwrap();
+                let ((monster, vitals), level, at, walker) = monsters.get(member).unwrap();
                 if vitals.is_dead() || combatants.is_some_and(|c| !c.contains(&member)) {
                     continue;
                 }
@@ -294,7 +293,7 @@ impl GroupRecognition<'_, '_> {
                         }),
                     shadow_hound,
                     (monster, vitals),
-                    (*level, camouflage.copied()),
+                    (*level, catalog[monster.species].camouflage),
                     super::navigation::feet(at.translation(), walker),
                     combatants.is_some(),
                     obstacles,

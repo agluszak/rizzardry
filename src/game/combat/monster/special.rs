@@ -13,7 +13,7 @@ use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Sides, Stance, StandingBody};
-use crate::game::world::population::Special;
+use crate::game::world::population::Monster;
 
 /// Whether a special attack calls up its group rather than breathes.
 pub fn summons(attack: &SpecialAttack) -> bool {
@@ -22,16 +22,13 @@ pub fn summons(attack: &SpecialAttack) -> bool {
 
 /// A special attack must be off cooldown, with a tenth of full stamina.
 pub(crate) fn ready(
-    attack: &Special,
+    attack: &SpecialAttack,
     cooldown: Option<&SpecialCooldown>,
     vitals: &Vitals,
     conditions: &Conditions,
 ) -> bool {
-    attack
-        .0
-        .kind
-        .is_some_and(|kind| !conditions.has(Condition::Silenced) || !special(kind).silenced)
-        && attack.0.chance != 0
+    attack.kind.is_some_and(|kind| !conditions.has(Condition::Silenced) || !special(kind).silenced)
+        && attack.chance != 0
         && cooldown.is_none_or(|cooldown| cooldown.0 == 0)
         && vitals.stamina.current >= vitals.stamina.max / 10
 }
@@ -43,7 +40,7 @@ pub(in crate::game::combat) struct Specials<'w, 's> {
         'w,
         's,
         (
-            &'static Special,
+            &'static Monster,
             StandingBody,
             &'static Arms,
             &'static Vitals,
@@ -82,11 +79,14 @@ impl Specials<'_, '_> {
         views: &Views,
         aiming: &Aiming,
     ) -> bool {
-        self.monsters.get(monster).is_ok_and(|(attack, _, _, vitals, (_, cooldown, conditions))| {
-            ready(attack, cooldown, vitals, conditions)
-                && !summons(&attack.0)
-                && !self.breath_aims(monster, views, aiming).is_empty()
-        })
+        self.monsters.get(monster).is_ok_and(
+            |(monster_body, _, _, vitals, (_, cooldown, conditions))| {
+                let attack = &self.content.species[monster_body.species].special;
+                ready(attack, cooldown, vitals, conditions)
+                    && !summons(attack)
+                    && !self.breath_aims(monster, views, aiming).is_empty()
+            },
+        )
     }
 
     pub(super) fn choose(
@@ -97,12 +97,12 @@ impl Specials<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (attack, standing, reach, vitals, (level, cooldown, conditions)) =
+        let (body, standing, reach, vitals, (level, cooldown, conditions)) =
             self.monsters.get(monster).ok()?;
+        let attack = &self.content.species[body.species].special;
         if !ready(attack, cooldown, vitals, conditions) {
             return None;
         }
-        let attack = &attack.0;
         let toward = if summons(attack) {
             (gap <= Reach::Long.metres() && standing.stance(&self.sides) != Stance::Friendly)
                 .then_some(monster)?
