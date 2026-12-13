@@ -22,7 +22,7 @@ pub use self::acts::{
     Overheard, Reply, Sway, approach_ready, quote_trade,
 };
 pub use self::say::Spoken;
-pub(crate) use self::say::{Continue, Script};
+pub(crate) use self::say::{Script, carry_on};
 use super::trade::{self, TradeError};
 
 /// The party has left, or the person will have no more of it: what is being
@@ -199,7 +199,6 @@ impl DialogueReadOnlyItem<'_, '_> {
 pub fn install(app: &mut App) {
     app.add_message::<NpcSpeech>()
         .add_message::<PartyRemark>()
-        .add_observer(say::carry_on)
         .add_observer(say::spoken)
         .add_observer(say::interrupt)
         .add_observer(acts::begin)

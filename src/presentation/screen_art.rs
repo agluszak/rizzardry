@@ -172,6 +172,48 @@ pub fn label(font: Handle<SpriteSheet>, at: Vec2, width: f32) -> impl Scene {
     }
 }
 
+/// Retail skill rows, packed in skill order within each of the five panels.
+pub(super) fn skill_rows(
+    origins: [(f32, f32); 5],
+    shown: impl Fn(crate::content::characters::Skill) -> bool,
+) -> (enum_map::EnumMap<crate::content::characters::Skill, Option<Vec2>>, bool) {
+    use crate::content::characters::Skill::*;
+    let mut counts = [0; 5];
+    let positions = enum_map::EnumMap::from_fn(|skill| {
+        if !shown(skill) {
+            return None;
+        }
+        let group = match skill {
+            Sword | Axe | Polearm | MaceAndFlail | Dagger | StaffAndWand | Shield
+            | ModernWeapon | Bow | ThrowingAndSling | MartialArts => 0,
+            LocksAndTraps | Stealth | Music | Pickpocket | Scouting => 1,
+            CloseCombat | RangedCombat | DualWeapons | CriticalStrike | Artifacts | Mythology
+            | Communication | Engineering => 2,
+            Wizardry | Divinity | Alchemy | Psionics | FireMagic | WaterMagic | AirMagic
+            | EarthMagic | MentalMagic | DivineMagic => 3,
+            PowerStrike | PowerCast | IronWill | IronSkin | Reflextion | SnakeSpeed | EagleEye => 4,
+        };
+        let (x, y) = origins[group];
+        let top = y + counts[group] as f32 * 14.0;
+        counts[group] += 1;
+        Some(Vec2::new(x, top))
+    });
+    (positions, counts[4] > 0)
+}
+
+pub(super) fn place_skill_row(
+    node: &mut Mut<Node>,
+    visibility: &mut Mut<Visibility>,
+    at: Option<Vec2>,
+) {
+    display_if(node, at.is_some());
+    visibility.set_if_neq(visible_if(at.is_some()));
+    if let Some(at) = at {
+        node.reborrow().map_unchanged(|node| &mut node.left).set_if_neq(px(at.x));
+        node.reborrow().map_unchanged(|node| &mut node.top).set_if_neq(px(at.y));
+    }
+}
+
 /// The sprite sheets that have loaded, changed or gone since last read.
 fn changed_sheets(
     events: &mut MessageReader<AssetEvent<SpriteSheet>>,

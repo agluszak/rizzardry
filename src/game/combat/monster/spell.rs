@@ -38,6 +38,27 @@ pub(in crate::game::combat) struct Spells<'w, 's> {
 }
 
 impl Spells<'_, '_> {
+    pub(in crate::game::combat) fn offers<'a>(
+        &'a self,
+        monster: Entity,
+        views: &'a Views,
+        aiming: &'a Aiming,
+    ) -> impl Iterator<Item = (u32, &'a SpellDefinition, Vec<crate::game::magic::reach::Aim>)> + 'a
+    {
+        self.casters.get(monster).ok().filter(|(chance, ..)| chance.0 != 0).into_iter().flat_map(
+            move |(_, _, _, owned, conditions, keeps)| {
+                owned.0.iter().filter_map(move |&(id, weight)| {
+                    let spell = self.content.spells.get(id)?;
+                    if silenced(spell, conditions, keeps) {
+                        return None;
+                    }
+                    let aims = aiming.aims(spell, false, monster, views);
+                    (!aims.is_empty()).then_some((weight, spell, aims))
+                })
+            },
+        )
+    }
+
     pub(super) fn choose(
         &self,
         monster: Entity,
@@ -46,23 +67,8 @@ impl Spells<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (chance, reach, &SpellBudget(budget), owned, conditions, keeps) =
-            self.casters.get(monster).ok()?;
-        if chance.0 == 0 {
-            return None;
-        }
-        let usable: Vec<_> = owned
-            .0
-            .iter()
-            .filter_map(|&(id, weight)| {
-                let spell = self.content.spells.get(id)?;
-                if silenced(spell, conditions, keeps) {
-                    return None;
-                }
-                let aims = aiming.aims(spell, false, monster, views);
-                (!aims.is_empty()).then_some((weight, spell, aims))
-            })
-            .collect();
+        let (chance, reach, &SpellBudget(budget), ..) = self.casters.get(monster).ok()?;
+        let usable: Vec<_> = self.offers(monster, views, aiming).collect();
         let chance = if reach.reaches(gap) { u32::from(chance.0) } else { 100 };
         if usable.is_empty() || rng.below(100) >= chance {
             return None;

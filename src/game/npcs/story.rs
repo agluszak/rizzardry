@@ -8,7 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use super::conversation::{Begin, Continue, Conversation, PartyRemark, Script as TalkScript};
+use super::conversation::{Begin, Conversation, PartyRemark, Script as TalkScript, carry_on};
 use super::population::GreetsOnArrival;
 use super::trade::Delivery;
 use super::{ActorId, Alias, CompanionOf, Embodied, Npc, NpcAssets, People, Whereabouts};
@@ -644,11 +644,13 @@ fn hostiles_die(
 }
 
 #[derive(Debug)]
-enum When {
+pub(super) enum When {
     Next,
     At(u64),
     After(Timer),
-    Scene(super::scenes::Gate),
+    AfterBattle { reading: Reading, begun: bool },
+    AfterTalk { begun: bool },
+    Repeat { timer: Timer, reading: Reading },
     Still { device: String, watched: bool },
 }
 
@@ -663,8 +665,8 @@ impl Due {
         Self { when: When::Next, rows }
     }
 
-    pub(super) fn gated(gate: super::scenes::Gate, rows: Rows) -> Self {
-        Self { when: When::Scene(gate), rows }
+    pub(super) fn new(when: When, rows: Rows) -> Self {
+        Self { when, rows }
     }
 }
 
@@ -694,8 +696,24 @@ pub(super) fn come_due(
                     let ready = timer.tick(time.delta()).is_finished();
                     (ready, ready)
                 }
-                When::Scene(gate) => {
-                    gate.ready(!talks.is_empty(), battle.is_some(), time.delta(), holds)
+                When::AfterBattle { reading, begun } => {
+                    let fighting = battle.is_some();
+                    *begun |= fighting;
+                    let done = *begun && !fighting && holds(reading);
+                    (done, done)
+                }
+                When::AfterTalk { begun } => {
+                    let talking = !talks.is_empty();
+                    *begun |= talking;
+                    let done = *begun && !talking;
+                    (done, done)
+                }
+                When::Repeat { timer, reading } => {
+                    if !timer.tick(time.delta()).just_finished() {
+                        continue;
+                    }
+                    let keep = holds(reading);
+                    (keep, !keep)
                 }
                 When::Still { device, watched } => {
                     let Some(names) = &names else { continue };
@@ -1138,7 +1156,7 @@ pub(super) fn befalls_someone(
                         script.restart(quote);
                     },
                 );
-                commands.trigger(Continue { conversation });
+                commands.run_system_cached_with(carry_on, conversation);
             }
         }
         PersonAct::MemberRemarks(kind, event) => {

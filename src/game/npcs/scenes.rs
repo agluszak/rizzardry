@@ -148,44 +148,6 @@ pub(super) fn pine(
     }
 }
 
-/// Story continuations wait on simulation time, a fight or a conversation.
-#[derive(Debug)]
-pub(super) enum Gate {
-    Battle { reading: Reading, begun: bool },
-    Talk { begun: bool },
-    Repeat { timer: Timer, reading: Reading },
-}
-
-impl Gate {
-    pub(super) fn ready(
-        &mut self,
-        talking: bool,
-        fighting: bool,
-        delta: std::time::Duration,
-        holds: impl Fn(&Reading) -> bool,
-    ) -> (bool, bool) {
-        match self {
-            Self::Battle { reading, begun } => {
-                *begun |= fighting;
-                let done = *begun && !fighting && holds(reading);
-                (done, done)
-            }
-            Self::Talk { begun } => {
-                *begun |= talking;
-                let done = *begun && !talking;
-                (done, done)
-            }
-            Self::Repeat { timer, reading } => {
-                if !timer.tick(delta).just_finished() {
-                    return (false, false);
-                }
-                let keep = holds(reading);
-                (keep, !keep)
-            }
-        }
-    }
-}
-
 /// One of the game's endings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum Ending {
@@ -346,8 +308,8 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::Every(seconds, reading, rows) => {
-            commands.spawn(story::Due::gated(
-                Gate::Repeat {
+            commands.spawn(story::Due::new(
+                story::When::Repeat {
                     timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
                     reading: reading.clone(),
                 },
@@ -389,11 +351,11 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::AfterTalk(rows) => {
-            commands.spawn(story::Due::gated(Gate::Talk { begun: false }, rows.clone()));
+            commands.spawn(story::Due::new(story::When::AfterTalk { begun: false }, rows.clone()));
         }
         PartyAct::AfterBattle(reading, rows) => {
-            commands.spawn(story::Due::gated(
-                Gate::Battle { reading: reading.clone(), begun: false },
+            commands.spawn(story::Due::new(
+                story::When::AfterBattle { reading: reading.clone(), begun: false },
                 rows.clone(),
             ));
         }

@@ -12,7 +12,7 @@ use crate::presentation::retail_controls::ControlSkin;
 use crate::presentation::retail_controls::FocusRing;
 use crate::presentation::retail_controls::button_art;
 use crate::presentation::screen_art::spawn_picture as picture;
-use crate::presentation::screen_art::visible_if;
+use crate::presentation::screen_art::{place_skill_row, skill_rows, visible_if};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Selected;
@@ -423,19 +423,6 @@ fn toggle_info(_: On<Activate>, mut info: Single<&mut StatsInfo>) {
     info.armour = !info.armour;
 }
 
-fn skill_category(skill: Skill) -> usize {
-    use Skill::*;
-    match skill {
-        Sword | Axe | Polearm | MaceAndFlail | Dagger | StaffAndWand | Shield | ModernWeapon
-        | Bow | ThrowingAndSling | MartialArts => 0,
-        LocksAndTraps | Stealth | Music | Pickpocket | Scouting => 1,
-        CloseCombat | RangedCombat | DualWeapons | CriticalStrike | Artifacts | Mythology
-        | Communication | Engineering => 2,
-        Wizardry | Divinity | Alchemy | Psionics | FireMagic | WaterMagic | AirMagic
-        | EarthMagic | MentalMagic | DivineMagic => 3,
-        PowerStrike | PowerCast | IronWill | IronSkin | Reflextion | SnakeSpeed | EagleEye => 4,
-    }
-}
 fn words(value: impl std::fmt::Debug) -> String {
     let value = format!("{value:?}");
     let mut result = String::new();
@@ -727,48 +714,24 @@ pub(super) fn layout_skills(
         &crate::game::actors::UsableSkills,
         &crate::game::actors::Skills,
     )>,
-    mut rows: Query<
-        (Entity, &SkillRow, &mut Node, &mut Visibility),
-        (Without<Bar>, Without<CategoryIcon>),
-    >,
+    mut rows: Query<(&SkillRow, &mut Node, &mut Visibility), (Without<Bar>, Without<CategoryIcon>)>,
     mut bars: Query<(&Bar, &mut PictureCrop), Without<SkillRow>>,
     mut backdrop: Query<&mut Picture, With<ExpertBackdrop>>,
     mut icons: Query<(&CategoryIcon, &mut Visibility), Without<SkillRow>>,
 ) {
     let ((training, abilities), usable, skills) = characters.get(screen.member).unwrap();
-    let mut ordered: Vec<_> =
-        rows.iter().map(|(entity, row, _, _)| (row.0 as usize, entity)).collect();
-    ordered.sort_unstable_by_key(|(skill, _)| *skill);
-    let origins = [(352.0, 8.0), (352.0, 204.0), (34.0, 9.0), (34.0, 134.0), (352.0, -132.0)];
-    let mut counts = [0usize; 5];
-    for (_, entity) in ordered {
-        let Ok((_, row, mut node, mut visibility)) = rows.get_mut(entity) else { continue };
-        let category = skill_category(row.0);
-        let shown = usable.0.contains(row.0) || training.0[row.0] > 0 || skills[row.0] > 0;
-        crate::presentation::screen_art::display_if(&mut node, shown);
-        visibility.set_if_neq(visible_if(shown));
-        if shown {
-            let (x, y) = origins[category];
-            let top = px(y + counts[category] as f32 * 14.0);
-            if node.left != px(x) {
-                node.left = px(x);
-            }
-            if node.top != top {
-                node.top = top;
-            }
-            counts[category] += 1;
-        }
+    let (positions, experts) = skill_rows(
+        [(352.0, 8.0), (352.0, 204.0), (34.0, 9.0), (34.0, 134.0), (352.0, -132.0)],
+        |skill| usable.0.contains(skill) || training.0[skill] > 0 || skills[skill] > 0,
+    );
+    for (row, mut node, mut visibility) in &mut rows {
+        place_skill_row(&mut node, &mut visibility, positions[row.0]);
     }
     for mut picture in &mut backdrop {
-        {
-            let frame = usize::from(counts[4] > 0);
-            if picture.frame != frame {
-                picture.frame = frame;
-            }
-        }
+        picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(usize::from(experts));
     }
     for (icon, mut visibility) in &mut icons {
-        visibility.set_if_neq(visible_if(icon.0 != 4 || counts[4] > 0));
+        visibility.set_if_neq(visible_if(icon.0 != 4 || experts));
     }
     for (bar, mut crop) in &mut bars {
         let (start, end) = match *bar {

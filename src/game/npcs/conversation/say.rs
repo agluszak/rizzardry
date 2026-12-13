@@ -114,14 +114,6 @@ impl Script {
     }
 }
 
-/// Something was queued, or what the conversation waited on is over: it
-/// goes on with whatever comes next.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub(crate) struct Continue {
-    #[event_target]
-    pub conversation: Entity,
-}
-
 /// A line has been heard out; the screen says so.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Spoken {
@@ -141,7 +133,7 @@ pub(super) fn spoken(
     };
     conversations.get_mut(conversation)?.transcript.push(TranscriptLine::Npc(line.text.clone()));
     commands.entity(spoken.speech).despawn();
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -172,8 +164,8 @@ pub(super) fn fall_silent(talk: &mut DialogueItem, commands: &mut Commands, why:
 /// question is put; an ending ends it. With nothing left, one who has
 /// become a friend greets the party, and a conversation the party has left
 /// is over.
-pub(super) fn carry_on(
-    go: On<Continue>,
+pub(crate) fn carry_on(
+    In(conversation): In<Entity>,
     mut talks: Query<Dialogue>,
     (scripts, actors, voices, readings): (Scripts, NpcActors, Voices, Readings),
     (mut npcs, groups, aliases): (Query<&mut Npc>, Query<&GroupMember>, Query<&Alias>),
@@ -189,7 +181,6 @@ pub(super) fn carry_on(
     ),
     mut commands: Commands,
 ) -> Result {
-    let conversation = go.conversation;
     let mut talk = talks.get_mut(conversation)?;
     let closing = talk.closing;
     // The person must still be there to talk with, and the party free to.
@@ -271,7 +262,7 @@ pub(super) fn carry_on(
             // It is given before anything more is said.
             Step::Give { gift, giver } => {
                 commands.run_system_cached_with(deliver, (conversation, giver, gift));
-                commands.trigger(Continue { conversation });
+                commands.run_system_cached_with(carry_on, conversation);
                 return Ok(());
             }
             Step::Say { quote, line, free } => (quote, line, free),

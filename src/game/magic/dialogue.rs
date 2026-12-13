@@ -15,7 +15,7 @@ use crate::game::difficulty::Difficulty;
 use crate::game::hits::Effect;
 use crate::game::npcs::Npc;
 use crate::game::npcs::People;
-use crate::game::npcs::conversation::{Continue, Conversation, Script};
+use crate::game::npcs::conversation::{Conversation, Script, carry_on};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Sides, StandingBody};
 use crate::game::world::level::{InPlay, LevelOwned};
@@ -78,7 +78,7 @@ pub(super) fn cast(
         Reply::Quote(quote) => script.say(quote),
         Reply::Charmed(amount) => conversation.charmed(amount),
     }
-    commands.trigger(Continue { conversation: talk });
+    commands.run_system_cached_with(carry_on, talk);
     news.write(MagicNews::Done(report));
     Ok(())
 }

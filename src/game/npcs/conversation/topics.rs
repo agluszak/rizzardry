@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use super::acts::{Ask, Invite};
-use super::say::Continue;
+use super::say::carry_on;
 use super::{Dialogue, TranscriptLine};
 use crate::content::levels::LevelInfo;
 use crate::content::npcs::{DialogueScript, NpcDefinition, TopicCategory};
@@ -156,6 +156,6 @@ pub(super) fn ask(
             }
         }
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }

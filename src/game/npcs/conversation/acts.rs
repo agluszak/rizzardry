@@ -7,7 +7,7 @@ use avian3d::prelude::{Position, Rotation};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::say::{Continue, fall_silent};
+use super::say::{carry_on, fall_silent};
 use super::{
     Approach, Asked, Closing, Conversation, Dialogue, DialogueItem, DialogueReadOnly, Outcome,
     Parting, TradeQuote, TranscriptLine,
@@ -142,7 +142,7 @@ pub struct EditNotebook {
 
 /// Those of the party who speak for it.
 #[derive(SystemParam)]
-pub(super) struct Voices<'w, 's> {
+pub(crate) struct Voices<'w, 's> {
     roster: Single<'w, 's, &'static PartyRoster>,
     members: Query<
         'w,
@@ -352,7 +352,7 @@ pub(super) fn begin(
     if standing != Stance::Hostile {
         commands.trigger(trade::Visit { merchant: actor });
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     if let Some(item) = offers {
         commands.trigger(Offer { conversation, item });
     }
@@ -379,7 +379,7 @@ pub(super) fn overhear(
     script.say_free(heard.quote);
     let conversation =
         commands.spawn((Conversation::new(heard.actor, false), script, Closing)).id();
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
 }
 
 /// Answer the question that stands (retail `HandleNpcDialogueReply`,
@@ -471,7 +471,7 @@ pub(super) fn answer(
         _ => return Ok(()),
     }
     commands.entity(conversation).remove::<Asked>();
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -517,7 +517,7 @@ pub(super) fn offer_gold(
         }
         talk.script.say_free(if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 });
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -600,7 +600,7 @@ pub(super) fn offer(
     }
     let thanks = if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 };
     talk.script.say(quote.unwrap_or(thanks));
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -662,7 +662,7 @@ pub(super) fn sway(
         talk.script.end();
     }
     commands.trigger(Practise { member, skill: Skill::Communication, usage });
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -686,7 +686,7 @@ pub(super) fn invite(
         Err(JoinRefusal::NoRoom) => talk.script.say(0xc),
         Err(JoinRefusal::Declines) => talk.script.say(0xb),
     }
-    commands.trigger(Continue { conversation: invite.conversation });
+    commands.run_system_cached_with(carry_on, invite.conversation);
     Ok(())
 }
 
@@ -752,7 +752,7 @@ pub(super) fn leave(
     } else {
         commands.entity(conversation).insert(Closing);
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 

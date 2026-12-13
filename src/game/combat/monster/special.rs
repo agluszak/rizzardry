@@ -59,6 +59,36 @@ pub(in crate::game::combat) struct Specials<'w, 's> {
 }
 
 impl Specials<'_, '_> {
+    pub(in crate::game::combat) fn breath_aims(
+        &self,
+        monster: Entity,
+        views: &Views,
+        aiming: &Aiming,
+    ) -> Vec<crate::game::magic::reach::Aim> {
+        let Some(spell) = self
+            .content
+            .spells
+            .get(SpellId::SPECIAL_ATTACK_CONE)
+            .filter(|spell| super::slot::aimed(spell))
+        else {
+            return Vec::new();
+        };
+        aiming.aims(spell, true, monster, views)
+    }
+
+    pub(in crate::game::combat) fn can_breathe(
+        &self,
+        monster: Entity,
+        views: &Views,
+        aiming: &Aiming,
+    ) -> bool {
+        self.monsters.get(monster).is_ok_and(|(attack, _, _, vitals, (_, cooldown, conditions))| {
+            ready(attack, cooldown, vitals, conditions)
+                && !summons(&attack.0)
+                && !self.breath_aims(monster, views, aiming).is_empty()
+        })
+    }
+
     pub(super) fn choose(
         &self,
         monster: Entity,
@@ -77,12 +107,7 @@ impl Specials<'_, '_> {
             (gap <= Reach::Long.metres() && standing.stance(&self.sides) != Stance::Friendly)
                 .then_some(monster)?
         } else {
-            let spell = self
-                .content
-                .spells
-                .get(SpellId::SPECIAL_ATTACK_CONE)
-                .filter(|spell| super::slot::aimed(spell))?;
-            let aims = aiming.aims(spell, true, monster, views);
+            let aims = self.breath_aims(monster, views, aiming);
             if aims.is_empty() {
                 return None;
             }
