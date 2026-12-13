@@ -7,11 +7,9 @@ use bevy::ui_widgets::ModalDialog;
 #[derive(Component)]
 pub(super) struct Draft {
     view: Entity,
-    conversation: Entity,
     source: TradeSource,
+    input: Entity,
 }
-#[derive(Component)]
-pub(super) struct Count;
 #[derive(Component)]
 pub(super) enum Figure {
     Remaining,
@@ -26,10 +24,6 @@ pub(super) enum Control {
 
 fn count(input: &EditableText) -> Option<u32> {
     (!input.is_composing()).then(|| input.value().to_string().parse().ok()).flatten()
-}
-
-fn input(world: &World, panel: Entity) -> Option<Entity> {
-    world.get::<Children>(panel)?.iter().find(|&e| world.get::<Count>(e).is_some())
 }
 
 fn split_quote(
@@ -81,11 +75,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         ))
         .id();
     let panel = world
-        .spawn((
-            Draft { view, conversation: q.conversation, source: q.offer.source },
-            absolute(Vec2::new(161., 148.), Vec2::new(322., 189.)),
-            ChildOf(overlay),
-        ))
+        .spawn((absolute(Vec2::new(161., 148.), Vec2::new(322., 189.)), ChildOf(overlay)))
         .id();
     world.spawn((
         Picture {
@@ -163,27 +153,29 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
             ChildOf(panel),
         ));
     }
-    world.spawn((
-        Count,
-        TextInput,
-        TextLayout::no_wrap(),
-        TabIndex(0),
-        EditableText {
-            max_characters: Some(5),
-            allow_newlines: false,
-            ..EditableText::new(q.offer.quantity.to_string())
-        },
-        EditableTextFilter::new(|c| c.is_ascii_digit()),
-        TextFont {
-            font: assets.load("retail://data/fonts/wiz_text_font.sti#font").into(),
-            font_size: 11.0.into(),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        absolute(Vec2::new(189., 112.), Vec2::new(49., 12.)),
-        ZIndex(1),
-        ChildOf(panel),
-    ));
+    let input = world
+        .spawn((
+            TextInput,
+            TextLayout::no_wrap(),
+            TabIndex(0),
+            EditableText {
+                max_characters: Some(5),
+                allow_newlines: false,
+                ..EditableText::new(q.offer.quantity.to_string())
+            },
+            EditableTextFilter::new(|c| c.is_ascii_digit()),
+            TextFont {
+                font: assets.load("retail://data/fonts/wiz_text_font.sti#font").into(),
+                font_size: 11.0.into(),
+                ..default()
+            },
+            TextColor(Color::WHITE),
+            absolute(Vec2::new(189., 112.), Vec2::new(49., 12.)),
+            ZIndex(1),
+            ChildOf(panel),
+        ))
+        .id();
+    world.entity_mut(panel).insert(Draft { view, source: q.offer.source, input });
     for (at, first, delta, answer) in [
         (Vec2::new(217., 90.), 9, -1, None),
         (Vec2::new(190., 90.), 4, 1, None),
@@ -204,9 +196,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
                 commands.queue(move |world: &mut World| {
                     if let Some(accept) = answer {
                         finish(world, panel, accept);
-                    } else if let Some(mut input) =
-                        input(world, panel).and_then(|e| world.get_mut::<EditableText>(e))
-                    {
+                    } else if let Some(mut input) = world.get_mut::<EditableText>(input) {
                         let n = (i64::from(count(&input).unwrap_or(1)) + i64::from(delta)).max(1);
                         input.clear();
                         input.queue_edit(TextEdit::Insert(n.to_string().into()));
@@ -246,10 +236,11 @@ fn finish(world: &mut World, panel: Entity, accept: bool) {
     let Some(d) = world.get::<Draft>(panel) else { return };
     let Some(overlay) = world.get::<ChildOf>(panel).map(ChildOf::parent) else { return };
     if accept {
-        let (view, conversation, source) = (d.view, d.conversation, d.source);
-        let Some(n) = input(world, panel).and_then(|e| count(world.get::<EditableText>(e)?)) else {
+        let (view, source) = (d.view, d.source);
+        let Some(&ConversationView(conversation)) = world.get::<ConversationView>(view) else {
             return;
         };
+        let Some(n) = world.get::<EditableText>(d.input).and_then(count) else { return };
         let Some((quote, ..)) =
             world.run_system_cached_with(split_quote, (conversation, source, n)).ok().flatten()
         else {
@@ -271,7 +262,8 @@ pub(super) fn sync(
     mut commands: Commands,
     drafts: Query<(Entity, &Draft, &ChildOf)>,
     sessions: Query<DialogueReadOnly>,
-    inputs: Query<&EditableText, With<Count>>,
+    views: Query<&ConversationView>,
+    inputs: Query<&EditableText>,
     children: Query<&Children>,
     buttons: Query<(&Control, Has<InteractionDisabled>)>,
     purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
@@ -279,12 +271,13 @@ pub(super) fn sync(
     mut labels: Query<(&mut BitmapText, &Figure)>,
 ) {
     for (panel, d, parent) in &drafts {
-        let Some(talk) = sessions.get(d.conversation).ok().filter(|talk| talk.idle()) else {
+        let talk = views.get(d.view).ok().and_then(|view| sessions.get(view.0).ok());
+        let Some(talk) = talk.filter(|talk| talk.idle()) else {
             commands.entity(parent.parent()).despawn();
             continue;
         };
         let Ok(children) = children.get(panel) else { continue };
-        let entered = children.iter().find_map(|e| inputs.get(e).ok()).and_then(count);
+        let entered = inputs.get(d.input).ok().and_then(count);
         let terms = market.terms(talk.conversation.actor, d.source).ok();
         let split = entered.and_then(|n| terms.as_ref()?.quote(n).ok());
         let shown = split.or_else(|| terms.as_ref()?.quote(1).ok());

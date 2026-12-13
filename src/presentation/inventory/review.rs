@@ -208,93 +208,53 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
             ChildOf(stats),
         ))
         .observe(toggle_info);
-    label(
-        commands,
-        stats,
-        art.font.clone(),
-        Vec2::new(347.0, -155.0),
-        285.0,
-        Field::InfoString(Some(0x8b0), Some(0x8be)),
-    );
-    label(
-        commands,
-        stats,
-        art.font.clone(),
-        Vec2::new(350.0, -117.0),
-        0.0,
-        Field::InfoString(Some(0x8b1), None),
-    );
-    label(commands, stats, art.font.clone(), Vec2::new(430.0, -117.0), 32.0, Field::CombatValue(8));
-    for (x, left) in [(470.0, true), (552.0, false)] {
-        label(commands, stats, art.font.clone(), Vec2::new(x, -131.0), 80.0, Field::HandName(left));
+    let mut caption = |x, y, width, field| {
+        label(commands, stats, art.font.clone(), Vec2::new(x, y), width, field);
+    };
+    for (x, y, width, field) in [
+        (347., -155., 285., Field::InfoString(Some(0x8b0), Some(0x8be))),
+        (350., -117., 0., Field::InfoString(Some(0x8b1), None)),
+        (430., -117., 32., Field::CombatValue(8)),
+        (470., -131., 80., Field::HandName(true)),
+        (552., -131., 80., Field::HandName(false)),
+        (474., -33., 0., Field::InfoString(None, Some(0x8bf))),
+        (350., -33., 0., Field::String(0x935)),
+        (350., -19., 0., Field::String(0x936)),
+        (430., -33., 32., Field::Kills),
+        (430., -19., 32., Field::Deaths),
+        (10., 10., 287., Field::String(0x937)),
+        (10., 141., 287., Field::String(0x938)),
+        (315., 10., 315., Field::String(0x939)),
+        (16., 157., 0., Field::Bonus),
+    ] {
+        caption(x, y, width, field);
     }
     for (i, id) in [0x8b6, 0x8bd, 0x8bc, 0x8ba, 0x8bb, 0x8b7, 0x8b8, 0x8b9].into_iter().enumerate()
     {
-        let y = -117.0 + i as f32 * 14.0;
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(504.0, y),
-            94.0,
-            Field::InfoString(Some(id), None),
-        );
-        label(commands, stats, art.font.clone(), Vec2::new(470.0, y), 32.0, Field::CombatValue(i));
+        let y = -117. + i as f32 * 14.;
+        caption(504., y, 94., Field::InfoString(Some(id), None));
+        caption(470., y, 32., Field::CombatValue(i));
     }
     for (i, id) in (1052..1064).enumerate() {
-        let x = if i < 6 { 350.0 } else { 495.0 };
-        let y = -131.0 + (i % 6) as f32 * 14.0;
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(x, y),
-            0.0,
-            Field::InfoString(None, Some(id)),
-        );
+        let x = if i < 6 { 350. } else { 495. };
+        caption(x, -131. + (i % 6) as f32 * 14., 0., Field::InfoString(None, Some(id)));
     }
-    label(
-        commands,
-        stats,
-        art.font.clone(),
-        Vec2::new(474.0, -33.0),
-        0.0,
-        Field::InfoString(None, Some(0x8bf)),
-    );
-    label(commands, stats, art.font.clone(), Vec2::new(350.0, -33.0), 0.0, Field::String(0x935));
-    label(commands, stats, art.font.clone(), Vec2::new(350.0, -19.0), 0.0, Field::String(0x936));
-    // Retail `ReviewCharacterScreen.cpp:1026`: the counts, 80 to the right.
-    label(commands, stats, art.font.clone(), Vec2::new(430.0, -33.0), 32.0, Field::Kills);
-    label(commands, stats, art.font.clone(), Vec2::new(430.0, -19.0), 32.0, Field::Deaths);
-
-    label(commands, stats, art.font.clone(), Vec2::new(10.0, 10.0), 287.0, Field::String(0x937));
-    label(commands, stats, art.font.clone(), Vec2::new(10.0, 141.0), 287.0, Field::String(0x938));
-    label(commands, stats, art.font.clone(), Vec2::new(315.0, 10.0), 315.0, Field::String(0x939));
-    label(commands, stats, art.font.clone(), Vec2::new(16.0, 157.0), 0.0, Field::Bonus);
-    const ATTRIBUTE_NAMES: [usize; 7] = [0x924, 0x925, 0x926, 0x927, 0x928, 0x92a, 0x929];
-    for (i, attribute) in EnumSet::<Attribute>::all().iter().enumerate() {
-        let y = 25.0 + i as f32 * 14.0;
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(10.0, y),
-            123.0,
-            Field::String(ATTRIBUTE_NAMES[i]),
-        );
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(264.0, y),
-            33.0,
-            Field::Attribute(attribute),
-        );
+    let names = [0x924, 0x925, 0x926, 0x927, 0x928, 0x92a, 0x929];
+    let attributes = EnumSet::<Attribute>::all().iter().zip(names).enumerate();
+    for (i, (attribute, name)) in attributes.clone() {
+        let y = 25. + i as f32 * 14.;
+        caption(10., y, 123., Field::String(name));
+        caption(264., y, 33., Field::Attribute(attribute));
+    }
+    for i in 0..17 {
+        caption(350., 26. + i as f32 * 14., 0., Field::Effect(i));
+    }
+    for (i, (attribute, _)) in attributes {
         bar(
             commands,
             stats,
             art.slider.clone(),
-            Vec2::new(136.0, y + 1.0),
+            Vec2::new(136., 26. + i as f32 * 14.),
             Bar::Attribute(attribute),
             0,
         );
@@ -344,17 +304,6 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
             ChildOf(stats),
         ))
         .observe(crate::presentation::retail_controls::scroll_wheel);
-    for i in 0..17 {
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(350.0, 26.0 + i as f32 * 14.0),
-            0.0,
-            Field::Effect(i),
-        );
-    }
-
     let skills = panel(commands, root, Page::Skills);
     picture(commands, skills, art.skills_page.clone(), 2, Vec2::ZERO);
     let expert = picture(commands, skills, art.skills_page.clone(), 0, Vec2::new(310.0, -165.0));

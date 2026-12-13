@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 use enum_map::EnumMap;
 
-use super::action::{Attempt, Breathes, Fights, act};
+use super::action::{Attempt, Fights, act};
 use super::attack::phase;
 use super::{ACTION_SECONDS, Battle, Combatant, PartyMove, Pause, Round};
 use crate::content::characters::Trait;
@@ -357,12 +357,7 @@ fn breathe_as_ordered(
     In((actor, target)): In<(Entity, Entity)>,
     mut commands: Commands,
     laid: crate::game::actors::Laid,
-    mut members: Query<(
-        &mut Ordered,
-        &crate::game::actors::Traits,
-        &Vitals,
-        &crate::game::actors::Level,
-    )>,
+    mut members: Query<(&mut Ordered, &crate::game::actors::Traits, &Vitals)>,
     living: Query<&Vitals>,
     combatants: Single<Option<&super::Combatants>, With<Battle>>,
     places: crate::game::actors::Places,
@@ -370,7 +365,7 @@ fn breathe_as_ordered(
     content: Res<Catalogs>,
 ) -> Result {
     let combatants = combatants.map_or(&[][..], super::Combatants::entities);
-    let (mut order, traits, vitals, level) = members.get_mut(actor)?;
+    let (mut order, traits, vitals) = members.get_mut(actor)?;
     let cone = content.spells[SpellId::SPECIAL_ATTACK_CONE].reach.metres();
     let aimed = combatants.contains(&target)
         && !living.get(target)?.is_dead()
@@ -380,15 +375,7 @@ fn breathe_as_ordered(
         finish(&mut commands, actor);
         return Ok(());
     }
-    let action = Attempt::Breathe(Breathes {
-        special: None,
-        summons: None,
-        strength: crate::game::hits::specials::strength(level.0 as u8, vitals.stamina),
-        toward: places.of(target).feet,
-        cost: vitals.stamina.max / 5,
-        cooldown: 0,
-    });
-    commands.run_system_cached_with(act, (actor, action));
+    commands.run_system_cached_with(act, (actor, Attempt::Breathe(target)));
     Ok(())
 }
 

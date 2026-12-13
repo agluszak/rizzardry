@@ -11,7 +11,6 @@ use super::turn::{
 };
 use super::{Battle, CombatNews, Combatants, Round, summon};
 use crate::content::characters::{Attribute, Trait};
-use crate::content::species::SpecialAttackKind;
 use crate::content::spells::SpellId;
 use crate::game::actors::arm::Arms;
 use crate::game::actors::{Attributes, Laid, Nature, Places, Traits};
@@ -20,7 +19,6 @@ use crate::game::data::Catalogs;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects;
 use crate::game::inventory::WeaponSlot;
-use crate::game::magic::Strength;
 use crate::game::magic::casting::{Cast, MagicChoice, Refused, reaches as spell_reaches};
 use crate::game::magic::pointcasts::{Lure, LureInfluence};
 use crate::game::magic::reach::in_cone;
@@ -38,7 +36,7 @@ pub enum Attempt {
     Retreat(Conduct),
     Hold,
     Guard(Entity),
-    Breathe(Breathes),
+    Breathe(Entity),
     Cast { choice: MagicChoice, at_foes: bool },
 }
 
@@ -46,16 +44,6 @@ pub enum Attempt {
 pub struct Fights {
     pub waits: bool,
     pub berserk: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Breathes {
-    pub special: Option<SpecialAttackKind>,
-    pub summons: Option<u32>,
-    pub strength: Strength,
-    pub toward: Vec3,
-    pub cost: u32,
-    pub cooldown: u8,
 }
 
 /// What an actor's conditions did to its action as it began; its number is
@@ -351,9 +339,11 @@ fn retreat(
 /// whatever their side, or a summoning calling its group up; it costs its
 /// stamina, and a monster's cooldown starts.
 fn breathe(
-    In((actor, breathes)): In<(Entity, Breathes)>,
+    In((actor, target)): In<(Entity, Entity)>,
     mut commands: Commands,
     mut vitals: Query<&mut Vitals>,
+    level: Query<&crate::game::actors::Level>,
+    monsters: Query<&Monster>,
     fight: Single<(&mut Round, Option<&Combatants>), With<Battle>>,
     places: Places,
     obstacles: WorldObstacles,
@@ -362,26 +352,32 @@ fn breathe(
 ) -> Result {
     let (mut round, combatants) = fight.into_inner();
     let combatants = combatants.map_or(&[][..], Combatants::entities);
+    let special = monsters.get(actor).ok().map(|body| &content.species[body.species].special);
+    let kind = special.and_then(|attack| attack.kind);
+    let mut body = vitals.get_mut(actor)?;
+    let strength = crate::game::hits::specials::strength(level.get(actor)?.0 as u8, body.stamina);
+    let cost = body.stamina.max / if kind.is_some() { 10 } else { 5 };
+    body.tire(cost);
     super::turn::finish(&mut commands, actor);
     commands.run_system_cached(super::turn::pause);
     commands.entity(actor).insert(MadeSpecial);
     round.attacked(true);
-    news.write(match breathes.special {
+    news.write(match kind {
         Some(kind) => CombatNews::Special { monster: actor, kind },
         None => CombatNews::Breathed { actor },
     });
-    vitals.get_mut(actor)?.tire(breathes.cost);
-    if breathes.special.is_some() {
-        commands.entity(actor).insert(SpecialCooldown(breathes.cooldown));
+    if let Some(attack) = special {
+        commands.entity(actor).insert(SpecialCooldown(attack.cooldown));
     }
-    let from = places.of(actor);
-    if let Some(species) = breathes.summons {
+    use crate::game::hits::specials::{BREATH, special as special_attack};
+    if let Some(species) = kind.and_then(|kind| special_attack(kind).summons) {
         commands.trigger(summon::Summon { summoner: actor, species });
         return Ok(());
     }
-    let rows = Rows::Special(breathes.special.unwrap_or(crate::game::hits::specials::BREATH));
+    let from = places.of(actor);
+    let rows = Rows::Special(kind.unwrap_or(BREATH));
     let cone = content.spells[SpellId::SPECIAL_ATTACK_CONE].reach.metres();
-    let toward = breathes.toward - from.eye;
+    let toward = places.of(target).feet - from.eye;
     let mut victims = Vec::new();
     for &other in combatants.iter().filter(|&&other| other != actor) {
         let there = places.of(other);
@@ -392,7 +388,7 @@ fn breathe(
             victims.push(other);
         }
     }
-    let strike = effects::Strike::new(rows, breathes.strength, Some(actor));
+    let strike = effects::Strike::new(rows, strength, Some(actor));
     commands.queue(move |world: &mut World| -> Result {
         let effects = crate::game::hits::resolve(world, strike, victims)?;
         if !effects.is_empty() {

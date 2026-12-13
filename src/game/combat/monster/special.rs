@@ -8,7 +8,7 @@ use crate::content::species::{Reach, SpecialAttack};
 use crate::content::spells::SpellId;
 use crate::game::actors::arm::Arms;
 use crate::game::characters::{Condition, Conditions, Vitals};
-use crate::game::combat::action::{Attempt, Breathes};
+use crate::game::combat::action::Attempt;
 use crate::game::combat::turn::SpecialCooldown;
 use crate::game::hits::specials::special;
 use crate::game::rng::GameRng;
@@ -44,15 +44,11 @@ pub(in crate::game::combat) struct Specials<'w, 's> {
             StandingBody,
             &'static Arms,
             &'static Vitals,
-            (
-                &'static crate::game::actors::Level,
-                Option<&'static SpecialCooldown>,
-                &'static Conditions,
-            ),
+            Option<&'static SpecialCooldown>,
+            &'static Conditions,
         ),
     >,
     content: Res<'w, crate::game::data::Catalogs>,
-    places: crate::game::actors::Places<'w, 's>,
 }
 
 impl Specials<'_, '_> {
@@ -80,7 +76,7 @@ impl Specials<'_, '_> {
         aiming: &Aiming,
     ) -> bool {
         self.monsters.get(monster).is_ok_and(
-            |(monster_body, _, _, vitals, (_, cooldown, conditions))| {
+            |(monster_body, _, _, vitals, cooldown, conditions)| {
                 let attack = &self.content.species[monster_body.species].special;
                 ready(attack, cooldown, vitals, conditions)
                     && !summons(attack)
@@ -97,7 +93,7 @@ impl Specials<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (body, standing, reach, vitals, (level, cooldown, conditions)) =
+        let (body, standing, reach, vitals, cooldown, conditions) =
             self.monsters.get(monster).ok()?;
         let attack = &self.content.species[body.species].special;
         if !ready(attack, cooldown, vitals, conditions) {
@@ -117,14 +113,6 @@ impl Specials<'_, '_> {
         if rng.below(100) >= chance {
             return None;
         }
-        let kind = attack.kind.expect("one that is ready has an attack");
-        Some(Attempt::Breathe(Breathes {
-            special: Some(kind),
-            summons: special(kind).summons,
-            strength: crate::game::hits::specials::strength(level.0 as u8, vitals.stamina),
-            toward: self.places.of(toward).feet,
-            cost: vitals.stamina.max / 10,
-            cooldown: attack.cooldown,
-        }))
+        Some(Attempt::Breathe(toward))
     }
 }
