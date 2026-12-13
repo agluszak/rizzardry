@@ -273,8 +273,7 @@ fn follow_lure(
         commands.entity(actor).insert((
             Moved,
             super::approach::CombatMove {
-                budget: nature.stride.unwrap_or(0.0) * 0.5,
-                moved: 0.0,
+                remaining: nature.stride.unwrap_or(0.0) * 0.5,
                 goal: super::approach::MoveGoal::Retreat(lure.translation),
             },
         ));
@@ -316,8 +315,7 @@ fn retreat(
     commands.entity(actor).insert((
         Moved,
         super::approach::CombatMove {
-            budget: metres,
-            moved: 0.0,
+            remaining: metres,
             goal: super::approach::MoveGoal::Retreat(away),
         },
     ));

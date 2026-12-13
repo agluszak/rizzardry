@@ -105,7 +105,7 @@ pub fn absorbs(
         return 0;
     }
     let rolled = dice.map_or(0, |dice| rng.roll(dice)) * power;
-    rolled + rolled * boost / 100
+    crate::game::magic::power::boosted(rolled, boost)
 }
 
 #[cfg(test)]

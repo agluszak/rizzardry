@@ -17,7 +17,7 @@ pub use super::aim::reaches;
 pub use super::castable::Source;
 use super::may::Refusal;
 use super::reach::Aim;
-use super::{Outcome, Strength};
+use super::{Outcome, Strength, power};
 use crate::content::spells::{SpellId, Working};
 use crate::game::hits::Effect;
 
@@ -31,6 +31,14 @@ pub struct MagicChoice {
     pub castable: Source,
     pub power: u32,
     pub aim: Aim,
+}
+
+impl MagicChoice {
+    fn repeats(self, spell: &crate::content::spells::SpellDefinition) -> bool {
+        matches!(self.castable, Source::Learned(_))
+            && self.power == power::AUTO
+            && spell.power == crate::content::spells::PowerChoice::ChosenOrRepeat
+    }
 }
 
 /// What became of a magic action, for whoever tells the player.
@@ -85,8 +93,8 @@ pub struct Report {
 pub struct FollowUp {
     pub skills: Vec<(crate::content::characters::Skill, u32)>,
     pub sure: bool,
-    /// Repeat this choice while a victim needs it; true watches stamina.
-    pub repeat: Option<(MagicChoice, bool)>,
+    /// Repeat this choice while a victim still needs its effect.
+    pub repeat: Option<MagicChoice>,
 }
 
 /// An accepted cast: the spell, and what the caster chose. [`cast`] carries it

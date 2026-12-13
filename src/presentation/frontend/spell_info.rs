@@ -1,6 +1,6 @@
 //! Retail spell information, shared by the creator's spell choices.
 use super::creator_spells::{SpellArt, SpellOption};
-use crate::content::spells::{PowerChoice, SpellId, SpellText, Spellbook};
+use crate::content::spells::{PowerChoice, SpellId, SpellText};
 use crate::content::ui::SpriteSheet;
 use crate::presentation::retail_controls::{ControlSkin, ScrollWheel, button_art, step_scrollbar};
 use crate::presentation::screen_art::{BitmapText, Picture, absolute, spawn_picture};
@@ -174,13 +174,10 @@ pub(super) fn populate(
                 frames: [22, 18, 14, 21, 16, 24][realm as usize],
             });
         }
-        let books =
-            [Spellbook::Wizardry, Spellbook::Divinity, Spellbook::Alchemy, Spellbook::Psionics];
-        let names = books
-            .into_iter()
-            .enumerate()
-            .filter(|(_, book)| spell.books.contains(*book))
-            .map(|(i, _)| string(791 + i))
+        let names = spell
+            .books
+            .iter()
+            .map(|book| string(791 + book as usize))
             .collect::<Vec<_>>()
             .join(", ");
         let targets = [798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 807];

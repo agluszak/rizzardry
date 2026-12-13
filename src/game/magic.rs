@@ -57,7 +57,7 @@ pub(crate) fn skill_available(
         return false;
     }
     if let Some(realm) = skill.realm() {
-        if !calling.profession.row().books.iter().any(|book| can_use(book_skill(book))) {
+        if !calling.profession.row().books.iter().any(|book| can_use(book.skill())) {
             return false;
         }
         return known[realm].count > 0;
@@ -238,15 +238,6 @@ impl CastingLevelItem<'_, '_> {
     }
 }
 
-pub(crate) fn book_skill(book: Spellbook) -> Skill {
-    match book {
-        Spellbook::Wizardry => Skill::Wizardry,
-        Spellbook::Divinity => Skill::Divinity,
-        Spellbook::Alchemy => Skill::Alchemy,
-        Spellbook::Psionics => Skill::Psionics,
-    }
-}
-
 /// The books the character has ever cast from.
 fn character_books(character: &Calling) -> EnumSet<Spellbook> {
     character
@@ -265,7 +256,7 @@ pub(crate) fn best_book(
 ) -> Skill {
     let books = spell.books & character_books(calling);
     let books = if books.is_empty() { spell.books } else { books };
-    books.iter().map(book_skill).max_by_key(|&s| training.0[s]).unwrap_or(Skill::Wizardry)
+    books.iter().map(Spellbook::skill).max_by_key(|&s| training.0[s]).unwrap_or(Skill::Wizardry)
 }
 
 /// Whether the character may learn a spell now (retail `CanLearnSpell`): it is
@@ -289,11 +280,8 @@ pub fn can_learn(
     let caster = trained_level(character, spell.books);
     let by_level = (1..=7).filter(|&l| min_caster_level(l) <= caster).max().unwrap_or(0);
     let realm_points = spell.realm.map_or(0, |r| training(r.skill()));
-    let book = [Spellbook::Wizardry, Spellbook::Divinity, Spellbook::Alchemy, Spellbook::Psionics]
-        .into_iter()
-        .filter(|book| spell.books.contains(*book))
-        .max_by_key(|book| training(book_skill(*book)));
-    let best = book.map_or(0, |book| skills[book_skill(book)]);
+    let book = spell.books.iter().max_by_key(|book| training(book.skill()));
+    let best = book.map_or(0, |book| skills[book.skill()]);
     let by_skill = (realm_points / 10 + best) / 15 + 1;
     spell.level <= by_level.min(by_skill)
 }
@@ -315,7 +303,7 @@ pub(crate) fn max_points(
     skill: impl Fn(Skill) -> u32,
     known: &EnumMap<Realm, castable::Known>,
 ) -> EnumMap<Realm, u32> {
-    let mut books = [Skill::Wizardry, Skill::Divinity, Skill::Alchemy, Skill::Psionics].map(&skill);
+    let mut books = enum_map::EnumMap::from_fn(|book: Spellbook| skill(book.skill())).into_array();
     books.sort_unstable_by(|a, b| b.cmp(a));
     let weight =
         (books[0] as f32 + (books[1] / 2) as f32 + (books[2] / 4) as f32 + (books[3] / 8) as f32)

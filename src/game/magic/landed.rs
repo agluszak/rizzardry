@@ -15,7 +15,7 @@ use crate::content::spells::{Returns, SpellDefinition};
 use crate::game::actors::{CanFight, Laying};
 use crate::game::characters::{Practise, Vitals};
 use crate::game::data::Catalogs;
-use crate::game::hits::definitions::{Leeches, Rows};
+use crate::game::hits::definitions::{Leeches, Rows, row};
 use crate::game::hits::effects::Strike;
 use crate::game::hits::{Deed, Effect, Landed};
 use crate::game::party::roster::PartyRoster;
@@ -192,12 +192,13 @@ pub(super) fn finish_cast(
             commands.trigger(Practise { member: caster, skill, usage });
         }
     }
-    let Some((choice, stamina)) = follow.repeat else { return };
+    let Some(choice) = follow.repeat else { return };
     let Some(spell) = learned.spell(choice.castable) else { return };
+    let stamina = row(spell).is_some_and(|row| row.watches_stamina);
     let short = |victim: Entity| {
         vitals.get(victim).is_ok_and(|(vitals, _)| {
             let pool = if stamina { vitals.stamina } else { vitals.health };
-            !vitals.is_dead() && pool.current < pool.max
+            !vitals.is_dead() && pool.missing() > 0
         })
     };
     if deed.aimed_at().any(short)

@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use enumset::{EnumSet, EnumSetType};
 use serde::Deserialize;
 
-use super::characters::{Attribute, Realm};
+use super::characters::{Attribute, Realm, Skill};
 use super::items::Dice;
 
 /// A retail spell number (`W8SpellId`); 0 is none.
@@ -189,6 +189,17 @@ pub enum Spellbook {
     Divinity,
     Alchemy,
     Psionics,
+}
+
+impl Spellbook {
+    pub fn skill(self) -> Skill {
+        match self {
+            Self::Wizardry => Skill::Wizardry,
+            Self::Divinity => Skill::Divinity,
+            Self::Alchemy => Skill::Alchemy,
+            Self::Psionics => Skill::Psionics,
+        }
+    }
 }
 
 /// How the player chooses a spell's power (record 0x12b).

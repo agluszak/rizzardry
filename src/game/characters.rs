@@ -671,11 +671,15 @@ impl Pool {
     }
 
     pub(crate) fn recovering(&self) -> bool {
-        self.current < self.max || self.fraction != 0.0
+        self.missing() != 0 || self.fraction != 0.0
+    }
+
+    pub fn missing(&self) -> u32 {
+        self.max.saturating_sub(self.current)
     }
 
     fn replenish(&mut self, amount: u32) -> u32 {
-        let added = amount.min(self.max.saturating_sub(self.current));
+        let added = amount.min(self.missing());
         self.current += added;
         added
     }

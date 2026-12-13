@@ -13,7 +13,7 @@ use super::means::Means;
 use super::{Cast, FollowUp, MagicNews, Refused};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
-use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
+use crate::content::spells::{Anchor, ComesFrom, SpellId, Strays, Targeting};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::Deed;
@@ -232,8 +232,6 @@ pub fn cast(
     });
     let strike = Strike::new(rows, strength, Some(caster));
     let practice = means.practice(caster, item_def, spell, power);
-    let recasts =
-        learned && choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
     let owner_side = standings.get(owner).ok().map(|standing| standing.stance(&sides));
     let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
     let against = Against::opposing(owner_side, backfired);
@@ -241,11 +239,7 @@ pub fn cast(
     let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { from, aim });
     let mut deed = commands.spawn((
         LetGo,
-        FollowUp {
-            skills: practice,
-            sure: flies,
-            repeat: recasts.then_some((choice, row.watches_stamina)),
-        },
+        FollowUp { skills: practice, sure: flies, repeat: choice.repeats(spell).then_some(choice) },
     ));
     if let Some(bursts) = bursts {
         deed.insert(bursts);

@@ -375,7 +375,7 @@ fn close_in(
     commands.entity(actor).insert((
         Moved,
         NextMoment((round.moment() * 2).min(100)),
-        CombatMove { budget, moved: 0.0, goal },
+        CombatMove { remaining: budget, goal },
     ));
     news.write(CombatNews::Moves { monster: actor, charge: charges });
     let effort = if charges { Effort::Charge } else { Effort::Approach };

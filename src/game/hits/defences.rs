@@ -73,7 +73,7 @@ pub fn resist(rng: &mut GameRng, amount: u32, resistance: i32, level: u32, again
 /// The rounds a cure takes off a timed condition: `power²`, boosted.
 pub fn cure_rounds(strength: Strength) -> u32 {
     let per = strength.power.pow(2);
-    per + per * strength.boost / 100
+    crate::game::magic::power::boosted(per, strength.boost)
 }
 
 /// What a cure did to what ails a victim.

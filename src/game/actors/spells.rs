@@ -30,7 +30,7 @@ pub struct Enchantment {
 impl Enchantment {
     /// An amount raised by the cast's boost.
     pub fn scaled(&self, amount: u32) -> u32 {
-        amount + amount * self.boost / 100
+        crate::game::magic::power::boosted(amount, self.boost)
     }
 
     /// An amount raised by the cast's boost, rounded.

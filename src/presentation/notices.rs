@@ -678,7 +678,9 @@ fn post_camp(mut camp: MessageReader<CampNews>, strings: GameStrings, mut notice
     let string = |index| strings.get(index).to_owned();
     for news in camp.read() {
         let text = match news {
-            CampNews::Started { forced: false } => string(CAMPING_FOR).replace("%d", "8"),
+            CampNews::Started { forced: false } => {
+                string(CAMPING_FOR).replace("%d", &crate::game::camp::REST_HOURS.to_string())
+            }
             CampNews::Started { forced: true } => string(FORCED_TO_CAMP),
             CampNews::Moving => string(MOVING),
             CampNews::InCombat => string(NOT_IN_COMBAT),

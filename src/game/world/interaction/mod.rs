@@ -171,7 +171,7 @@ pub enum Work {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tumbler {
     Down,
-    Held(Entity),
+    Held,
     Sealed(Entity),
 }
 impl Tumbler {
@@ -184,13 +184,14 @@ impl Tumbler {
 /// keeps working. A different member's first pick drops them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picking {
+    picker: Option<Entity>,
     pub tumblers: Vec<Tumbler>,
 }
 
 impl Picking {
     fn new(difficulty: u8) -> Self {
         let tumblers = usize::from(difficulty).clamp(2, 8);
-        Picking { tumblers: vec![Tumbler::Down; tumblers] }
+        Picking { picker: None, tumblers: vec![Tumbler::Down; tumblers] }
     }
 }
 
@@ -439,21 +440,23 @@ fn work(
             if picking.tumblers.get(tumbler).is_none_or(|pin| pin.raised()) {
                 return Ok(());
             }
-            for pin in &mut picking.tumblers {
-                if matches!(*pin, Tumbler::Held(holder) if holder != actor) {
-                    *pin = Tumbler::Down;
+            if picking.picker.replace(actor) != Some(actor) {
+                for pin in &mut picking.tumblers {
+                    if *pin == Tumbler::Held {
+                        *pin = Tumbler::Down;
+                    }
                 }
             }
             let penalty = 5 * *setting as u32;
             let chance = (skill + 5).max(penalty) - penalty;
             let mut dropped = false;
             for held in &mut picking.tumblers {
-                if *held == Tumbler::Held(actor) && chance <= rng.below(100) {
+                if *held == Tumbler::Held && chance <= rng.below(100) {
                     *held = Tumbler::Down;
                     dropped = true;
                 }
             }
-            picking.tumblers[tumbler] = Tumbler::Held(actor);
+            picking.tumblers[tumbler] = Tumbler::Held;
             // The device's practice is finite; leaving the panel does not renew it.
             if rng.below(5) == 0
                 && let Ok(mut guarded) = guards.get_mut(device)
@@ -465,7 +468,7 @@ fn work(
             news.write(LockNews::Tumbler { dropped });
             if picking.tumblers.iter().all(|pin| pin.raised()) {
                 news.write(LockNews::Picked);
-                overcome(attempt, device, &mut commands);
+                overcome(attempt, &mut commands);
             }
         }
         (Action::Force(member), Work::Picking(picking)) => {
@@ -479,7 +482,7 @@ fn work(
             vitals.tire(FORCE_STAMINA);
             if rng.below(100) < chance {
                 news.write(LockNews::Forced { member });
-                overcome(attempt, device, &mut commands);
+                overcome(attempt, &mut commands);
             } else {
                 news.write(LockNews::NotForced { member });
             }
@@ -503,7 +506,7 @@ fn work(
                 news.write(LockNews::ComponentDisarmed { component });
                 if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
                     news.write(LockNews::Disarmed { trap: kind_id });
-                    overcome(attempt, device, &mut commands);
+                    overcome(attempt, &mut commands);
                 }
             } else {
                 let chance = trap.inspection_chance(Some(skill), grade, *setting);
@@ -612,7 +615,7 @@ pub(crate) fn cast_at(
             news.write(LockNews::Tumbler { dropped });
             if picking.tumblers.iter().all(|pin| pin.raised()) {
                 news.write(LockNews::Picked);
-                overcome(attempt, device, &mut commands);
+                overcome(attempt, &mut commands);
             }
         }
         Work::Disarming(_) => {
@@ -621,7 +624,7 @@ pub(crate) fn cast_at(
             };
             if workings::disarms(&mut rng, level, grade, outcome) {
                 news.write(LockNews::Disarmed { trap });
-                overcome(attempt, device, &mut commands);
+                overcome(attempt, &mut commands);
             } else {
                 commands.run_system_cached_with(sprung, (attempt, Some(caster)));
             }
@@ -659,7 +662,7 @@ fn sprung(
     crate::game::magic::landed::instant(&mut commands, strike, victims);
     news.write(LockNews::Sprung { trap, destroyed });
     if destroyed {
-        overcome(attempt, device, &mut commands);
+        overcome(attempt, &mut commands);
     } else {
         commands.entity(attempt).despawn();
     }
@@ -667,11 +670,9 @@ fn sprung(
 }
 
 /// Clear the barrier before running the device again.
-fn overcome(attempt: Entity, device: Entity, commands: &mut Commands) {
+fn overcome(attempt: Entity, commands: &mut Commands) {
     commands.queue(move |world: &mut World| {
-        if let Some(&AttemptOn(on)) = world.get::<AttemptOn>(attempt)
-            && on == device
-        {
+        if let Some(&AttemptOn(device)) = world.get::<AttemptOn>(attempt) {
             world.despawn(attempt);
             world.entity_mut(device).remove::<Guarded>();
             if let Some(mut door) = world.get_mut::<DoorState>(device) {

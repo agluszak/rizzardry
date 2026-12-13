@@ -4,7 +4,7 @@
 //! generator; none changes anything.
 
 use crate::content::spells::{MAX_POWER, PowerChoice, SpellDefinition, Targeting};
-use crate::game::characters::{Condition, Lasting, Pool, Vitals};
+use crate::game::characters::{Condition, Lasting, Vitals};
 use crate::game::hits::definitions::Restores;
 use crate::game::magic::Strength;
 use crate::game::rng::GameRng;
@@ -36,7 +36,12 @@ pub fn strength(figure: i32, power: u32, boost: u32, spell: &SpellDefinition) ->
     let against = against.max(all_enemies) - all_enemies;
     let floor = spell.facts.death_floor;
     let against = against.max(floor) - floor;
-    Strength { power, against: against + against * (boost / 2) / 100, boost }
+    Strength { power, against: boosted(against, boost / 2), boost }
+}
+
+/// Increase an amount by a boost percentage, rounding the increase down.
+pub(crate) fn boosted(amount: u32, boost: u32) -> u32 {
+    amount + amount * boost / 100
 }
 
 /// The percent a member's Power Cast raises a cast by: a fourth of the skill
@@ -85,11 +90,10 @@ pub fn auto(
     let failure = |power: u32| failure[power as usize - 1];
     let power = if outlasts.is_empty() {
         let Some(restores) = restores else { return 1 };
-        let lacks = |pool: Pool| pool.max.max(pool.current) - pool.current;
         let missing = match restores {
-            Restores::Stamina => lacks(victim.stamina),
-            Restores::HealthThenStamina if lacks(victim.health) == 0 => lacks(victim.stamina),
-            _ => lacks(victim.health),
+            Restores::Stamina => victim.stamina.missing(),
+            Restores::HealthThenStamina if victim.health.missing() == 0 => victim.stamina.missing(),
+            _ => victim.health.missing(),
         };
         // The average roll, cut down to a whole number.
         let average = |power: u32| {
@@ -171,7 +175,7 @@ pub fn identifying(boost: u32, difficulty: u8) -> u32 {
 /// boost percent, is at least the item's identify difficulty.
 pub fn reveals(power: u32, boost: u32, difficulty: u8) -> bool {
     let score = power * 3;
-    score + score * boost / 100 >= u32::from(difficulty)
+    boosted(score, boost) >= u32::from(difficulty)
 }
 
 #[cfg(test)]

@@ -359,7 +359,9 @@ fn mend(
             if mending.magic != 0 {
                 pool.adjust(mending.magic * minutes as i32);
             }
-            let share = (pace.mending() * ill).max(0.5) * mending.magic_rate * boost;
+            let share = crate::game::magic::recovery_scale(pace.mending() * ill)
+                * mending.magic_rate
+                * boost;
             pool.recover(minutes, share);
         }
     }

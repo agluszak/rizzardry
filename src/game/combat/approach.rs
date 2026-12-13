@@ -20,13 +20,11 @@ use crate::game::party::body::PartyBody;
 use crate::game::world::navigation::Walker;
 use crate::game::world::population::Monster;
 
-/// A monster's move this round: how far it may go, and how far its walking
-/// has taken it. Retail counts time at walking speed, not ground covered
+/// How much movement a monster has left this round. Retail counts time at walking speed, not ground covered
 /// (`Navigator.cpp:2202-2211`), so a blocked monster's move still ends.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct CombatMove {
-    pub budget: f32,
-    pub moved: f32,
+    pub remaining: f32,
     pub goal: MoveGoal,
 }
 
@@ -94,7 +92,7 @@ pub fn steer_moves(
                 (needed, AgentTarget3d::Entity(entity))
             }
         };
-        let continues = can_fight && movement.moved < movement.budget && needs_move;
+        let continues = can_fight && movement.remaining > 0.0 && needs_move;
         let heading = if !continues {
             commands.entity(entity).remove::<CombatMove>();
             AgentTarget3d::None
@@ -115,7 +113,7 @@ pub fn spend_moves(
 ) {
     for (walker, target, mut movement) in &mut walkers {
         if !matches!(target, AgentTarget3d::None) {
-            movement.moved += walker.speed * time.delta_secs();
+            movement.remaining -= walker.speed * time.delta_secs();
         }
     }
 }

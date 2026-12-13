@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use super::{MagicChoice, Outcome, Report, Source, pay};
 use crate::content::characters::{Realm, Skill};
 use crate::content::items::{ItemDefinition, UseType};
-use crate::content::spells::{PowerChoice, SpellDefinition, Working};
+use crate::content::spells::{SpellDefinition, Working};
 use crate::game::actors::{CanFight, Laid, Skills, UsableSkills};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
@@ -209,9 +209,6 @@ impl Means<'_, '_> {
             }
             _ => {}
         }
-        let repeats = matches!(source, Source::Learned(_))
-            && choice.power == power::AUTO
-            && spell.power == PowerChoice::ChosenOrRepeat;
         if !resolvable(spell) {
             Some(Refusal::Unsupported)
         } else if !monster
@@ -222,7 +219,7 @@ impl Means<'_, '_> {
                 self.occasion.camped(),
                 self.occasion.spoken_to(),
                 self.occasion.unsteady(),
-                repeats,
+                choice.repeats(spell),
             )
         {
             Some(Refusal::WrongTime)

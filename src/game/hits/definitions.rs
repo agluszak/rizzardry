@@ -395,8 +395,8 @@ impl SpellRow {
         enchanted: bool,
     ) -> bool {
         let worth = |effect: &EffectSpec| match &effect.kind {
-            EffectKind::Heal => Some(victim.health.current < victim.health.max),
-            EffectKind::Refresh => Some(victim.stamina.current < victim.stamina.max),
+            EffectKind::Heal => Some(victim.health.missing() > 0),
+            EffectKind::Refresh => Some(victim.stamina.missing() > 0),
             EffectKind::Afflict { condition, .. } if !effect.landed => {
                 Some(!conditions.has(*condition))
             }
@@ -461,7 +461,7 @@ pub fn magnitude(rng: &mut GameRng, dice: Option<Dice>, strength: Strength) -> u
     let Some(dice) = dice else { return 0 };
     let count = dice.count * strength.power as i32;
     let rolled = rng.roll(Dice { count, ..dice });
-    rolled + rolled * strength.boost / 100
+    crate::game::magic::power::boosted(rolled, strength.boost)
 }
 
 /// Retail `RollEffectDuration`: a condition spell's rounds.
@@ -476,7 +476,7 @@ pub fn duration(rng: &mut GameRng, base: i32, per_power: i32, strength: Strength
         1 if rounds <= 2 => rounds += 1,
         _ => {}
     }
-    rounds + rounds * strength.boost / 100
+    crate::game::magic::power::boosted(rounds, strength.boost)
 }
 
 /// A blow's roll (retail `RollEffectDuration` on an empty definition, then
@@ -527,11 +527,11 @@ pub fn roll(
                 1 if base < 3 => base + 1,
                 _ => base,
             };
-            amount + amount * strength.boost / 100
+            crate::game::magic::power::boosted(amount, strength.boost)
         }
         Roll::Fifty => {
             let base = strength.power * 50;
-            base + base * strength.boost / 100
+            crate::game::magic::power::boosted(base, strength.boost)
         }
         Roll::PerPower(each) => strength.power * each,
         Roll::Three { divide, plus, times, over } => {

@@ -383,7 +383,7 @@ fn level_up(profession: Profession, source: LevelSourceItem<'_, '_>) -> impl Bun
     let caster = magic::caster_level(&calling, profession);
     if caster == 1 && magic::caster_level(was, profession) < 1 {
         for book in profession.row().books {
-            let s = magic::book_skill(book);
+            let s = book.skill();
             training.0[s] = training.0[s].max(5);
         }
     }
