@@ -48,6 +48,23 @@ pub struct StandingBody {
 }
 
 impl StandingBodyItem<'_, '_> {
+    pub fn own_with(
+        &self,
+        groups: &Query<&SetStance>,
+        factions: &Factions,
+        content: &Catalogs,
+    ) -> Stance {
+        own(&self.side, groups, Some(factions), Some(content))
+    }
+
+    pub fn turned(&self) -> bool {
+        self.conditions.has(Condition::Turncoat)
+    }
+
+    pub fn own(&self, sides: &Sides) -> Stance {
+        sides.own(&self.side)
+    }
+
     pub fn stance(&self, sides: &Sides) -> Stance {
         sides.stance(&self.side, self.conditions)
     }
@@ -94,7 +111,7 @@ impl Sides<'_, '_> {
     }
 }
 
-pub(crate) fn own(
+fn own(
     actor: &AllegiancesItem,
     groups: &Query<&SetStance>,
     factions: Option<&Factions>,

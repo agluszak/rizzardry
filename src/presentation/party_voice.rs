@@ -51,6 +51,16 @@ impl Speakers<'_, '_> {
         self.roster.iter().filter(move |&actor| excluded != Some(actor) && self.fit.contains(actor))
     }
 
+    fn pick(
+        &self,
+        excluded: Option<Entity>,
+        eligible: impl Fn(Entity) -> bool,
+        rng: &mut PresentationRng,
+    ) -> Option<Entity> {
+        let options: Vec<_> = self.eligible(excluded).filter(|&actor| eligible(actor)).collect();
+        (!options.is_empty()).then(|| options[rng.0.random_range(0..options.len())])
+    }
+
     fn includes(&self, actor: Entity) -> bool {
         self.roster.contains(&actor) && self.fit.contains(actor)
     }
@@ -104,11 +114,7 @@ pub(super) fn queue_dialogue_remarks(
             Some(actor) if speakers.includes(actor) => actor,
             Some(_) => continue,
             None => {
-                let candidates: Vec<_> = speakers.eligible(selected.0).collect();
-                if candidates.is_empty() {
-                    continue;
-                }
-                let actor = candidates[rng.0.random_range(0..candidates.len())];
+                let Some(actor) = speakers.pick(selected.0, |_| true, &mut rng) else { continue };
                 selected.0 = Some(actor);
                 actor
             }
@@ -216,12 +222,11 @@ pub(super) fn react_to_wounds(
             } else {
                 MOURNS[1]
             };
-            let others: Vec<_> = speakers
-                .eligible(Some(hurt.body))
-                .filter(|other| !first_two || order.get_index_of(other).is_some_and(|s| s >= 2))
-                .collect();
-            if !others.is_empty() {
-                let mourner = others[rng.0.random_range(0..others.len())];
+            if let Some(mourner) = speakers.pick(
+                Some(hurt.body),
+                |other| !first_two || order.get_index_of(&other).is_some_and(|s| s >= 2),
+                &mut rng,
+            ) {
                 say(&mut commands, *level, mourner, event, 3.0, false);
             }
             continue;
@@ -331,29 +336,28 @@ pub(super) fn react_to_conditions(
     mut rng: ResMut<PresentationRng>,
 ) {
     for (member, vitals, conditions) in &members {
-        let now: Vec<Condition> = conditions.iter().map(|&(c, _)| c).collect();
         let alive = !vitals.is_dead();
-        let Some((before, was_alive)) = known.0.insert(member, (now.clone(), alive)) else {
+        let entry = known.0.entry(member);
+        let bevy::platform::collections::hash_map::Entry::Occupied(mut entry) = entry else {
+            entry.or_insert_with(|| (conditions.iter().map(|&(c, _)| c).collect(), alive));
             continue;
         };
+        let (before, was_alive) = entry.get_mut();
         let worst = conditions.worst();
         let mut said = None;
-        if alive && !was_alive {
+        if alive && !*was_alive {
             said = Some((member, RAISED));
         } else if let Some(worst) = worst.filter(|w| !before.contains(w)) {
             if worst == Condition::Missing {
-                let others: Vec<_> = speakers.eligible(Some(member)).collect();
-                if !others.is_empty() {
-                    let one = others[rng.0.random_range(0..others.len())];
-                    said = Some((one, ONE_MISSING));
-                }
+                said =
+                    speakers.pick(Some(member), |_| true, &mut rng).map(|one| (one, ONE_MISSING));
             } else {
                 let lines = on_taking(worst);
                 if !lines.is_empty() {
                     said = Some((member, lines[rng.0.random_range(0..lines.len())]));
                 }
             }
-        } else if let Some(&lifted) = before.iter().find(|c| !now.contains(c)) {
+        } else if let Some(&lifted) = before.iter().find(|&&c| !conditions.has(c)) {
             let line = match lifted {
                 Condition::Infatuated | Condition::Missing => Some(BACK),
                 Condition::Drained | Condition::Turncoat | Condition::Asleep => None,
@@ -362,6 +366,9 @@ pub(super) fn react_to_conditions(
             };
             said = line.map(|line| (member, line));
         }
+        before.clear();
+        before.extend(conditions.iter().map(|&(c, _)| c));
+        *was_alive = alive;
         if let Some((speaker, event)) = said
             && speakers.includes(speaker)
         {

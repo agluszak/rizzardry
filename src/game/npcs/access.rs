@@ -7,7 +7,7 @@ use crate::game::{
     time::GameClock,
     world::{
         ActorPose,
-        hostility::{self, Stance},
+        hostility::{Stance, StandingBody},
         level::{InPlay, Level, LevelOwned},
         population::Monster,
     },
@@ -25,15 +25,15 @@ pub struct NpcActors<'w, 's> {
         'w,
         's,
         (
-            (&'static Vitals, &'static crate::game::characters::Conditions),
+            &'static Vitals,
+            StandingBody,
             ActorPose,
             &'static LevelOwned,
             &'static crate::game::actors::Level,
         ),
         With<Monster>,
     >,
-    allegiances: Query<'w, 's, hostility::Allegiances>,
-    groups: Query<'w, 's, &'static hostility::SetStance>,
+    groups: Query<'w, 's, &'static crate::game::world::hostility::SetStance>,
     members: Query<'w, 's, &'static Vitals, With<PartyMember>>,
     levels: Query<'w, 's, (Entity, &'static Level), With<InPlay>>,
     pub content: If<Res<'w, Catalogs>>,
@@ -66,11 +66,11 @@ impl NpcActors<'_, '_> {
         self.people.body(person).filter(|&body| {
             self.bodies
                 .get(body)
-                .is_ok_and(|((v, _), _, l, _)| !v.is_dead() && self.levels.contains(l.0))
+                .is_ok_and(|(v, _, _, l, _)| !v.is_dead() && self.levels.contains(l.0))
         })
     }
     pub fn position(&self, body: Entity) -> Option<Vec3> {
-        self.bodies.get(body).ok().map(|r| r.1.translation())
+        self.bodies.get(body).ok().map(|r| r.2.translation())
     }
     /// The member a person is, while they have a seat in the party.
     pub fn member(&self, person: Entity) -> Option<Entity> {
@@ -91,22 +91,18 @@ impl NpcActors<'_, '_> {
             return true;
         }
         let Some(body) = self.active_body(person) else { return false };
-        hostility::own(
-            &self.allegiances.get(body).expect("a body"),
-            &self.groups,
-            Some(factions),
-            Some(&self.content),
-        ) != Stance::Hostile
+        let (_, side, ..) = self.bodies.get(body).expect("a body");
+        side.own_with(&self.groups, factions, &self.content) != Stance::Hostile
     }
     pub fn turned(&self, person: Entity) -> bool {
         self.active_body(person).is_some_and(|body| {
-            let ((_, conditions), ..) = self.bodies.get(body).expect("an active body");
-            conditions.has(crate::game::characters::Condition::Turncoat)
+            let (_, side, ..) = self.bodies.get(body).expect("an active body");
+            side.turned()
         })
     }
     pub fn species_level(&self, person: Entity) -> u32 {
         self.active_body(person)
-            .map_or(1, |body| self.bodies.get(body).expect("an active body").3.0.max(1))
+            .map_or(1, |body| self.bodies.get(body).expect("an active body").4.0.max(1))
     }
 }
 #[derive(SystemParam)]

@@ -129,8 +129,8 @@ pub fn play_lock_sounds(
             LockNews::Picked => &["lock_picking_success"],
             LockNews::Forced { .. } => &["lock_forcing_successful"],
             LockNews::NotForced { .. } => &["lock_forcing_fail"],
-            LockNews::Inspected { .. } => &["trap inspection"],
-            LockNews::ComponentDisarmed { component, .. } => {
+            LockNews::Inspected => &["trap inspection"],
+            LockNews::ComponentDisarmed { component } => {
                 &[TRAP_COMPONENT_SOUNDS[(*component).min(TRAP_COMPONENT_SOUNDS.len() - 1)]]
             }
             LockNews::UnsupportedTrap => &[],

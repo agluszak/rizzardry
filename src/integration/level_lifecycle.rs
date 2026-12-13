@@ -357,15 +357,30 @@ fn monsters(app: &mut App) -> Vec<Monster> {
     query.iter(world).cloned().collect()
 }
 
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("rizzardry-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn body_metadata_loads_even_when_the_visual_cycles_fail() {
     use crate::content::monster::MonsterModel;
     use crate::retail::monster_loader::{BODY_LOADER, MlsLoader};
     use bevy::asset::LoadState;
 
-    let directory =
-        std::env::temp_dir().join(format!("rizzardry-body-loader-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = TempDir::new("body-loader");
+    let directory = &directory.0;
     std::fs::write(
         directory.join("crab.mls"),
         "scalefactor 2\nfightradius 0.75\ntargetheight 1.5\nIDLE broken\n",
@@ -395,7 +410,6 @@ fn body_metadata_loads_even_when_the_visual_cycles_fail() {
         (definition.scale, definition.fight_radius, definition.target_height),
         (2.0, 0.75, 1.5)
     );
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -428,31 +442,6 @@ fn a_level_waits_for_body_metadata_and_sizes_monsters_without_render_assets() {
     assert!(
         world.query::<&crate::game::combat::Battle>().iter(world).next().is_none(),
         "walking bodies exist before combat, without visual assets"
-    );
-}
-
-#[test]
-fn group_knowledge_survives_revisit() {
-    use crate::game::world::identify::{GroupMember, MonsterGroup};
-    let (mut app, _) = playing();
-    let monster =
-        app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    let provoked = crate::game::world::hostility::SetStance { stance: Stance::Hostile, at: 7 };
-    let old = app.world().get::<GroupMember>(monster).unwrap().0;
-    let mut group = app.world_mut().get_mut::<MonsterGroup>(old).unwrap();
-    group.identified = true;
-    group.counted = true;
-    app.world_mut().entity_mut(old).insert(provoked);
-    let back = revisit(&mut app);
-    assert!(is_played(&app, back));
-    let world = app.world_mut();
-    let membership = world.query_filtered::<&GroupMember, With<Monster>>().single(world).unwrap();
-    let group = world.get::<MonsterGroup>(membership.0).unwrap();
-    assert!(group.identified && group.counted);
-    assert_eq!(
-        world.get::<crate::game::world::hostility::SetStance>(membership.0),
-        Some(&provoked),
-        "revisiting does not forgive provoked aggression"
     );
 }
 
@@ -679,18 +668,8 @@ fn retail_level_definitions_load_without_render_asset_resources() {
     oct.extend([-1i32, 0, -1, -1, -1, 1].into_iter().flat_map(i32::to_le_bytes));
     oct.extend([0; 100]); // empty collision tables and bounds
     oct.extend((-1i32).to_le_bytes());
-    /// Removed however the test ends.
-    struct TempDir(std::path::PathBuf);
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let directory = TempDir(
-        std::env::temp_dir().join(format!("rizzardry-level-loader-{}", std::process::id())),
-    );
+    let directory = TempDir::new("level-loader");
     let directory = &directory.0;
-    std::fs::create_dir_all(directory).unwrap();
     std::fs::write(directory.join("empty.pvl"), pvl).unwrap();
     std::fs::write(directory.join("empty.oct"), oct).unwrap();
     let files = std::sync::Arc::new(crate::retail::files::RetailFiles::open(directory).unwrap());
@@ -825,23 +804,33 @@ fn two_generators_on_arrival_share_one_encounter_slot() {
 /// laid on it, an item with what is known of it, a container with what is left
 /// in it.
 #[test]
-fn what_is_in_a_level_is_itself_when_the_party_returns() {
+fn revisiting_keeps_the_same_world_and_ages_its_timed_effects() {
     use crate::content::items::ItemId;
     use crate::game::actors::spells::{LaidOn, Turns};
     use crate::game::characters::{Condition, Lasting};
     use crate::game::items::{Item, Known, Lying, Stowed, Stows};
     use crate::game::world::containers::Container;
+    use crate::game::world::hostility::SetStance;
+    use crate::game::world::identify::{GroupMember, MonsterGroup};
     let (mut app, level) = playing();
     let monster =
         app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    app.world_mut()
-        .get_mut::<crate::game::characters::Conditions>(monster)
-        .unwrap()
-        .afflict(Condition::Blind, Lasting::Indefinite);
-    let spell = app.world_mut().spawn((Turns(3), LaidOn(monster))).id();
+    let world = app.world_mut();
+    let conditions = &mut *world.get_mut::<crate::game::characters::Conditions>(monster).unwrap();
+    conditions.afflict(Condition::Hexed, Lasting::Indefinite);
+    conditions.afflict(Condition::Afraid, Lasting::Rounds(3));
+    conditions.afflict(Condition::Blind, Lasting::Rounds(9));
+    let group = world.get::<GroupMember>(monster).unwrap().0;
+    let provoked = SetStance { stance: Stance::Hostile, at: 7 };
+    let mut group_entity = world.entity_mut(group);
+    group_entity.insert(provoked);
+    let mut knowledge = group_entity.get_mut::<MonsterGroup>().unwrap();
+    knowledge.identified = true;
+    knowledge.counted = true;
+    let brief = world.spawn((Turns(3), LaidOn(monster))).id();
+    let spell = world.spawn((Turns(9), LaidOn(monster))).id();
     let known = Known { identified: true, spell: false, curse: true };
-    let item = app
-        .world_mut()
+    let item = world
         .spawn((
             Item(ItemId(1)),
             known,
@@ -850,49 +839,28 @@ fn what_is_in_a_level_is_itself_when_the_party_returns() {
             Transform::from_xyz(1.0, 0.0, 2.0),
         ))
         .id();
-    let chest = app.world_mut().spawn((Container(None), LevelOwned(level))).id();
-    let coin = app.world_mut().spawn((Item(ItemId(2)), Stowed(chest))).id();
+    let chest = world.spawn((Container(None), LevelOwned(level))).id();
+    let coin = world.spawn((Item(ItemId(2)), Stowed(chest))).id();
 
-    leave(&mut app);
-    assert_eq!(come_back(&mut app), level);
-    let world = app.world();
-    assert!(
-        world.get::<crate::game::characters::Conditions>(monster).unwrap().has(Condition::Blind)
-    );
-    assert_eq!(world.get::<LaidOn>(spell), Some(&LaidOn(monster)));
-    assert_eq!(world.get::<Turns>(spell), Some(&Turns(3)));
-    assert_eq!(world.get::<Known>(item), Some(&known));
-    assert_eq!(world.get::<Stows>(chest).unwrap().iter().collect::<Vec<_>>(), [coin]);
-}
-
-/// A level that was away owes those in it the time that passed: ten game
-/// minutes are five aging ticks, off what ails a monster and off the spells
-/// laid on it.
-#[test]
-fn a_level_that_was_away_ages_what_ails_and_what_is_laid() {
-    use crate::game::actors::spells::{LaidOn, Turns};
-    use crate::game::characters::{Condition, Lasting};
-    let (mut app, level) = playing();
-    let monster =
-        app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    let mut ailing =
-        app.world_mut().get_mut::<crate::game::characters::Conditions>(monster).unwrap();
-    ailing.afflict(Condition::Afraid, Lasting::Rounds(3));
-    ailing.afflict(Condition::Blind, Lasting::Rounds(9));
-    let brief = app.world_mut().spawn((Turns(3), LaidOn(monster))).id();
-    let lasting = app.world_mut().spawn((Turns(9), LaidOn(monster))).id();
     leave(&mut app);
     app.world_mut().resource_mut::<crate::game::time::GameClock>().ms += 10 * 60_000;
     assert_eq!(come_back(&mut app), level);
     let world = app.world();
-    let conditions = &world.get::<crate::game::characters::Conditions>(monster).unwrap();
-    assert!(!conditions.has(Condition::Afraid) && conditions.has(Condition::Blind));
+    assert_eq!(world.get::<LaidOn>(spell), Some(&LaidOn(monster)));
+    assert_eq!(world.get::<Turns>(spell), Some(&Turns(4)));
     assert!(world.get_entity(brief).is_err(), "it wore off while the party was away");
-    assert_eq!(world.get::<Turns>(lasting), Some(&Turns(4)));
+    let conditions = world.get::<crate::game::characters::Conditions>(monster).unwrap();
+    assert!(conditions.has(Condition::Hexed));
+    assert!(!conditions.has(Condition::Afraid));
+    assert_eq!(conditions.lasting(Condition::Blind), Some(Lasting::Rounds(4)));
+    assert_eq!(world.get::<GroupMember>(monster).unwrap().0, group);
+    let knowledge = world.get::<MonsterGroup>(group).unwrap();
+    assert!(knowledge.identified && knowledge.counted);
+    assert_eq!(world.get::<SetStance>(group), Some(&provoked));
+    assert_eq!(world.get::<Known>(item), Some(&known));
+    assert_eq!(world.get::<Stows>(chest).unwrap().iter().collect::<Vec<_>>(), [coin]);
 }
 
-/// What a level that is set aside takes part in, with the real physics and
-/// navigation libraries: nothing, and everything again once it wakes.
 mod set_aside_in_the_libraries {
     use avian3d::prelude::*;
     use bevy::prelude::*;

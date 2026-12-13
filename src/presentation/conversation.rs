@@ -640,14 +640,15 @@ fn sync_choices(
         let string = |id, fallback: &str| {
             strings.table().and_then(|s| s.get(id)).unwrap_or(fallback).to_owned()
         };
-        let (_, session) = (views.root(), views.session());
-        let asked = questions.get(session).ok();
-        let yes_no = match asked {
-            Some(Asked::Price { .. }) => [string(0x7df, "Pay"), string(0x7e0, "Decline")],
-            _ => ["OK".to_owned(), "Cancel".to_owned()],
+        let asked = questions.get(views.session()).ok();
+        let price = matches!(asked, Some(Asked::Price { .. }));
+        let yes_no = if price {
+            [string(0x7df, "Pay"), string(0x7e0, "Decline")]
+        } else {
+            ["OK".to_owned(), "Cancel".to_owned()]
         };
-        let answers: &[String] = match asked {
-            Some(Asked::Options { words, typed: false, .. }) => words,
+        let answers = match asked {
+            Some(Asked::Options { words, typed: false, .. }) => words.as_ref(),
             Some(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) => &yes_no,
             _ => &[],
         };
@@ -672,7 +673,6 @@ fn sync_choices(
                 )>();
             }
         }
-        let price = matches!(asked, Some(Asked::Price { .. }));
         let button_width = sheets.get(font).map_or(70., |f| {
             answers.iter().map(|t| f.text_width(t)).max().unwrap_or(0) as f32 + 6.
         });
@@ -682,50 +682,35 @@ fn sync_choices(
             let width = (button_width + 10.) * answers.len() as f32 + 30.;
             if answers.len() == 2 { width.max(200.) } else { width }
         };
-        let layout = absolute(
+        node.set_if_neq(absolute(
             Vec2::new((640. - width) / 2., 184.),
             Vec2::new(width, if price { 80. } else { 70. }),
-        );
-        node.set_if_neq(layout);
-        if let Some(children) = children {
-            for child in children.iter() {
-                if let Ok((mut text, Some(caption))) = labels.get_mut(child) {
-                    let value = if caption.0 {
-                        if price {
-                            format!(
-                                "{} {}g",
-                                string(0x7e6, "Party gold:"),
-                                purse.as_ref().map_or(0, |p| p.gold)
-                            )
-                        } else {
-                            String::new()
-                        }
-                    } else if let Some(Asked::Price { gold, .. }) = asked {
+        ));
+        let mut existing = vec![None; answers.len()];
+        for child in children.into_iter().flatten().copied() {
+            if let Ok((mut text, Some(caption))) = labels.get_mut(child) {
+                let value = match (caption.0, asked) {
+                    (true, Some(Asked::Price { .. })) => format!(
+                        "{} {}g",
+                        string(0x7e6, "Party gold:"),
+                        purse.as_ref().map_or(0, |p| p.gold)
+                    ),
+                    (true, _) => String::new(),
+                    (false, Some(Asked::Price { gold, .. })) => {
                         string(0x7e5, "Price: %d gold").replace("%d", &gold.to_string())
-                    } else if matches!(asked, Some(Asked::GiveAll { .. })) {
-                        string(0x7d6, "Give all your gold?")
-                    } else if matches!(asked, Some(Asked::Attack)) {
-                        string(0x798, "Attack NPC?")
-                    } else {
-                        string(0x7e4, "Choose a response")
-                    };
-                    if text.value != value {
-                        text.value = value;
                     }
-                    if text.width != width - 20. {
-                        text.width = width - 20.;
-                    }
+                    (false, Some(Asked::GiveAll { .. })) => string(0x7d6, "Give all your gold?"),
+                    (false, Some(Asked::Attack)) => string(0x798, "Attack NPC?"),
+                    _ => string(0x7e4, "Choose a response"),
+                };
+                text.reborrow().map_unchanged(|text| &mut text.value).set_if_neq(value);
+                text.reborrow().map_unchanged(|text| &mut text.width).set_if_neq(width - 20.);
+            } else if let Ok((choice, ..)) = choices.get(child) {
+                if let Some(slot) = existing.get_mut(choice.0) {
+                    *slot = Some(child);
+                } else {
+                    commands.entity(child).despawn();
                 }
-            }
-        }
-        let old: Vec<_> = children
-            .into_iter()
-            .flatten()
-            .filter_map(|e| choices.get(*e).ok().map(|(c, _, _)| (*e, c.0)))
-            .collect();
-        for (entity, index) in &old {
-            if *index >= answers.len() {
-                commands.entity(*entity).despawn();
             }
         }
         let left = (width - ((button_width + 10.) * answers.len() as f32 - 10.)) / 2.;
@@ -739,15 +724,14 @@ fn sync_choices(
             );
             layout.justify_content = JustifyContent::Center;
             layout.align_items = AlignItems::Center;
-            if let Some((entity, _)) = old.iter().find(|(_, i)| *i == index) {
-                if let Ok((_, children, mut node)) = choices.get_mut(*entity) {
-                    node.set_if_neq(layout);
-                    if let Some(child) = children.first()
-                        && let Ok((mut text, _)) = labels.get_mut(*child)
-                        && text.value != *label
-                    {
-                        text.value.clone_from(label);
-                    }
+            if let Some(entity) = existing[index] {
+                let (_, children, mut node) = choices.get_mut(entity).expect("a choice button");
+                node.set_if_neq(layout);
+                if let Some(child) = children.first()
+                    && let Ok((mut text, _)) = labels.get_mut(*child)
+                    && text.value != *label
+                {
+                    text.value.clone_from(label);
                 }
             } else {
                 let (entity, text) = row_button(&mut commands, list, font.clone(), label.clone());

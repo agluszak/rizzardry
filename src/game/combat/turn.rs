@@ -304,8 +304,7 @@ pub(super) fn take_turn(
     mut commands: Commands,
     actors: Query<(Has<crate::game::actors::CanFight>, Option<&Arms>, Option<&AttacksLeft>)>,
     orders: Query<&Ordered>,
-    spells: crate::game::magic::castable::SpellSources,
-    monsters: Query<(&Arms, Option<&AttacksLeft>, Has<Moved>)>,
+    moved: Query<(), With<Moved>>,
 ) -> Result {
     let (can_fight, arms, accepted) = actors.get(actor)?;
     // The weapons accepted, or nothing where one was used up.
@@ -321,24 +320,20 @@ pub(super) fn take_turn(
         return Ok(());
     }
     let choice = match orders.get(actor).map(|order| order.action) {
-        Ok(Order::Attack) => Attempt::Strike(Fights { waits: false, berserk: false }),
-        Ok(Order::Berserk) => Attempt::Strike(Fights { waits: false, berserk: true }),
-        Ok(Order::Magic(choice)) => {
-            let at_foes =
-                spells.spell(choice.castable).is_some_and(|spell| spell.aimed_at_enemies());
-            Attempt::Cast { choice, at_foes }
+        Ok(order @ (Order::Attack | Order::Berserk)) => {
+            Attempt::Strike(Fights { waits: false, berserk: order == Order::Berserk })
         }
+        Ok(Order::Magic(choice)) => Attempt::Cast(choice),
         Ok(Order::Breathe(target)) => {
             commands.run_system_cached_with(breathe_as_ordered, (actor, target));
             return Ok(());
         }
         Ok(Order::Defend) => unreachable!("one defending takes no moment"),
         Err(_) => {
-            let (arms, left, moved) = monsters.get(actor)?;
-            let spent = left.is_some_and(|left| {
+            let spent = accepted.zip(arms).is_some_and(|(left, arms)| {
                 left.left[WeaponSlot::Primary] != arms.tempo().attacks[WeaponSlot::Primary]
             });
-            if !spent && !moved {
+            if !spent && !moved.contains(actor) {
                 commands.run_system_cached_with(super::monster::deliberate, actor);
                 return Ok(());
             }

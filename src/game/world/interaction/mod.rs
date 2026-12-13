@@ -229,11 +229,8 @@ pub enum LockNews {
     NotForced {
         member: Entity,
     },
-    Inspected {
-        member: Entity,
-    },
+    Inspected,
     ComponentDisarmed {
-        member: Entity,
         component: usize,
     },
     Disarmed {
@@ -402,13 +399,19 @@ fn work(
         return Ok(());
     }
     let (mut interaction, &AttemptOn(device)) = attempts.get_mut(attempt)?;
-    let busy = !entering.is_empty() || battle.is_some();
+    if !entering.is_empty() || battle.is_some() {
+        return Ok(());
+    }
     let skill = |actor| {
         let (calling, abilities, skills, _, _, can_act) = members.get(actor).ok()?;
         lock_skill(calling, abilities, skills, can_act)
     };
+    let mut guarded_trap = || {
+        let (kind, grade) = guards.get(device).ok()?.trap()?;
+        ready(kind, content.as_deref()?, &mut news).then_some((kind, grade))
+    };
     match (action, &mut interaction.work) {
-        (Action::Pick { actor, tumbler }, Work::Picking(picking)) if !busy => {
+        (Action::Pick { actor, tumbler }, Work::Picking(picking)) => {
             let Some(skill) = skill(actor) else { return Ok(()) };
             if picking.tumblers.get(tumbler).is_none_or(|pin| pin.raised()) {
                 return Ok(());
@@ -442,7 +445,7 @@ fn work(
                 overcome(attempt, device, &mut commands);
             }
         }
-        (Action::Force(member), Work::Picking(picking)) if !busy => {
+        (Action::Force(member), Work::Picking(picking)) => {
             let (_, _, _, a, mut vitals, can_act) = members.get_mut(member)?;
             let Some(chance) =
                 force_chance(a[Attribute::Strength], &vitals, picking.tumblers.len(), *setting)
@@ -459,18 +462,13 @@ fn work(
             }
         }
         (Action::Inspect { actor, component }, Work::Disarming(trap)) => {
-            let Some((kind_id, grade)) = guards.get(device).ok().and_then(Guarded::trap) else {
-                return Ok(());
-            };
-            if !content.as_ref().is_some_and(|c| ready(kind_id, c, &mut news)) || busy {
-                return Ok(());
-            }
+            let Some((kind_id, grade)) = guarded_trap() else { return Ok(()) };
+            let kind = trap_kind(kind_id);
             let Some(skill) = skill(actor) else { return Ok(()) };
             if let Some(component) = component {
                 if component >= COMPONENTS || trap.disarmed[component] {
                     return Ok(());
                 }
-                let kind = trap_kind(kind_id);
                 if !kind.has(component)
                     || rng.below(100) >= trap.disarm_chance(Some(skill), grade, *setting)
                 {
@@ -479,7 +477,7 @@ fn work(
                 }
                 trap.disarmed[component] = true;
                 commands.trigger(Practise { member: actor, skill: Skill::LocksAndTraps, usage: 1 });
-                news.write(LockNews::ComponentDisarmed { member: actor, component });
+                news.write(LockNews::ComponentDisarmed { component });
                 if (0..COMPONENTS).all(|part| !kind.has(part) || trap.disarmed[part]) {
                     news.write(LockNews::Disarmed { trap: kind_id });
                     overcome(attempt, device, &mut commands);
@@ -494,7 +492,7 @@ fn work(
                 let seen = std::array::from_fn(|column| {
                     if rng.below(100) >= chance {
                         Observation::Unknown
-                    } else if trap_kind(kind_id).has(column) {
+                    } else if kind.has(column) {
                         Observation::Present
                     } else {
                         Observation::Absent
@@ -504,18 +502,15 @@ fn work(
                     Some((_, previous)) => *previous = seen,
                     None => trap.observations.push((actor, seen)),
                 }
-                news.write(LockNews::Inspected { member: actor });
+                news.write(LockNews::Inspected);
             }
         }
-        (Action::Spring(actor), Work::Disarming(_)) if !busy => {
-            if let (Some(content), Some((kind, _))) =
-                (content.as_ref(), guards.get(device).ok().and_then(Guarded::trap))
-                && ready(kind, content, &mut news)
-            {
+        (Action::Spring(actor), Work::Disarming(_)) => {
+            if guarded_trap().is_some() {
                 commands.run_system_cached_with(sprung, (attempt, actor));
             }
         }
-        (Action::ReleasePins(actor), Work::Picking(picking)) if !busy && party.contains(actor) => {
+        (Action::ReleasePins(actor), Work::Picking(picking)) if party.contains(actor) => {
             for pin in &mut picking.tumblers {
                 if *pin == Tumbler::Sealed(actor) {
                     *pin = Tumbler::Down;

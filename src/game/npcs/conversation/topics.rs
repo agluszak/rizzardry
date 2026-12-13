@@ -65,15 +65,18 @@ fn whereabouts(name: &str, speaker: &NpcDefinition, region: usize) -> Option<u16
 /// whole text, then each pair of adjacent words, then each word, matched
 /// against the person's topics. The first match; with two different single
 /// words, both; with more than two, 0x20; with none, nothing.
-fn matched(script: &DialogueScript, text: &str) -> (Option<u16>, Option<u16>) {
-    let words: Vec<_> = text.split_whitespace().collect();
-    if let Some(quote) = script
-        .topic(text)
-        .or_else(|| words.windows(2).find_map(|pair| script.topic(&pair.join(" "))))
-    {
+fn matched(script: &DialogueScript, text: &str, check_whole: bool) -> (Option<u16>, Option<u16>) {
+    let words = text.split_whitespace();
+    let pair = || {
+        words
+            .clone()
+            .zip(words.clone().skip(1))
+            .find_map(|(a, b)| script.topic(&format!("{a} {b}")))
+    };
+    if let Some(quote) = check_whole.then(|| script.topic(text)).flatten().or_else(pair) {
         return (Some(quote), None);
     }
-    let mut singles = words.into_iter().filter_map(|word| script.topic(word));
+    let mut singles = words.filter_map(|word| script.topic(word));
     let (first, second) = (singles.next(), singles.next());
     if singles.next().is_some() {
         (Some(0x20), None)
@@ -130,7 +133,7 @@ pub(super) fn ask(
     let (first, second) = match own {
         Some(quote) => (Some(quote), None),
         None if begins(cleaned, &WHERE_IS.talks_about) => {
-            matched(script, &cleaned[WHERE_IS.talks_about.len()..])
+            matched(script, &cleaned[WHERE_IS.talks_about.len()..], true)
         }
         // The original drops nine letters whichever way it was asked, so
         // only `where is` leaves the name whole.
@@ -141,7 +144,7 @@ pub(super) fn ask(
         None if ask.where_is => {
             (Some(whereabouts(cleaned, speaker, region).unwrap_or(NOWHERE)), None)
         }
-        None => matched(script, cleaned),
+        None => matched(script, cleaned, false),
     };
     talk.conversation.transcript.push(TranscriptLine::Question(ask.text.clone()));
     match (first, second) {

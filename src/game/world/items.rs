@@ -32,27 +32,23 @@ pub fn drop_loot(
     found: &[ItemId],
     (catalog, rng): (&ItemCatalog, &mut GameRng),
 ) {
-    if !found.is_empty() {
-        info!("loot: {} item(s) at {feet:.1}", found.len());
+    if found.is_empty() {
+        return;
     }
+    info!("loot: {} item(s) at {feet:.1}", found.len());
     let at = (feet + Vec3::Y * CLEARANCE, false);
-    let mut rolled = |commands: &mut Commands, id: ItemId| {
+    let bag = (found.len() > 1).then(|| {
+        let bag = make(commands, &catalog[BAG_OF_ITEMS], 1, false);
+        lay(commands, level, at, bag);
+        bag
+    });
+    for &id in found {
         let definition = &catalog[id];
-        make(commands, definition, roll_amount(definition, rng), false)
-    };
-    match found {
-        [] => {}
-        &[id] => {
-            let item = rolled(commands, id);
+        let item = make(commands, definition, roll_amount(definition, rng), false);
+        if let Some(bag) = bag {
+            commands.trigger(Put { item, at: Place::Container(bag) });
+        } else {
             lay(commands, level, at, item);
-        }
-        _ => {
-            let bag = make(commands, &catalog[BAG_OF_ITEMS], 1, false);
-            lay(commands, level, at, bag);
-            for &id in found {
-                let item = rolled(commands, id);
-                commands.trigger(Put { item, at: Place::Container(bag) });
-            }
         }
     }
 }

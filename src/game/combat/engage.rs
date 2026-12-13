@@ -162,6 +162,7 @@ fn admit_groups(
         &crate::game::actors::Nature,
         Has<crate::game::actors::CanFight>,
         Has<InPartyView>,
+        Option<&crate::game::world::navigation::Walker>,
     )>,
     content: Res<crate::game::data::Catalogs>,
     spells: super::monster::spell::Spells,
@@ -202,16 +203,16 @@ fn admit_groups(
                 .is_some_and(|walked| walked <= reach)
     };
     let near_in_view = |fighter| {
-        let (monster, _, _, _, in_view) = bodies.get(fighter).expect("a fighter is a monster");
+        let (monster, _, _, _, in_view, _) = bodies.get(fighter).expect("a fighter is a monster");
         in_view
             && !content.species[monster.species].temper.camouflaged
             && places.gap(fighter, party) <= crate::content::species::Reach::Extreme.metres()
     };
     let can_open = |fighter| {
-        let (monster, arms, _, fit, _) = bodies.get(fighter).expect("a fighter is a monster");
+        let (_, arms, _, fit, _, walker) = bodies.get(fighter).expect("a fighter is a monster");
         let close = arms.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
         fit && (arms.reaches(places.gap(fighter, party))
-            || (close && monster.body.speed > 0.0)
+            || (close && walker.is_some_and(|walker| walker.speed > 0.0))
             || {
                 let views = perception.view(fighter, std::iter::once(fighter).chain(living()));
                 spells

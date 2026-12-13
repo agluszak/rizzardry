@@ -323,11 +323,12 @@ fn effect_line(names: &super::names::ActorNames, effect: crate::game::hits::Effe
 
 /// What a cast or an item use tells the player. Retail's own strings for
 /// these are not mapped yet; the wording is plain.
-fn magic_lines(
+fn tell_magic(
     news: &crate::game::magic::casting::MagicNews,
     names: &super::names::ActorNames,
     spells: &crate::content::spells::SpellCatalog,
-) -> Vec<String> {
+    notices: &mut Notices,
+) {
     use crate::game::magic::Outcome;
     use crate::game::magic::casting::MagicNews;
     use crate::game::magic::may::Refusal;
@@ -348,23 +349,30 @@ fn magic_lines(
                 Refusal::NoTarget => "has no target in reach",
                 Refusal::PlayedBadly => "fails to play it",
             };
-            vec![format!("{} {why}.", name(*caster))]
+            notices.post(&format!("{} {why}.", name(*caster)));
         }
-        MagicNews::Landed { effects } => effects.iter().map(|&e| effect_line(e)).collect(),
-        MagicNews::Astray { caster } => vec![format!("{}'s spell goes astray!", name(*caster))],
+        MagicNews::Landed { effects } => {
+            for &effect in effects {
+                notices.post(&effect_line(effect));
+            }
+        }
+        MagicNews::Astray { caster } => {
+            notices.post(&format!("{}'s spell goes astray!", name(*caster)))
+        }
         MagicNews::Done(report) => {
             let spell = &spells[report.spell].name;
-            let mut lines = vec![match &report.item {
+            notices.post(&match &report.item {
                 Some(item) => format!("{} uses {item}.", name(report.caster)),
                 None => format!("{} casts {spell} ({}).", name(report.caster), report.power),
-            }];
+            });
             match report.outcome {
-                Outcome::Fizzled => lines.push("The spell fizzles.".into()),
-                Outcome::Backfired => lines.push("The spell backfires!".into()),
+                Outcome::Fizzled => notices.post("The spell fizzles."),
+                Outcome::Backfired => notices.post("The spell backfires!"),
                 Outcome::Cast => {}
             }
-            lines.extend(report.effect.map(effect_line));
-            lines
+            if let Some(effect) = report.effect {
+                notices.post(&effect_line(effect));
+            }
         }
     }
 }
@@ -373,7 +381,7 @@ fn magic_lines(
 /// Retail `AdjustFactionDisposition`'s notice: "%s standing %s." with the
 /// faction's name (`g_faction_name_ids`, whose two spare factions reuse the
 /// first name) and whether it worsened or improved.
-fn faction_line(news: &FactionNews, string: &impl Fn(usize) -> String) -> String {
+fn faction_line(news: &FactionNews, strings: &GameStrings) -> String {
     const NAMES: usize = 0x5a1;
     const WORSENED: usize = 0x245;
     const IMPROVED: usize = 0x246;
@@ -382,9 +390,9 @@ fn faction_line(news: &FactionNews, string: &impl Fn(usize) -> String) -> String
         Ok(faction @ 0..=18) => NAMES + faction,
         _ => NAMES,
     };
-    string(CHANGED).replacen("%s", &string(name), 1).replacen(
+    strings.get(CHANGED).replacen("%s", strings.get(name), 1).replacen(
         "%s",
-        &string(if news.improved { IMPROVED } else { WORSENED }),
+        strings.get(if news.improved { IMPROVED } else { WORSENED }),
         1,
     )
 }
@@ -454,9 +462,7 @@ fn post_magic(
 ) {
     let spells = &content.spells;
     for news in magic.read() {
-        for line in magic_lines(news, &names, spells) {
-            notices.post(&line);
-        }
+        tell_magic(news, &names, spells, &mut notices);
     }
 }
 
@@ -485,9 +491,8 @@ fn post_factions(
     strings: GameStrings,
     mut notices: Notices,
 ) {
-    let string = |index| strings.get(index).to_owned();
     for news in factions.read() {
-        notices.post(&faction_line(news, &string));
+        notices.post(&faction_line(news, &strings));
     }
 }
 
@@ -662,7 +667,7 @@ fn post_locks(
             | LockNews::Trapped { .. }
             | LockNews::NotInCombat
             | LockNews::Tumbler { .. }
-            | LockNews::Inspected { .. }
+            | LockNews::Inspected
             | LockNews::ComponentDisarmed { .. } => continue,
         };
         notices.post(&text);

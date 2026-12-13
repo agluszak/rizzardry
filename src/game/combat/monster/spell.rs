@@ -76,7 +76,7 @@ impl Spells<'_, '_> {
         let aim = aims[rng.below(aims.len() as u32) as usize];
         let power = power(rng, budget, spell);
         let choice = MagicChoice { castable: Source::Monster(spell.id), power, aim };
-        Some(Attempt::Cast { choice, at_foes: spell.aimed_at_enemies() })
+        Some(Attempt::Cast(choice))
     }
 }
 

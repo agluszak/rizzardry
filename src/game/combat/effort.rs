@@ -82,7 +82,6 @@ mod tests {
                 scale: 1.0,
                 radius: 1.0,
                 eye_height: 1.0,
-                speed: 1.0,
             },
         };
         let mut spawn = || world.spawn((Vitals::full(10, 100), body.clone())).id();

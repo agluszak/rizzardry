@@ -37,7 +37,7 @@ pub enum Attempt {
     Hold,
     Guard(Entity),
     Breathe(Entity),
-    Cast { choice: MagicChoice, at_foes: bool },
+    Cast(MagicChoice),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +105,7 @@ pub(super) fn act(
         Option<&LureInfluence>,
     )>,
     arms: Query<&Arms>,
+    spells: crate::game::magic::castable::SpellSources,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
@@ -114,91 +115,91 @@ pub(super) fn act(
         news.write(CombatNews::Interrupted { actor, interrupt });
     };
     let stopped = if conditions.has(Condition::Nauseated) && rng.below(100) < 25 {
-        Interrupt::Nauseated
+        Some(Interrupt::Nauseated)
     } else if conditions.has(Condition::Webbed) {
         if rng.below(100) < attributes[Attribute::Strength] / 3 {
             conditions.lift(Condition::Webbed);
-            Interrupt::Freed
+            Some(Interrupt::Freed)
         } else {
-            Interrupt::Webbed
+            Some(Interrupt::Webbed)
         }
     } else if conditions.has(Condition::Blind)
         && !traits.has(Trait::EffectiveWhileBlind)
         && rng.below(100) < 20
     {
-        Interrupt::Blinded
+        Some(Interrupt::Blinded)
     } else if conditions.has(Condition::Insane) && rng.below(100) < 80 {
         if !berserk && rng.below(100) < 40 {
             commands.run_system_cached_with(turn_on_friends, actor);
             return Ok(());
         }
-        Interrupt::Insane { fit: rng.below(3) as u8 }
+        Some(Interrupt::Insane { fit: rng.below(3) as u8 })
     } else if conditions.has(Condition::Afraid)
         && !matches!(action, Attempt::Retreat(Conduct::Flee))
         && rng.below(100) < 25
     {
-        Interrupt::Afraid
+        Some(Interrupt::Afraid)
     } else {
-        if monster && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
-            commands.entity(actor).insert(Fleeing);
-            commands.run_system_cached_with(retreat, (actor, Conduct::Flee, true));
-        } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
-            tell(Interrupt::Lured);
-            commands.run_system_cached_with(follow_lure, actor);
-        } else if conditions.has(Condition::Turncoat) && member {
-            commands.run_system_cached_with(
-                strike_with,
-                (actor, Fights { waits: false, berserk: false }, false),
-            );
-        } else {
-            let at_foes = matches!(
-                action,
-                Attempt::Strike(_) | Attempt::Breathe(_) | Attempt::Cast { at_foes: true, .. }
-            );
-            if conditions.has(Condition::Turncoat) && at_foes {
-                tell(Interrupt::Turncoat);
-            }
-            match action {
-                Attempt::Strike(fights) => {
-                    commands.run_system_cached_with(strike_with, (actor, fights, false))
-                }
-                Attempt::Retreat(conduct) => {
-                    commands.run_system_cached_with(retreat, (actor, conduct, false));
-                }
-                Attempt::Hold => {
-                    commands.entity(actor).insert(Waited);
-                    super::turn::finish(&mut commands, actor);
-                    effort::exert(&mut commands, actor, Effort::Wait);
-                }
-                Attempt::Guard(ward) => {
-                    let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
-                    super::turn::finish(&mut commands, actor);
-                    commands.run_system_cached(super::turn::pause);
-                    commands
-                        .entity(actor)
-                        .insert((Guarding(ward), Interceptions { taken: 0, allowed }));
-                }
-                Attempt::Breathe(attack) => {
-                    commands.run_system_cached_with(breathe, (actor, attack))
-                }
-                Attempt::Cast { choice, .. } => {
-                    super::turn::finish(&mut commands, actor);
-                    commands.run_system_cached(super::turn::pause);
-                    commands.trigger(Cast { caster: actor, choice, again: false });
-                }
-            }
-        }
-        return Ok(());
+        None
     };
-    tell(stopped);
-    if berserk && monster {
-        commands.run_system_cached_with(
-            strike_with,
-            (actor, Fights { waits: false, berserk: false }, false),
-        );
+    let default_strike = Fights { waits: false, berserk: false };
+    let turned = conditions.has(Condition::Turncoat);
+    let action = if let Some(interrupt) = stopped {
+        tell(interrupt);
+        if !(berserk && monster) {
+            super::turn::finish(&mut commands, actor);
+            commands.run_system_cached(super::turn::pause);
+            return Ok(());
+        }
+        Attempt::Strike(default_strike)
+    } else if monster && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
+        commands.entity(actor).insert(Fleeing);
+        commands.run_system_cached_with(retreat, (actor, Conduct::Flee, true));
+        return Ok(());
+    } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
+        tell(Interrupt::Lured);
+        commands.run_system_cached_with(follow_lure, actor);
+        return Ok(());
+    } else if turned && member {
+        Attempt::Strike(default_strike)
     } else {
-        super::turn::finish(&mut commands, actor);
-        commands.run_system_cached(super::turn::pause);
+        if turned
+            && match action {
+                Attempt::Strike(_) | Attempt::Breathe(_) => true,
+                Attempt::Cast(choice) => {
+                    spells.spell(choice.castable).is_some_and(|spell| spell.aimed_at_enemies())
+                }
+                _ => false,
+            }
+        {
+            tell(Interrupt::Turncoat);
+        }
+        action
+    };
+    match action {
+        Attempt::Strike(fights) => {
+            commands.run_system_cached_with(strike_with, (actor, fights, false))
+        }
+        Attempt::Retreat(conduct) => {
+            commands.run_system_cached_with(retreat, (actor, conduct, false));
+        }
+        Attempt::Hold => {
+            commands.entity(actor).insert(Waited);
+            super::turn::finish(&mut commands, actor);
+            effort::exert(&mut commands, actor, Effort::Wait);
+        }
+        Attempt::Guard(ward) => {
+            let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
+            super::turn::finish(&mut commands, actor);
+            commands.run_system_cached(super::turn::pause);
+            commands.entity(actor).insert((Guarding(ward), Interceptions { taken: 0, allowed }));
+        }
+        Attempt::Breathe(attack) => commands.run_system_cached_with(breathe, (actor, attack)),
+        Attempt::Cast(choice) => {
+            super::turn::finish(&mut commands, actor);
+            commands.run_system_cached(super::turn::pause);
+            commands.trigger(Cast { caster: actor, choice, again: false });
+        }
     }
     Ok(())
 }

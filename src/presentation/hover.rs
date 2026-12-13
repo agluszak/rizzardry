@@ -148,18 +148,10 @@ pub fn show_tooltip(
     };
     if let Ok((mut node, mut visible, children)) = shown.single_mut() {
         let desired = absolute(at, size);
-        if node.left != desired.left {
-            node.left = desired.left;
-        }
-        if node.top != desired.top {
-            node.top = desired.top;
-        }
-        if node.width != desired.width {
-            node.width = desired.width;
-        }
-        if node.height != desired.height {
-            node.height = desired.height;
-        }
+        node.reborrow().map_unchanged(|node| &mut node.left).set_if_neq(desired.left);
+        node.reborrow().map_unchanged(|node| &mut node.top).set_if_neq(desired.top);
+        node.reborrow().map_unchanged(|node| &mut node.width).set_if_neq(desired.width);
+        node.reborrow().map_unchanged(|node| &mut node.height).set_if_neq(desired.height);
         visible.set_if_neq(Visibility::Inherited);
         for child in children.iter() {
             if let Ok(mut label) = labels.get_mut(child)

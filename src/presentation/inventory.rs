@@ -430,12 +430,15 @@ impl Cell {
 
 #[derive(Component, Clone, Copy)]
 enum CellPart {
-    Picture,
-    Count,
     Unusable,
     Unidentified,
     Rim,
 }
+
+#[derive(Component, Default, Clone)]
+struct CellImage;
+#[derive(Component, Default, Clone)]
+struct CellCount;
 
 /// A cell's count: a stack above one, charges or shots; `?` for charges
 /// not yet identified.
@@ -574,6 +577,7 @@ fn cell_controls(cell: Cell, art: &InventoryArt) -> impl Scene {
     };
     let grid = !matches!(cell, Cell::Slot(_));
     let fill = art.fill.clone();
+    let font = art.font.clone();
     let node = absolute(area.min, size + 1.0);
     let rim = match cell {
         Cell::Slot(slot) => equipment_rim(slot) + 3,
@@ -592,9 +596,10 @@ fn cell_controls(cell: Cell, art: &InventoryArt) -> impl Scene {
             -- @picture(art.unusable.clone(),0,Vec2::ZERO)
             template(|_| Ok(CellPart::Unusable))
             -- @picture(default(),frame,at)
-            template(|_| Ok(CellPart::Picture))
-            -- @label(art.font.clone(),count_at,width)
-            template(|_| Ok(CellPart::Count))
+            CellImage
+            -- CellCount template(move |_| Ok(BitmapText {
+                font: font.clone(), at: count_at, width, justify: bevy::text::Justify::Right, ..default()
+            }))
             -- @picture(art.unidentified.clone(),0,Vec2::ZERO)
             template(|_| Ok(CellPart::Unidentified))
             -- @picture(art.highlights.clone(),rim,-Vec2::splat(2.0))
@@ -958,12 +963,15 @@ fn draw_cells(
     held: Items,
     pool_scroll: Option<Single<&bevy::ui_widgets::SliderValue, With<pool_scroll::PoolScroll>>>,
     cells: Query<(&Cell, &Children)>,
-    mut displays: Query<(
-        &CellPart,
-        &mut Visibility,
-        Option<&mut Picture>,
-        Option<&mut BitmapText>,
-    )>,
+    mut icons: Query<
+        (&mut Picture, &mut Visibility),
+        (With<CellImage>, Without<CellCount>, Without<CellPart>),
+    >,
+    mut counts: Query<
+        (&mut BitmapText, &mut Visibility),
+        (With<CellCount>, Without<CellImage>, Without<CellPart>),
+    >,
+    mut decorations: Query<(&CellPart, &mut Visibility), (Without<CellImage>, Without<CellCount>)>,
 ) {
     let (users, attributes, skills) = members.get(screen.member).unwrap();
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
@@ -977,42 +985,31 @@ fn draw_cells(
         let grid = !matches!(cell, Cell::Slot(_));
         let count = definition.and_then(|(i, d)| count_label(&held, i, d.quantity));
         for child in children.iter() {
-            let Ok((part, mut visible, picture, label)) = displays.get_mut(child) else { continue };
-            let show = match *part {
-                CellPart::Picture => definition.is_some(),
-                CellPart::Count => count.is_some(),
-                CellPart::Unusable => {
-                    grid && definition.is_some_and(|(_, d)| !d.admits(users, attributes, skills))
-                }
-                CellPart::Unidentified => definition
-                    .is_some_and(|(i, _)| held.known(i).is_some_and(|known| !known.identified)),
-                CellPart::Rim => !grid && definition.is_some(),
-            };
-            visible.set_if_neq(visible_if(show));
-            match *part {
-                CellPart::Picture => {
-                    if let Some((_, definition)) = definition
-                        && let Some(mut picture) = picture
-                    {
-                        show_sheet(
-                            &mut picture,
-                            &assets,
-                            crate::content::paths::retail(&definition.image),
-                        );
+            if let Ok((part, mut visible)) = decorations.get_mut(child) {
+                visible.set_if_neq(visible_if(match *part {
+                    CellPart::Unusable => {
+                        grid && definition
+                            .is_some_and(|(_, d)| !d.admits(users, attributes, skills))
                     }
+                    CellPart::Unidentified => definition
+                        .is_some_and(|(i, _)| held.known(i).is_some_and(|known| !known.identified)),
+                    CellPart::Rim => !grid && definition.is_some(),
+                }));
+            } else if let Ok((mut icon, mut visible)) = icons.get_mut(child) {
+                visible.set_if_neq(visible_if(definition.is_some()));
+                if let Some((_, definition)) = definition {
+                    show_sheet(
+                        &mut icon,
+                        &assets,
+                        crate::content::paths::retail(&definition.image),
+                    );
                 }
-                CellPart::Count => {
-                    if let Some(mut label) = label {
-                        if label.justify != bevy::text::Justify::Right {
-                            label.justify = bevy::text::Justify::Right;
-                        }
-                        let value = count.as_deref().unwrap_or_default();
-                        if label.value != value {
-                            label.value = value.to_owned();
-                        }
-                    }
+            } else if let Ok((mut label, mut visible)) = counts.get_mut(child) {
+                visible.set_if_neq(visible_if(count.is_some()));
+                let value = count.as_deref().unwrap_or_default();
+                if label.value != value {
+                    label.value = value.to_owned();
                 }
-                _ => {}
             }
         }
     }
@@ -1123,13 +1120,12 @@ pub fn follow_held(
     scale: Res<UiScale>,
     assets: Res<AssetServer>,
     sheets: Res<Assets<SpriteSheet>>,
-    content: If<Res<Catalogs>>,
+    _content: If<Res<Catalogs>>,
     mut picture: Single<(&mut ImageNode, &mut Node, &mut Visibility), With<HeldPicture>>,
-    mut loading: Local<Option<(String, Handle<SpriteSheet>)>>,
+    mut loading: Local<Handle<SpriteSheet>>,
 ) {
     let (image, node, visibility) = &mut *picture;
-    let catalog = &content.items;
-    let definition = held.held(*party).and_then(|item| held.id(item)).map(|id| &catalog[id]);
+    let definition = held.held(*party).and_then(|item| held.definition(item));
     let cursor = pointers
         .iter()
         .find(|(id, _)| **id == PointerId::Mouse)
@@ -1139,13 +1135,9 @@ pub fn follow_held(
         visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    if loading.as_ref().is_none_or(|(path, _)| *path != definition.image) {
-        let handle = assets.load(crate::content::paths::retail(&definition.image));
-        *loading = Some((definition.image.clone(), handle));
-    }
-    let Some((_, handle)) = &*loading else { return };
+    *loading = assets.load(crate::content::paths::retail(&definition.image));
     let Some((picture, frame)) =
-        sheets.get(handle).and_then(|s| Some((s.images.first()?, s.frames.first()?)))
+        sheets.get(&*loading).and_then(|s| Some((s.images.first()?, s.frames.first()?)))
     else {
         return;
     };

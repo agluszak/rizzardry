@@ -17,8 +17,7 @@ use crate::content::spells::{
     Amount, Boost, Pulse, Pulsing, SpellDefinition, SpellId, Spread, WhileLaid,
 };
 use crate::game::data::Catalogs;
-use crate::game::hits::definitions::{Rows, row};
-use crate::game::hits::effects::Strike;
+use crate::game::hits::definitions::row;
 use crate::game::magic::{Strength, power};
 use crate::game::party::roster::PartyMember;
 
@@ -81,7 +80,7 @@ pub struct CombatOnly;
 #[derive(Component, Debug)]
 pub struct Pulses {
     pub pulse: Pulse,
-    pub strike: Strike,
+    pub strength: Strength,
 }
 
 /// What Guardian Angel can still absorb, rolled as it was laid.
@@ -310,9 +309,7 @@ impl Laying<'_, '_> {
             } else {
                 power::strength(0, laid.power, laid.boost, definition)
             };
-            let rows = Rows::Pulse(laid.spell);
-            let strike = Strike::new(rows, strength, None);
-            spell.insert(Pulses { pulse, strike });
+            spell.insert(Pulses { pulse, strength });
         }
         if row(definition).is_some_and(|row| row.absorbs) {
             spell.insert(Absorbs(absorbs));
@@ -358,11 +355,15 @@ impl Laying<'_, '_> {
     /// less the cloud's own level.
     pub fn purify(&mut self, bearer: Entity, strength: u32) {
         for entity in entities(&self.bearers, bearer) {
-            let cloud = self.pulses.get(entity).expect("a spell laid");
-            if let Some(cloud) = cloud.filter(|cloud| cloud.pulse.on == Pulsing::Bearer)
-                && let (_, Some(mut turns), _) = self.spells.get_mut(entity).expect("a spell laid")
+            if self
+                .pulses
+                .get(entity)
+                .expect("a spell laid")
+                .is_some_and(|cloud| cloud.pulse.on == Pulsing::Bearer)
+                && let (laid, Some(mut turns), _) =
+                    self.spells.get_mut(entity).expect("a spell laid")
             {
-                let level = cloud.strike.rows.spell().map_or(0, |id| self.content.spells[id].level);
+                let level = self.content.spells[laid.spell].level;
                 turns.wear(entity, strength.saturating_sub(level), &mut self.commands);
             }
         }

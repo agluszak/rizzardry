@@ -35,6 +35,7 @@ pub struct Newborn {
     pub conditions: crate::game::characters::Conditions,
     /// Stamina already spent by a companion returning to their world body.
     pub retained_stamina: Option<u32>,
+    speed: f32,
     frame: crate::game::actors::Frame,
     pub feet: Vec3,
     pub yaw: f32,
@@ -68,11 +69,13 @@ impl Newborn {
     ) -> Self {
         let max_hp = rng.roll(kind.hit_points).max(1);
         let max_stamina = rng.roll(kind.stamina);
-        let body = ScaledBody::new(body, rng.below(1000));
+        let scaled = ScaledBody::new(body, rng.below(1000));
+        let speed = body.movement_rate * scaled.scale;
         Newborn {
-            monster: Monster { placement: None, species, body },
+            monster: Monster { placement: None, species, body: scaled },
             conditions: default(),
             retained_stamina: None,
+            speed,
             frame: crate::game::actors::Frame { health: max_hp, stamina: max_stamina },
             feet,
             yaw,
@@ -111,9 +114,6 @@ pub struct ScaledBody {
     pub radius: f32,
     /// Its eyes above its feet (its scaled target height).
     pub eye_height: f32,
-    /// How fast it walks, in metres a second; 0 for those that do not
-    /// (retail's navigator scales speed with size, `Navigator::SetScale`).
-    pub speed: f32,
 }
 
 impl ScaledBody {
@@ -124,7 +124,6 @@ impl ScaledBody {
             scale,
             radius: definition.fight_radius * scale,
             eye_height: definition.target_height * scale,
-            speed: definition.movement_rate * scale,
         }
     }
 }
@@ -273,14 +272,13 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
 
 /// Make a monster an actor of its level: standing at its feet and facing
 /// its heading, in its group, and a walker if it walks.
-pub(crate) fn embody(
+fn embody(
     entity: &mut EntityCommands,
     root: Entity,
-    (feet, yaw, body): (Vec3, f32, ScaledBody),
+    (feet, yaw, radius, speed): (Vec3, f32, f32, f32),
     (group, kind): (Option<Entity>, &crate::content::species::Species),
     (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
 ) {
-    let ScaledBody { radius, speed, .. } = body;
     entity.insert((
         Transform::from_translation(feet + Vec3::Y * super::navigation::float_height(speed))
             .with_rotation(Quat::from_rotation_y(yaw)),
@@ -395,7 +393,7 @@ impl Newborn {
         content: &Catalogs,
         navigation: (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
     ) -> EntityCommands<'a> {
-        let Self { monster, conditions, retained_stamina, frame, feet, yaw, script } = self;
+        let Self { monster, conditions, retained_stamina, speed, frame, feet, yaw, script } = self;
         let mut vitals = crate::game::characters::Vitals::full(frame.health, frame.stamina);
         if let Some(current) = retained_stamina {
             vitals.stamina.current = current.min(frame.stamina);
@@ -411,7 +409,7 @@ impl Newborn {
         if let Some(script) = script {
             entity.insert((super::bidden::Script(script), super::bidden::Home(feet)));
         }
-        embody(&mut entity, root, (feet, yaw, body), (group, kind), navigation);
+        embody(&mut entity, root, (feet, yaw, body.radius, speed), (group, kind), navigation);
         entity
     }
 }

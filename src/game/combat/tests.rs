@@ -118,7 +118,7 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
             Monster {
                 placement: None,
                 species: 0,
-                body: ScaledBody { scale: 1.0, radius: 0.5, eye_height: 1.0, speed: 1.0 },
+                body: ScaledBody { scale: 1.0, radius: 0.5, eye_height: 1.0 },
             },
             Vitals::full(20, 100),
             crate::game::actors::Frame { health: 20, stamina: 100 },
@@ -746,7 +746,6 @@ fn a_group_whose_spell_reaches_the_party_opens_a_fight() {
             .entity_mut(foe)
             .remove::<Combatant>()
             .insert(Walker { speed: 0.0, float_height: 0.0 });
-        world.get_mut::<Monster>(foe).unwrap().body.speed = 0.0;
         caster(world, foe, spells);
         world.despawn(fight);
         refresh(world);

@@ -88,11 +88,7 @@ fn leave_fight(
     grouped: Query<&crate::game::world::identify::GroupMember>,
     making_out: Query<(), With<super::monster::sight::MakesOutParty>>,
     reinforcing: Query<(), With<super::monster::sight::Reinforces>>,
-    bodies: Query<(
-        &Vitals,
-        crate::game::world::hostility::Allegiances,
-        crate::game::world::hostility::StandingBody,
-    )>,
+    bodies: Query<(&Vitals, crate::game::world::hostility::StandingBody)>,
     eyesight: super::monster::sight::Eyesight,
 ) -> Result<Vec<Entity>> {
     let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
@@ -103,8 +99,8 @@ fn leave_fight(
         other != m
             && alive(other)
             && crate::game::world::hostility::between(
-                body(m).2.standing(&sides),
-                body(other).2.standing(&sides),
+                body(m).1.standing(&sides),
+                body(other).1.standing(&sides),
             ) == Stance::Hostile
     };
     let sees_foe = |m: Entity| {
@@ -118,7 +114,7 @@ fn leave_fight(
     for group in fought {
         let Ok(group_members) = groups.get(group) else { continue };
         let fellows = || group_members.iter().filter(|&m| combatants.contains(&m) && alive(m));
-        let Some(side) = fellows().next().map(|m| sides.own(&body(m).1)) else {
+        let Some(side) = fellows().next().map(|m| body(m).1.own(&sides)) else {
             going.push(group);
             continue;
         };
@@ -196,7 +192,7 @@ fn pulse_clouds(
     In(fight): In<Entity>,
     mut commands: Commands,
     fights: Query<Option<&Combatants>>,
-    pulsing: Query<(&LaidOn, &Pulses)>,
+    pulsing: Query<(&LaidOn, &crate::game::actors::Enchantment, &Pulses)>,
     content: Res<crate::game::data::Catalogs>,
     vitals: Query<&Vitals>,
     party: Single<(Entity, &Position, &PartyRoster)>,
@@ -207,9 +203,10 @@ fn pulse_clouds(
     let alive = |body: Entity| vitals.get(body).is_ok_and(|vitals| !vitals.is_dead());
     // The party's first, then each monster's, in the order clouds pulse.
     let mut order: Vec<_> = pulsing.iter().collect();
-    order.sort_by_key(|(on, pulses)| (on.0 != party, pulses.pulse.order));
-    for (&LaidOn(bearer), Pulses { pulse, strike, .. }) in order {
-        if strike.rows.effects(&content).is_empty() {
+    order.sort_by_key(|(on, _, pulses)| (on.0 != party, pulses.pulse.order));
+    for (&LaidOn(bearer), laid, Pulses { pulse, strength }) in order {
+        let rows = crate::game::hits::definitions::Rows::Pulse(laid.spell);
+        if rows.effects(&content).is_empty() {
             continue;
         }
         let victims = if pulse.on == Pulsing::AroundParty {
@@ -223,7 +220,7 @@ fn pulse_clouds(
         } else {
             (combatants.contains(&bearer) && alive(bearer)).then_some(bearer).into_iter().collect()
         };
-        let strike = *strike;
+        let strike = crate::game::hits::effects::Strike::new(rows, *strength, None);
         commands.queue(move |world: &mut World| -> Result {
             let effects = crate::game::hits::resolve(world, strike, victims)?;
             if let Some(mut round) = world.get_mut::<Round>(fight) {
