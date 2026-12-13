@@ -415,43 +415,6 @@ pub(super) fn crush(
     }
 }
 
-/// Something the story does once a named device of the level has stopped
-/// moving (retail's watches on a prop's animation).
-#[derive(Component, Debug)]
-pub struct Stilled {
-    device: String,
-    rows: super::story::Rows,
-    /// It has been seen moving, or waited a moment for it to start.
-    moved: bool,
-}
-
-pub(super) fn still(
-    mut waits: Query<(Entity, &mut Stilled)>,
-    names: Single<&DeviceNames, Without<SetAside>>,
-    motions: Query<&PropMotion>,
-    mut commands: Commands,
-) {
-    for (wait, mut stilled) in &mut waits {
-        let motion = names.named(&stilled.device).and_then(|device| motions.get(device).ok());
-        if motion.is_some_and(|motion| motion.frame != motion.target) {
-            stilled.moved = true;
-        } else if stilled.moved {
-            commands.spawn(Due::now(std::mem::take(&mut stilled.rows)));
-            commands.entity(wait).despawn();
-        } else {
-            // What sets it moving befalls in this same tick.
-            stilled.moved = true;
-        }
-    }
-}
-
-/// A watch on a device begins.
-impl Stilled {
-    pub(super) fn new(device: String, rows: super::story::Rows) -> Self {
-        Self { device, rows, moved: false }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::story::Consequence;

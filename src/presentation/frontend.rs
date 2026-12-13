@@ -654,7 +654,7 @@ fn activate(
             else {
                 return Ok(());
             };
-            let (points, forced, allotted) = spent;
+            let (_, _, allotted) = spent;
             let choices = session.choices;
             let (race, gender, profession) = (birth.race, birth.gender, calling.profession);
             let conceive = |race, gender, profession| {
@@ -743,17 +743,23 @@ fn activate(
                     commands.trigger(Introduce { draft, identity });
                     Ok(())
                 }
-                Action::Attribute(a, up) => {
-                    let may = if up {
-                        may_raise_attribute((points, forced, allotted), abilities, a)
-                    } else {
-                        allotted.attributes[a] > 0
+                Action::Attribute(_, up) | Action::Skill(_, up) => {
+                    let (what, refusal) = match action {
+                        Action::Attribute(a, _) => (
+                            Allotment::Attribute(a),
+                            "Attribute minimum, allocation limit or point budget reached.",
+                        ),
+                        Action::Skill(s, _) => (
+                            Allotment::Skill(s),
+                            "Skills allow five allocated points each, within a pool of fifteen.",
+                        ),
+                        _ => unreachable!(),
                     };
-                    if may {
-                        commands.trigger(Allot { draft, what: Allotment::Attribute(a), up });
+                    if what.allowed(up, spent, (abilities, training, usable)) {
+                        commands.trigger(Allot { draft, what, up });
                         Ok(())
                     } else {
-                        Err("Attribute minimum, allocation limit or point budget reached.")
+                        Err(refusal)
                     }
                 }
                 Action::ResetAttributes => {
@@ -775,19 +781,6 @@ fn activate(
                         }
                     }
                     Ok(())
-                }
-                Action::Skill(s, up) => {
-                    let may = if up {
-                        may_raise_skill((points, allotted), (training, usable), s)
-                    } else {
-                        allotted.skills[s] > 0
-                    };
-                    if may {
-                        commands.trigger(Allot { draft, what: Allotment::Skill(s), up });
-                        Ok(())
-                    } else {
-                        Err("Skills allow five allocated points each, within a pool of fifteen.")
-                    }
                 }
                 _ => Ok(()),
             };
@@ -839,7 +832,6 @@ fn skills_done(spent: (&Points, &Allotted), sheet: (&Training, &UsableSkills)) -
     !EnumSet::<Skill>::all().iter().any(|s| may_raise_skill(spent, sheet, s))
 }
 
-#[allow(clippy::type_complexity)]
 fn commit_creation(
     mut sessions: Query<(Entity, &mut Creation), With<FinishPending>>,
     inputs: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,

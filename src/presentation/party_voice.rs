@@ -464,7 +464,7 @@ pub(super) fn play_device_remarks(
                 .or_else(|| npc_scripts.scripts.get(&npc))
                 .and_then(|script| scripts.get(script))
                 .and_then(|script| script.quotes.get(usize::from(event)))
-                .and_then(|quote| quote.text.first().map(String::as_str))
+                .and_then(|quote| quote.text.first().map(AsRef::as_ref))
         } else if let Some(quotes) = &remark.quotes {
             let table = tables.get(quotes);
             if table.is_none()

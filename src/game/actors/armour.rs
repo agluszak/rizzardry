@@ -153,7 +153,6 @@ fn about(vitals: &Vitals, conditions: &Conditions) -> bool {
 const WORN: [ArmourPart; 2] = [ArmourPart::Shield, ArmourPart::MagicItems];
 
 /// Build the sheet breakdown and the combat totals from the same inputs.
-#[allow(clippy::type_complexity)]
 fn protection(
     mut actors: Query<(
         Entity,

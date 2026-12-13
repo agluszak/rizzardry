@@ -24,7 +24,6 @@ use bevy::prelude::*;
 
 /// Charm and Mindread are cast at the living body of the one the party is
 /// talking with, in the level played.
-#[allow(clippy::type_complexity)]
 pub(super) fn mark(
     In(aim): In<Aim>,
     conversation: Option<Single<&Conversation>>,

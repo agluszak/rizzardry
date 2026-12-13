@@ -141,7 +141,6 @@ pub fn look(
 
 /// Whether each monster stands with the fight follows where it and the
 /// hostiles fighting stand.
-#[allow(clippy::type_complexity)]
 pub fn reinforce(
     sides: Sides,
     monsters: Query<(Entity, &Temper, Has<InPartyView>, Has<Reinforces>), With<Monster>>,

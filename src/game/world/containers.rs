@@ -28,7 +28,6 @@ pub struct Container(pub Option<usize>);
 /// their gold goes to the party, a lone item to the hand, and the lid moves;
 /// several are looked through, the lid opening first if it is shut. One
 /// already being looked through does nothing.
-#[allow(clippy::type_complexity)]
 pub(crate) fn open(
     In((entity, doing, animation)): In<(Entity, Doing, Animation)>,
     mut containers: Query<(&mut Container, &PropMotion, Has<DeviceAttempt>)>,

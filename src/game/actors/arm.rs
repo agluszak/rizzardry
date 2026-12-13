@@ -211,7 +211,6 @@ fn strength_divisor(weapon: Option<&ItemDefinition>, slot: WeaponSlot, bonus: bo
 
 /// Keep the shared hand figures until their inputs change. The two hands
 /// are one calculation: each can use the other's weapon or ammunition.
-#[allow(clippy::type_complexity)]
 fn write_hands(
     mut members: Query<(
         Entity,

@@ -65,7 +65,6 @@ fn alert_factions(
 /// A group not hostile whose kind has a hostility radius turns hostile when
 /// one of its fighters makes out the party and the nearest is within the
 /// radius.
-#[allow(clippy::type_complexity)]
 fn turn_by_radius(
     sides: Sides,
     groups: Query<(Entity, &GroupMembers, &LevelOwned), With<MonsterGroup>>,
@@ -156,7 +155,6 @@ fn come_in_provoked(
 /// party looks at it: each fighter as it would deliberate, at itself and
 /// the living members, weighing its slots at enemies that may be cast, if
 /// it casts, and its breath if it is ready.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn look_to_open(
     InMut(joined): InMut<EntityHashSet>,
     sides: Sides,
@@ -255,7 +253,6 @@ fn look_to_open(
 /// view, not of a kind that keeps hidden, stands within extreme reach
 /// (`MonsterGroupHasRenderableMember`). A neutral group comes when one of
 /// its fighters stands with the fight (`ShouldMonsterGroupEnterCombat`).
-#[allow(clippy::type_complexity)]
 fn join(
     InMut(joined): InMut<EntityHashSet>,
     sides: Sides,

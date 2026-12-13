@@ -340,7 +340,6 @@ pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
 fn purchase(
     In(q): In<Quote>,
     pricing: Pricing,

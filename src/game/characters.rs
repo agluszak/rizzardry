@@ -1116,7 +1116,6 @@ pub struct Settled;
 /// One whose health ran out dies: one with the trait cheats it
 /// ([`Vitals::cheats_death`]) in whatever fight is on; anyone else loses
 /// what lasted on them, keeps the side they died on, and is [`Dead`].
-#[allow(clippy::type_complexity)]
 pub fn fall(
     fell: On<Fell>,
     mut commands: Commands,

@@ -60,7 +60,6 @@ impl ItemDefinition {
 /// to the pool when the pack is full, and the party is told what they lack
 /// for it (retail `UnequipUnusableItems`, run whenever a character's
 /// attributes or skills are rebuilt).
-#[allow(clippy::type_complexity)]
 fn shed_unusable(
     members: Query<
         (Entity, (&Calling, &Birth, &Identity), &Attributes, &Skills),
@@ -1146,7 +1145,6 @@ fn loads(items: &Items, gun: Entity, ammo: Entity) -> bool {
 
 /// The hand meets something a member carries: a slot they wear in, or one
 /// of their pack.
-#[allow(clippy::too_many_arguments)]
 fn carry(
     member: Entity,
     party: Entity,
@@ -1395,7 +1393,6 @@ pub struct Merge {
     pub onto: Entity,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn merge(
     event: On<Merge>,
     party: Single<Entity, With<Party>>,

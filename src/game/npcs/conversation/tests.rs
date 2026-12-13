@@ -40,7 +40,7 @@ struct Scene {
 /// record says, and a party of one with 500 gold.
 fn scene(definition: NpcDefinition) -> Scene {
     let mut quotes: Vec<Quote> =
-        (0..=0x76).map(|n| Quote { text: vec![format!("q{n}")], ..default() }).collect();
+        (0..=0x76).map(|n| Quote { text: vec![format!("q{n}").into()], ..default() }).collect();
     let topic = |word: &str| DialogueOp::Keywords(vec![word.to_owned()]);
     quotes[usize::from(SWORD)].operations =
         vec![topic("sword"), DialogueOp::Price { gold: 100, always: false }];
@@ -127,7 +127,7 @@ impl Scene {
         loop {
             let world = self.world();
             let line = world.query::<(Entity, &ConversationSpeech)>().iter(world).next();
-            let Some((speech, line)) = line.map(|(speech, line)| (speech, line.text.clone()))
+            let Some((speech, line)) = line.map(|(speech, line)| (speech, line.text.to_string()))
             else {
                 return heard;
             };
@@ -356,8 +356,12 @@ fn small_talk_that_offends_ends_it() {
 fn a_hostile_person_will_not_talk() {
     let mut scene = scene(NpcDefinition { disposition: 10, ..friend() });
     scene.begin();
-    let heard: Vec<_> =
-        scene.world().resource_mut::<Messages<NpcSpeech>>().drain().map(|line| line.text).collect();
+    let heard: Vec<_> = scene
+        .world()
+        .resource_mut::<Messages<NpcSpeech>>()
+        .drain()
+        .map(|line| line.text.to_string())
+        .collect();
     assert_eq!(heard, ["q24"]);
     assert_eq!(scene.conversation(), None);
 }

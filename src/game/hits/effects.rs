@@ -74,7 +74,6 @@ pub(super) fn land(
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
 fn land_row(
     (InRef(strike), In((victim, spec, previous)), InMut(report)): (
         InRef<Strike>,
@@ -320,7 +319,6 @@ fn land_row(
 /// shared slots, pool and purse apart from its members): what the living
 /// members have of spell points, the spells laid on the party, the pool
 /// that heat takes from, and the purse.
-#[allow(clippy::type_complexity)]
 pub(super) fn lands_on_party(
     (InRef(strike), InMut(report)): (InRef<Strike>, InMut<Impact>),
     party: Single<(Entity, &mut PartyInventory, &PartyRoster)>,

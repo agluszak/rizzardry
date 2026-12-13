@@ -452,7 +452,7 @@ pub(super) fn carry_on(
             let name = aliases.get(actor).ok().map(|alias| alias.name);
             format!("{}_{quote:03}{letter}", def.voice_stem(name))
         });
-        let text = if token == "SOUND" && !q.alert { String::new() } else { text };
+        let text = if token == "SOUND" && !q.alert { Default::default() } else { text };
         if closing {
             speech.write(NpcSpeech { speaker: def.source_name.clone(), text: text.clone() });
         }

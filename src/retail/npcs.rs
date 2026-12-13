@@ -342,7 +342,7 @@ pub fn read_dialogue(data: &[u8]) -> Result<DialogueScript, LoadError> {
             let n = b.u8()?;
             for _ in 0..n {
                 let len = b.u16()? as usize;
-                text.push(wide(b.take(len * 2)?)?);
+                text.push(wide(b.take(len * 2)?)?.into());
             }
         }
         let count = u16_at(r, 9)? as usize;

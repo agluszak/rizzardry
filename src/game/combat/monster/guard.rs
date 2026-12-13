@@ -23,7 +23,6 @@ use crate::game::world::population::Temper;
 /// under 40 percent of their health); failing that, a wary kind holds back.
 /// Otherwise it strikes.
 #[derive(bevy::ecs::system::SystemParam)]
-#[allow(clippy::type_complexity)]
 pub(in crate::game::combat) struct Guards<'w, 's> {
     monsters: Query<
         'w,

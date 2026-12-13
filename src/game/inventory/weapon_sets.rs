@@ -56,7 +56,6 @@ pub struct SwapsWeaponSets {
 /// with the stored off hand while the stored main hand is empty stays (and
 /// likewise the off hand with the stored main hand), so the set in use
 /// still holds together.
-#[allow(clippy::type_complexity)]
 fn swap(
     swaps: On<SwapsWeaponSets>,
     members: Query<(&Identity, &Vitals)>,
@@ -136,7 +135,6 @@ pub struct SwapAllWeapons;
 /// the middle of an attack (`0x1f7`). A member's swap says how it went;
 /// everyone's swaps each quietly and says it once (`0x1ed`). What the
 /// fight's own swap left in use is the player's choice from then on.
-#[allow(clippy::too_many_arguments)]
 fn swap_as_asked(
     mut one: MessageReader<SwapWeapons>,
     mut all: MessageReader<SwapAllWeapons>,

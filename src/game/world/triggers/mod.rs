@@ -330,7 +330,6 @@ fn links_moving(
 /// even if the act then comes to nothing (retail `Run` undoes neither). A
 /// lock or trap in the way is confronted instead. A device that speaks for
 /// someone is the story's.
-#[allow(clippy::type_complexity)]
 fn activate(
     activate: On<Activate>,
     mut devices: Query<(

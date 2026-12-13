@@ -212,7 +212,7 @@ pub enum Gift {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Quote {
-    pub text: Vec<String>,
+    pub text: Vec<std::sync::Arc<str>>,
     pub operations: Vec<DialogueOp>,
     pub alert: bool,
 }

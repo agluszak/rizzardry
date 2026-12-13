@@ -140,7 +140,6 @@ pub(super) fn lure(
 /// order of their places in the level, each hostile monster not resisting a
 /// lure already, able to fight and not blind, within the far clip of its
 /// spot on every axis, with a clear line to it.
-#[allow(clippy::type_complexity)]
 pub fn calls(
     set: On<Add<Lure>>,
     sides: Sides,

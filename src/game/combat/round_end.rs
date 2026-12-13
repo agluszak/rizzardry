@@ -81,7 +81,6 @@ pub(super) fn end_the_round(world: &mut World, fight: Entity) -> Result {
 /// everyone leaves. A foe of its own a member sees is another fighting
 /// monster against it that its eyes make out, or the party, if a member
 /// stands against it and its eyes make the party out.
-#[allow(clippy::type_complexity)]
 fn leave_fight(
     In(fight): In<Entity>,
     fights: Query<Option<&Combatants>, With<Round>>,
@@ -242,7 +241,6 @@ fn pulse_clouds(
 /// closed in for two rounds; the living, the unconscious included, share
 /// its experience. Poison may have killed the last of the party as the
 /// round passed: that is their defeat, not a victory.
-#[allow(clippy::type_complexity)]
 fn judge_victory(
     (In(fight), InRef(leaving)): (In<Entity>, InRef<[Entity]>),
     mut fights: Query<(&mut Battle, &Round, &Spoils, &mut Pause, Option<&Combatants>)>,

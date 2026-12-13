@@ -41,7 +41,6 @@ pub(super) fn set(
 /// Return to Portal takes the party back to its caster's portal, entering
 /// the saved level as any travel does when it is another; a fizzle or
 /// backfire does nothing.
-#[allow(clippy::type_complexity)]
 pub(super) fn go_back(
     In((portal, report)): In<(Portal, Report)>,
     mut commands: Commands,

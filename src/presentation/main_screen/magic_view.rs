@@ -654,7 +654,6 @@ pub(super) fn follow_caster(
 
 /// Draw the view from the current state: realms and their points, the
 /// offers, the power pips and cost, or the chosen item.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_magic_view(
     mut commands: Commands,
     view: Single<(&mut MagicView, &MagicScroll, Option<&CastsAt>)>,
@@ -951,7 +950,6 @@ fn choose_realm(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn choose_row(
     click: On<Activate>,
     rows: Query<&Row>,

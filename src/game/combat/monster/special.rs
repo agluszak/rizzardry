@@ -37,7 +37,6 @@ pub(crate) fn ready(
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-#[allow(clippy::type_complexity)]
 pub(in crate::game::combat) struct Specials<'w, 's> {
     sides: Sides<'w, 's>,
     monsters: Query<

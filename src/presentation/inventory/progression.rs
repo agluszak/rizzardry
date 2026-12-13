@@ -7,8 +7,7 @@ use crate::content::spells::SpellId;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::draft::{
     Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Forced, Learning,
-    Pick, Picked, Points, Study, attributes_left, may_follow, may_raise_attribute, may_raise_skill,
-    skills_left, unfinished,
+    Pick, Picked, Points, Study, attributes_left, may_follow, skills_left, unfinished,
 };
 use crate::game::characters::{Birth, Calling, Identity, Training};
 use crate::game::data::Catalogs;
@@ -140,7 +139,6 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) {
         ))
         .observe(open);
 }
-#[allow(clippy::type_complexity)]
 fn offer(
     mut commands: Commands,
     screen: Option<Single<&InventoryScreen>>,
@@ -305,7 +303,6 @@ fn cancel(
     }
     commands.entity(event.context).despawn();
 }
-#[allow(clippy::type_complexity)]
 fn press(
     event: On<Activate>,
     mut commands: Commands,
@@ -365,7 +362,6 @@ fn press(
 /// go because the member changed meanwhile), the member's next level opens
 /// if one was accepted and they are ready for another; otherwise the screen
 /// closes.
-#[allow(clippy::type_complexity)]
 fn follow_draft(
     mut commands: Commands,
     mut editors: Query<(Entity, &mut Editor)>,
@@ -406,7 +402,6 @@ fn scroll_to_focus(
 /// Show the draft, read off its components and figures. It is redrawn only
 /// when the screen, the draft, the content or the strings change or its
 /// controls are new.
-#[allow(clippy::type_complexity)]
 fn refresh(
     mut commands: Commands,
     editor: Single<Ref<Editor>>,
@@ -500,14 +495,9 @@ fn refresh(
     }
     for (id, action, disabled, mut color) in &mut actions {
         let enabled = match *action {
-            Action::Allocate(Allotment::Attribute(a), true) => {
-                may_raise_attribute((&points, &forced, allotted), &abilities, a)
+            Action::Allocate(what, up) => {
+                what.allowed(up, (&points, &forced, allotted), (&abilities, training, &usable))
             }
-            Action::Allocate(Allotment::Attribute(a), false) => allotted.attributes[a] > 0,
-            Action::Allocate(Allotment::Skill(s), true) => {
-                may_raise_skill((&points, allotted), (training, &usable), s)
-            }
-            Action::Allocate(Allotment::Skill(s), false) => allotted.skills[s] > 0,
             Action::Spell(s) => {
                 picked.contains(s)
                     || budget.as_ref().is_some_and(|budget| study.may_pick(&plan, budget, s))

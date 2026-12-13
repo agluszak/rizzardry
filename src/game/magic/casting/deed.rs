@@ -36,7 +36,6 @@ use crate::game::world::triggers::LevelState;
 /// A spell is cast, and what comes of it happens: it is refused and nothing
 /// is spent; or it is aimed, its power settled, the one it is against
 /// provoked, rolled, paid for, and, unless it fizzled, let go as a deed.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn cast(
     cast: On<Cast>,
     spells: SpellSources,

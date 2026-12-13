@@ -126,7 +126,6 @@ fn settle_vitals(
 }
 
 /// What a body is fit for follows the worst that ails it, and its life.
-#[allow(clippy::type_complexity)]
 fn judge(
     bodies: Query<
         (Entity, &Vitals, &Conditions, Has<CanAct>, Has<CanFight>),

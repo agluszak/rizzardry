@@ -133,6 +133,24 @@ pub enum Allotment {
     Skill(Skill),
 }
 
+impl Allotment {
+    pub fn allowed(
+        self,
+        up: bool,
+        spent: (&Points, &Forced, &Allotted),
+        sheet: (&Abilities, &Training, &UsableSkills),
+    ) -> bool {
+        let (points, _, allotted) = spent;
+        let (abilities, training, usable) = sheet;
+        match (self, up) {
+            (Self::Attribute(a), true) => may_raise_attribute(spent, abilities, a),
+            (Self::Attribute(a), false) => allotted.attributes[a] > 0,
+            (Self::Skill(s), true) => may_raise_skill((points, allotted), (training, usable), s),
+            (Self::Skill(s), false) => allotted.skills[s] > 0,
+        }
+    }
+}
+
 /// A point is put into, or taken back from, an attribute or a skill.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Allot {
@@ -172,31 +190,19 @@ fn allot(
 ) -> Result {
     let (points, forced, mut allotted, mut abilities, mut training, usable) =
         drafts.get_mut(allot.draft)?;
-    match (allot.what, allot.up) {
-        (Allotment::Attribute(a), true) => {
-            if may_raise_attribute((points, forced, &allotted), &abilities, a) {
-                allotted.attributes[a] += 1;
-                abilities.0[a] += 1;
-            }
-        }
-        (Allotment::Attribute(a), false) => {
-            if allotted.attributes[a] > 0 {
-                allotted.attributes[a] -= 1;
-                abilities.0[a] -= 1;
-            }
-        }
-        (Allotment::Skill(s), true) => {
-            if may_raise_skill((points, &allotted), (&training, usable), s) {
-                allotted.skills[s] += 1;
-                training.0[s] += 1;
-            }
-        }
-        (Allotment::Skill(s), false) => {
-            if allotted.skills[s] > 0 {
-                allotted.skills[s] -= 1;
-                training.0[s] -= 1;
-            }
-        }
+    if !allot.what.allowed(allot.up, (points, forced, &allotted), (&abilities, &training, usable)) {
+        return Ok(());
+    }
+    let (bought, value) = match allot.what {
+        Allotment::Attribute(a) => (&mut allotted.attributes[a], &mut abilities.0[a]),
+        Allotment::Skill(s) => (&mut allotted.skills[s], &mut training.0[s]),
+    };
+    if allot.up {
+        *bought += 1;
+        *value += 1;
+    } else {
+        *bought -= 1;
+        *value -= 1;
     }
     Ok(())
 }
@@ -289,7 +295,6 @@ impl Advancement<'_, '_> {
 
 /// The draft of a member gaining a level: a copy of what they are, made to
 /// follow their profession.
-#[allow(clippy::type_complexity)]
 fn advance(
     advance: On<Advance>,
     eligibility: Advancement,
@@ -333,7 +338,6 @@ fn advance(
 /// the points, a new profession's skills and bonus skill raised to 5 for
 /// free, and its spellbook skills too once its caster level reaches 1; a
 /// pick more at caster level 1 or more.
-#[allow(clippy::type_complexity)]
 fn follow(
     follow: On<Follow>,
     drafts: Query<&Becomes>,
@@ -562,7 +566,6 @@ pub fn unfinished(
 /// level, the profession, the attributes, the skills, the picks left and the
 /// spells. Health, stamina, points and armour follow as figures do, with no
 /// healing; a Gadgeteer's omnigun follows the level. The draft is gone.
-#[allow(clippy::type_complexity)]
 fn accept(
     accept: On<Accept>,
     drafts: Query<(
@@ -601,7 +604,6 @@ fn accept(
 /// A draft whose member changed after it was made goes: what it was made
 /// from is no longer what they are. What its own acceptance wrote is older
 /// than any draft made after it.
-#[allow(clippy::type_complexity)]
 fn let_go_stale(
     drafts: Query<(Entity, &Becomes, Ref<Drafted>)>,
     members: Query<
@@ -771,7 +773,6 @@ pub fn reseed(
 /// (spells the game has, below the original's own), while picks are left;
 /// one picked is given back; with all picks spent, the earliest picked but
 /// the last gives way (retail `SelectSpell`).
-#[allow(clippy::type_complexity)]
 fn pick_first(
     pick: On<Pick>,
     mut drafts: Query<(&Calling, &SpellPicks, &mut Picked)>,

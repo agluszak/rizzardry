@@ -211,7 +211,6 @@ impl Plugin for NpcPlugin {
                 FixedUpdate,
                 (
                     scenes::pine.run_if(not(resource_exists::<crate::game::combat::Battle>)),
-                    devices::still,
                     devices::crush,
                 )
                     .run_if(crate::game::world::level::level_active),

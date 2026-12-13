@@ -219,7 +219,6 @@ fn activate(
 /// Show the journal's page. It is redrawn only when what it shows changes:
 /// the view's page or mode, the history, the difficulty, the factions, or
 /// the fact and string tables it reads.
-#[allow(clippy::too_many_arguments)]
 fn refresh(
     mut view: Single<&mut Journal>,
     (facts, difficulty, factions): (

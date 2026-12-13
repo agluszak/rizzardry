@@ -104,7 +104,6 @@ impl Interrupt {
 
 /// Ailments can replace or cancel an action before its effects begin.
 /// Each roll is made only if the corresponding condition applies.
-#[allow(clippy::type_complexity)]
 pub(super) fn act(
     In((actor, action)): In<(Entity, Attempt)>,
     mut commands: Commands,
@@ -217,7 +216,6 @@ pub(super) fn act(
 /// rest of the round, told, and strikes; finding nobody it loses the action
 /// in a fit, or, its eye missing one it could have struck, berserk all the
 /// same with nobody to strike.
-#[allow(clippy::type_complexity)]
 fn turn_on_friends(
     In(actor): In<Entity>,
     mut commands: Commands,
@@ -347,7 +345,6 @@ fn retreat(
 /// special-attack entry 30): a deed reaching whoever stands in its cone,
 /// whatever their side, or a summoning calling its group up; it costs its
 /// stamina, and a monster's cooldown starts.
-#[allow(clippy::type_complexity)]
 fn breathe(
     In((actor, breathes)): In<(Entity, Breathes)>,
     mut commands: Commands,

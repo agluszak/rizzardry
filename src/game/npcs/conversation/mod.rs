@@ -12,6 +12,7 @@ mod tests;
 mod topics;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
@@ -66,7 +67,7 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TranscriptLine {
-    Npc(String),
+    Npc(Arc<str>),
     Question(String),
     Reply(String),
     Reward(QuestReward),
@@ -93,7 +94,7 @@ pub struct TradeQuote {
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub struct NpcSpeech {
     pub speaker: String,
-    pub text: String,
+    pub text: Arc<str>,
 }
 
 /// A member has something to say about what was just said.
@@ -110,7 +111,7 @@ pub struct PartyRemark {
 #[derive(Component, Debug)]
 pub struct ConversationSpeech {
     pub voice: Option<String>,
-    pub text: String,
+    pub text: Arc<str>,
     pub alert: bool,
 }
 

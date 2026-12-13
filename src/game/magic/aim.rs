@@ -125,7 +125,6 @@ pub fn reaches(from: &Place, to: &Place, reach: f32, obstacles: &WorldObstacles)
 /// aim picks, a group's leader.
 #[derive(SystemParam)]
 pub struct Reaching<'w, 's> {
-    #[allow(clippy::type_complexity)]
     bodies: Query<
         'w,
         's,

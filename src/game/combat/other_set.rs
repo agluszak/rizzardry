@@ -66,7 +66,6 @@ pub(super) fn found(
 /// Turncoat holds, or with the fight's swap on, who has weapons to swap and
 /// no curse holding one in use, swaps and waits for their arms. One
 /// Turncoat holds who can strike nobody loses the action (interrupt 10).
-#[allow(clippy::type_complexity)]
 pub(super) fn nobody(
     In((actor, fights, evaded)): In<(Entity, Fights, bool)>,
     mut commands: Commands,

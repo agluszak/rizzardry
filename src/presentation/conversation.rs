@@ -352,7 +352,7 @@ fn project_text(
             .into(),
             Caption::Quote => {
                 let line = speaking.get(session).ok().and_then(|s| speech.get(s.line()).ok());
-                line.map(|line| line.text.clone()).unwrap_or_default()
+                line.map(|line| line.text.to_string()).unwrap_or_default()
             }
         };
         if text.value != value {

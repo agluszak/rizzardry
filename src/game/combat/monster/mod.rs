@@ -29,7 +29,6 @@ use crate::game::world::population::Temper;
 use crate::game::{characters::Vitals, rng::GameRng};
 
 /// Resolve conduct, special attacks, spells and ordinary actions in order.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn deliberate(
     In(monster): In<Entity>,
     fight: Single<Option<&Combatants>, With<Battle>>,

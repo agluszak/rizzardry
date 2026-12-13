@@ -175,7 +175,6 @@ impl Recruiter<'_, '_> {
 /// A companion leaves the party, wholly; the caller does not edit the
 /// formation. One who `stands` is left beside the party in a body of their
 /// own; the story may take someone with no body left behind.
-#[allow(clippy::type_complexity)]
 pub fn dismiss(
     In((person, stands)): In<(Entity, bool)>,
     party: Single<(&PartyRoster, &Position, &PartyBody), With<Party>>,

@@ -423,7 +423,7 @@ impl Consequence {
                     commands.spawn(devices::Crushing::new(low, high, spared, prize));
                 }
                 DeviceAct::WhenStill(device, rows) => {
-                    commands.spawn(devices::Stilled::new(device, rows));
+                    commands.spawn(Due { when: When::Still { device, watched: false }, rows });
                 }
                 row => commands.run_system_cached_with(devices::befalls_at_a_device, row),
             },
@@ -649,6 +649,7 @@ enum When {
     At(u64),
     After(Timer),
     Scene(super::scenes::Gate),
+    Still { device: String, watched: bool },
 }
 
 #[derive(Component, Debug)]
@@ -675,6 +676,8 @@ pub(super) fn come_due(
     talks: Query<(), With<Conversation>>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
+    motions: Query<&crate::game::world::props::PropMotion>,
+    names: Option<Single<&crate::game::world::triggers::DeviceNames, With<InPlay>>>,
     mut commands: Commands,
 ) {
     let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
@@ -693,6 +696,15 @@ pub(super) fn come_due(
                 }
                 When::Scene(gate) => {
                     gate.ready(!talks.is_empty(), battle.is_some(), time.delta(), holds)
+                }
+                When::Still { device, watched } => {
+                    let Some(names) = &names else { continue };
+                    let moving = names
+                        .named(device)
+                        .and_then(|id| motions.get(id).ok())
+                        .is_some_and(|motion| motion.frame != motion.target);
+                    let ready = std::mem::replace(watched, true) && !moving;
+                    (ready, ready)
                 }
             };
             if ready {

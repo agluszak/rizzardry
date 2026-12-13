@@ -238,7 +238,6 @@ pub fn recast(
 /// Once a deed of a cast has landed, its fallen burst ([`Bursts`]), then
 /// the strongest Eye for an Eye among its living victims may turn it back
 /// ([`TurnsBack`]): one moment, in that order.
-#[allow(clippy::type_complexity)]
 pub(super) fn follow_spell(
     landed: On<Landed>,
     deeds: Query<(&Deed, Option<&Bursts>, Option<&TurnsBack>), With<LetGo>>,

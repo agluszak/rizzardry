@@ -171,7 +171,6 @@ pub struct PartyMoveEnds;
 /// each member keeps their action with the chance the unspent share gives
 /// (spent counting half again when running), and pays stamina for the
 /// ground covered, by load, half again when diseased.
-#[allow(clippy::type_complexity)]
 pub(super) fn end_party_move(
     _: On<PartyMoveEnds>,
     mut commands: Commands,

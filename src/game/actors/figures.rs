@@ -36,7 +36,6 @@ pub(super) fn follow_calling(
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn attributes(
     laid: Laid,
     mut actors: Query<(Entity, &Abilities, &Conditions, &Traits, &Mastery, &mut Attributes)>,
@@ -62,7 +61,6 @@ pub(super) fn attributes(
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn skills(
     mut trained: Query<
         (&Training, &Calling, &Conditions, &mut Skills),
@@ -76,7 +74,6 @@ pub(super) fn skills(
 
 /// The skills one who trained may use (retail `IsCharacterSkillAvailable`)
 /// follow their calling, abilities, traits and the spells they know.
-#[allow(clippy::type_complexity)]
 pub(super) fn usable_skills(
     mut trained: Query<
         (&Calling, &Abilities, &Traits, &Repertoire, &mut UsableSkills),
@@ -95,7 +92,6 @@ pub(super) fn usable_skills(
 
 /// The most spell points each realm can hold, by the spells learned
 /// ([`crate::game::magic::max_points`]); what is spent stays spent.
-#[allow(clippy::type_complexity)]
 pub(super) fn spell_points(
     mut casters: Query<
         (&Repertoire, &Level, &Attributes, &Skills, &mut SpellPoints),
@@ -135,7 +131,6 @@ pub(super) fn maxima(
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn resistances(
     mut actors: Query<(
         Entity,
@@ -315,7 +310,6 @@ pub(super) fn initiative(
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn mending(
     mut actors: Query<(Entity, &Nature, &Traits, &Mastery, &mut Mending)>,
     changed: Query<(), Or<(Changed<Nature>, Changed<Traits>, Changed<Mastery>)>>,

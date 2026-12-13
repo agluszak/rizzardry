@@ -76,13 +76,11 @@ pub struct Means<'w, 's> {
         's,
         (&'static crate::game::actors::Level, &'static crate::game::world::population::SpellBudget),
     >,
-    #[allow(clippy::type_complexity)]
     casters: Query<
         'w,
         's,
         (Has<CanFight>, Has<PartyMember>, &'static Conditions, Has<KeepsAlchemy>, &'static Skills),
     >,
-    #[allow(clippy::type_complexity)]
     users: Query<
         'w,
         's,
@@ -165,42 +163,55 @@ impl Means<'_, '_> {
         choice: MagicChoice,
         spell: &SpellDefinition,
     ) -> Option<Refusal> {
-        let (learned, slot) = match choice.castable {
-            Source::Learned(spell)
-                if self.known.get(caster).is_ok_and(|known| known.0.contains(&spell)) =>
-            {
-                (true, false)
-            }
-            Source::Monster(spell)
-                if self
-                    .slots
-                    .get(caster)
-                    .is_ok_and(|slots| slots.0.iter().any(|&(id, _)| id == spell)) =>
-            {
-                (false, true)
-            }
-            Source::Item(_) => (false, false),
-            _ => return Some(Refusal::NoItem),
+        let source = choice.castable;
+        let known = match source {
+            Source::Learned(id) => self.known.get(caster).is_ok_and(|known| known.0.contains(&id)),
+            Source::Monster(id) => self
+                .slots
+                .get(caster)
+                .is_ok_and(|slots| slots.0.iter().any(|&(spell, _)| spell == id)),
+            Source::Item(_) => true,
         };
+        if !known {
+            return Some(Refusal::NoItem);
+        }
         let Ok((can_fight, member, conditions, natural, skills)) = self.casters.get(caster) else {
             return Some(Refusal::CannotAct);
         };
-        let keeps = natural || (member && skills[Skill::Alchemy] > 0);
-        let silenced = silenced(spell, conditions, keeps);
-        if slot {
-            return if !can_fight {
-                Some(Refusal::CannotAct)
-            } else if silenced {
-                Some(Refusal::Silenced)
-            } else if !resolvable(spell) {
-                Some(Refusal::Unsupported)
-            } else {
-                None
-            };
+        let monster = matches!(source, Source::Monster(_));
+        if !can_fight || (!monster && !member) {
+            return Some(Refusal::CannotAct);
         }
+        let silenced =
+            silenced(spell, conditions, natural || (member && skills[Skill::Alchemy] > 0));
         let context = self.context();
-        let suits = |repeats| {
-            may::suits(
+        match source {
+            Source::Learned(_) => {
+                if silenced {
+                    return Some(Refusal::Silenced);
+                }
+                if choice.power == 0 {
+                    return Some(Refusal::CannotUse);
+                }
+                if self.pools.get(caster).ok().is_none_or(|points| affordable(spell, points) == 0) {
+                    return Some(Refusal::NoSpellPoints);
+                }
+            }
+            Source::Monster(_) if silenced => return Some(Refusal::Silenced),
+            Source::Item(item) => {
+                if let Err(why) = self.item_refusal(caster, item, context, silenced) {
+                    return Some(why);
+                }
+            }
+            _ => {}
+        }
+        let repeats = matches!(source, Source::Learned(_))
+            && choice.power == power::AUTO
+            && spell.power == PowerChoice::ChosenOrRepeat;
+        if !resolvable(spell) {
+            Some(Refusal::Unsupported)
+        } else if !monster
+            && !may::suits(
                 spell,
                 context,
                 self.occasion.occupied(),
@@ -209,71 +220,45 @@ impl Means<'_, '_> {
                 self.occasion.unsteady(),
                 repeats,
             )
-        };
-        if learned {
-            let repeats = choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
-            return if !can_fight || !member {
-                Some(Refusal::CannotAct)
-            } else if silenced {
-                Some(Refusal::Silenced)
-            } else if choice.power == 0 {
-                Some(Refusal::CannotUse)
-            } else if self
-                .pools
-                .get(caster)
-                .ok()
-                .is_none_or(|points| affordable(spell, points) == 0)
-            {
-                Some(Refusal::NoSpellPoints)
-            } else if !resolvable(spell) {
-                Some(Refusal::Unsupported)
-            } else if !suits(repeats) {
-                Some(Refusal::WrongTime)
-            } else {
-                None
-            };
+        {
+            Some(Refusal::WrongTime)
+        } else {
+            None
         }
-        if !can_fight || !member {
-            return Some(Refusal::CannotAct);
-        }
-        let item = choice.castable.item().expect("an item source");
+    }
+
+    fn item_refusal(
+        &self,
+        caster: Entity,
+        item: Entity,
+        context: UseContext,
+        silenced: bool,
+    ) -> Result<(), Refusal> {
         let held = &self.held;
         let pooled = held.pooled(item);
         let there = (pooled || held.bearer(item) == Some(caster)) && held.id(item).is_some();
         let casts = held.casts(item).filter(|_| there);
-        let instrument = casts.is_some_and(|casts| casts.use_type == UseType::Instrument);
-        let worn = held.slot(item).is_some_and(|slot| slot.is_active());
-        let user = |definition: &crate::content::items::ItemDefinition| {
-            self.users.get(caster).is_ok_and(|(user, attributes, skills)| {
-                may::activates(definition, worn, user, attributes, skills)
-            })
-        };
         if pooled && context == UseContext::Combat {
-            Some(Refusal::CannotUse)
-        } else if conditions.has(Condition::Silenced)
-            && (instrument || !there)
-            && may::silence_stops(spell, keeps)
-        {
-            Some(Refusal::Silenced)
-        } else if !there {
-            Some(Refusal::NoItem)
-        } else if let Some(casts) = casts
-            && (casts.spell.expect("item casts a spell").power != 0
-                || matches!(casts.use_type, UseType::Instrument | UseType::Gadget))
-            && user(casts)
-        {
-            if held.charges(item) == Some(0) {
-                Some(Refusal::NoCharges)
-            } else if !resolvable(spell) {
-                Some(Refusal::Unsupported)
-            } else if !suits(false) {
-                Some(Refusal::WrongTime)
-            } else {
-                None
-            }
-        } else {
-            Some(Refusal::CannotUse)
+            return Err(Refusal::CannotUse);
         }
+        if silenced && (!there || casts.is_some_and(|item| item.use_type == UseType::Instrument)) {
+            return Err(Refusal::Silenced);
+        }
+        if !there {
+            return Err(Refusal::NoItem);
+        }
+        let casts = casts.ok_or(Refusal::CannotUse)?;
+        let worn = held.slot(item).is_some_and(|slot| slot.is_active());
+        let admissible = self.users.get(caster).is_ok_and(|(user, attributes, skills)| {
+            may::activates(casts, worn, user, attributes, skills)
+        });
+        if !admissible
+            || (casts.spell.expect("item casts a spell").power == 0
+                && !matches!(casts.use_type, UseType::Instrument | UseType::Gadget))
+        {
+            return Err(Refusal::CannotUse);
+        }
+        if held.charges(item) == Some(0) { Err(Refusal::NoCharges) } else { Ok(()) }
     }
 
     /// Its power and how it goes off (section 3).

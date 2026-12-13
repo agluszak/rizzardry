@@ -30,7 +30,7 @@ pub(super) fn sync_transcript(
             .transcript
             .iter()
             .map(|line| match line {
-                TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_str()), None),
+                TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_ref()), None),
                 TranscriptLine::Told(outcome) => (
                     std::borrow::Cow::Owned(match outcome {
                         Outcome::Traded => "Trade complete.".into(),

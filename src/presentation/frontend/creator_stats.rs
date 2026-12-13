@@ -458,7 +458,6 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn refresh(
     session: Single<Ref<Creation>>,
     drafts: Query<(

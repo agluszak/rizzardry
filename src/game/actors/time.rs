@@ -271,7 +271,6 @@ fn bite(
 /// Disease wears one who trained down ([`Vitals::sicken`]): a lasting
 /// condition, a point of an ability for good, or some of the most health or
 /// stamina. A slowing without end ends Haste.
-#[allow(clippy::type_complexity)]
 fn sicken(
     In(span): In<Span>,
     mut trained: Query<

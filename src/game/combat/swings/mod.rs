@@ -193,7 +193,6 @@ pub(super) fn begin(
 /// Search in hand order. Ordered actors prefer healthy targets within the
 /// party's reach and then the nearest; monsters weigh each viable mode
 /// equally, alongside waiting when allowed. Roll Stealth once per target.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn seek(
     In((actor, seeks, fellows, fights)): In<(Entity, Stance, bool, Fights)>,
     mut commands: Commands,
@@ -334,7 +333,6 @@ fn wait(In(actor): In<Entity>, mut commands: Commands) {
 /// stands with the party; charging when hurt; and acts again at twice the
 /// moment now, at most 100 (retail `SetUpMonsterTurn`). Anything else
 /// stands.
-#[allow(clippy::type_complexity)]
 fn close_in(
     In((actor, nearest)): In<(Entity, Option<Entity>)>,
     sides: Sides,
@@ -391,7 +389,6 @@ fn close_in(
 }
 
 /// Open one attack: provoke, check surprise, count swings and announce it.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn open(
     In((with, stance)): In<(Attack, Stance)>,
     mut commands: Commands,
@@ -505,7 +502,6 @@ fn swing(world: &mut World, attack: Attack, surprise: &mut Surprise, tally: &mut
     tell(world, attack, victim, fate, blow, answer, tally)
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn aim_swing(
     (In(attack), InMut(surprise)): (In<Attack>, InMut<Surprise>),
     mut bodies: ParamSet<(AimSwing, GuardSwing, Query<&mut Vitals>, Contact)>,
@@ -599,7 +595,6 @@ struct AimSwing<'w, 's> {
 }
 
 impl AimSwing<'_, '_> {
-    #[allow(clippy::too_many_arguments)]
     fn roll(
         &self,
         with: Attack,
@@ -701,7 +696,6 @@ struct GuardSwing<'w, 's> {
 }
 
 impl GuardSwing<'_, '_> {
-    #[allow(clippy::too_many_arguments)]
     fn intercept(
         &mut self,
         with: Attack,
@@ -800,7 +794,6 @@ struct Contact<'w, 's> {
 }
 
 impl Contact<'_, '_> {
-    #[allow(clippy::too_many_arguments)]
     fn roll(
         &self,
         with: Attack,
@@ -867,7 +860,6 @@ impl Contact<'_, '_> {
 /// section 7): the spell's dice rolled `count * power` times at the power the
 /// cloak had, less the attacker's own reduction, a deed at the attacker if
 /// it comes to anything.
-#[allow(clippy::type_complexity)]
 fn answer(
     In((with, victim, fate)): In<(Attack, Entity, Fate)>,
     arms: Query<&Arms>,
@@ -904,7 +896,6 @@ fn answer(
 /// point per 25 of its critical skill, one more with chance `(skill mod 25) /
 /// 25`) and the Knock Out chance (5 scaled by the level of one with the
 /// trait), each held to 100. A blow that does damage is a deed of its own.
-#[allow(clippy::type_complexity)]
 fn blow(
     In((with, victim, fate, place, surprise)): In<(Attack, Entity, Fate, usize, Surprise)>,
     mut commands: Commands,
@@ -1020,7 +1011,6 @@ fn tell(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pay_for_swing(
     In(with): In<Attack>,
     laid: Laid,

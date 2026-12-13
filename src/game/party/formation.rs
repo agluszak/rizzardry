@@ -214,7 +214,6 @@ pub fn quadrant(from: Vec3, yaw: f32, to: Vec3) -> Row {
 /// A member's seat follows what they are fit for: the dead, the missing
 /// and those their conditions keep from their place give it up, and take it
 /// back when they can stand in it again.
-#[allow(clippy::type_complexity)]
 pub fn keep_seat(
     members: Query<
         (

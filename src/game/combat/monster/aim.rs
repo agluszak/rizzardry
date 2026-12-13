@@ -59,7 +59,6 @@ impl Perception<'_, '_> {
 /// Score each affected body while evaluating a candidate. Only a viable
 /// proposal outlives that calculation; the list of affected bodies does not.
 #[derive(SystemParam)]
-#[allow(clippy::type_complexity)]
 pub(crate) struct Aiming<'w, 's> {
     sides: Sides<'w, 's>,
     bodies: Query<'w, 's, (&'static Vitals, &'static Conditions)>,

@@ -373,7 +373,6 @@ pub(super) fn refresh_selection_marks(
 }
 
 /// What the summary panel says of a candidate, line by line.
-#[allow(clippy::type_complexity)]
 fn summary_lines(
     (identity, birth, calling): (&Identity, &Birth, &Calling),
     (a, vitals, nature): (&Attributes, &Vitals, &Nature),
@@ -398,7 +397,6 @@ fn summary_lines(
 }
 
 /// Show the selected candidate and the session's messages.
-#[allow(clippy::type_complexity)]
 pub(super) fn refresh_selected(
     session: Single<&Creation>,
     candidates: Query<((&Identity, &Birth, &Calling), (&Attributes, &Vitals, &Nature))>,

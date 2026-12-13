@@ -414,7 +414,6 @@ pub fn settle_defeat(
 
 /// Settle a combat death once: news for anyone, spoils for a hostile
 /// with a worth, and credit to a party member who killed it.
-#[allow(clippy::type_complexity)]
 fn credit_death(
     died: On<Add<Dead>>,
     killed: Query<
@@ -476,7 +475,6 @@ pub fn stop_party_move(
 /// one once the last action's pause is over and nothing is in flight
 /// (retail `UpdateCombat`, `BeginCombatExecution`). Choosing the party's
 /// pace between rounds is taken here too.
-#[allow(clippy::type_complexity)]
 pub fn begin_round(
     mut commands: Commands,
     time: Res<Time>,
@@ -529,7 +527,6 @@ pub fn begin_round(
 /// who is given it. Two at the same moment go in the fight's order, the
 /// party's move first; members do not act before the party's move. When
 /// no moment is left the timeline is over and the round ends.
-#[allow(clippy::type_complexity)]
 fn next_moment(
     mut commands: Commands,
     fight: Option<

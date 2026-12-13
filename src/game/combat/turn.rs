@@ -163,7 +163,6 @@ pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
 #[derive(Event, Clone, Copy, Debug)]
 pub struct Accepts;
 
-#[allow(clippy::type_complexity)]
 fn accept(
     _: On<Accepts>,
     fight: Single<(&mut Battle, &mut Round, &mut PartyMove, Option<&super::Combatants>)>,
@@ -361,7 +360,6 @@ pub(super) fn take_turn(
 /// A breath at the foe chosen costs a fifth of their stamina; one who has no
 /// breath to take now, or whose foe is no longer fighting, alive and in the
 /// cone's reach, defends instead and is done.
-#[allow(clippy::type_complexity)]
 fn breathe_as_ordered(
     In((actor, target)): In<(Entity, Entity)>,
     mut commands: Commands,
