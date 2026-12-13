@@ -219,7 +219,6 @@ pub fn step_scrollbar(
         .observe(cancel_slider_drag)
         .observe(scroll_wheel)
         .id();
-    commands.entity(slider).insert(ScrollWheel(slider));
     commands.spawn((
         SliderThumb,
         UiTransform::from_scale(Vec2::new(1.0, -1.0)),
@@ -266,14 +265,20 @@ fn step_arrow(
 
 pub fn scroll_wheel(
     mut event: On<PointerScroll>,
-    targets: Query<&ScrollWheel>,
+    targets: Query<Option<&ScrollWheel>>,
+    sliders: Query<(), With<StepScrollbar>>,
     mut commands: Commands,
 ) {
-    if let Ok(target) = targets.get(event.entity)
+    let slider = if sliders.contains(event.entity) {
+        Some(event.entity)
+    } else {
+        targets.get(event.entity).ok().flatten().map(|target| target.0)
+    };
+    if let Some(slider) = slider
         && event.y != 0.0
     {
         commands.trigger(SetSliderValue {
-            entity: target.0,
+            entity: slider,
             change: SliderValueChange::RelativeStep(if event.y < 0.0 { 1.0 } else { -1.0 }),
         });
         event.propagate(false);

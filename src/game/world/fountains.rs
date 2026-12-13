@@ -21,7 +21,7 @@ pub(crate) struct Supply {
 
 #[derive(Debug)]
 struct Batch {
-    left: Option<u32>,
+    left: u32,
     refills_at: Option<u64>,
 }
 
@@ -36,17 +36,17 @@ pub(super) fn drink(
     mut outcomes: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
-    let mut supply = fountains.get_mut(device)?;
-    if supply.batch.as_ref().and_then(|b| b.refills_at).is_some_and(|at| at <= clock.ms) {
-        supply.batch = None;
-    }
-    let batch = supply.batch.get_or_insert(Batch { left: water.uses, refills_at: None });
-    if let Some(left) = &mut batch.left {
-        if *left == 0 {
+    if let Some(uses) = water.uses {
+        let mut supply = fountains.get_mut(device)?;
+        if supply.batch.as_ref().and_then(|b| b.refills_at).is_some_and(|at| at <= clock.ms) {
+            supply.batch = None;
+        }
+        let batch = supply.batch.get_or_insert(Batch { left: uses, refills_at: None });
+        if batch.left == 0 {
             doing.decline(&mut outcomes);
             return Ok(());
         }
-        *left -= 1;
+        batch.left -= 1;
         if batch.refills_at.is_none() {
             batch.refills_at = water.refills_after.map(|after| clock.ms + after);
         }

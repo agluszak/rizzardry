@@ -13,10 +13,11 @@ use rand::Rng;
 
 /// The party camera shaking (Whizzardry `ShakeSystem`).
 #[derive(Resource, Debug, Default)]
-pub struct CameraShake {
-    /// How long it lasts; none when the camera is still.
-    timer: Option<Timer>,
-    /// Metres.
+pub struct CameraShake(Option<Shake>);
+
+#[derive(Debug)]
+struct Shake {
+    timer: Timer,
     amplitude: f32,
     fade_out: bool,
 }
@@ -43,11 +44,11 @@ pub fn play_trigger_effects(
                 // strength. Whizzardry's reconstruction clamps the authored
                 // intensity so that it never matters, which looks like a
                 // min/max slip; here intensity / 250 scales the offset.
-                *shake = CameraShake {
-                    timer: Some(Timer::from_seconds(*seconds, TimerMode::Once)),
+                shake.0 = Some(Shake {
+                    timer: Timer::from_seconds(*seconds, TimerMode::Once),
                     amplitude: (intensity / 250.0).min(1.0) * 250.0 / UNITS_PER_METRE,
                     fade_out: *fade_out,
-                };
+                });
                 None
             }
             // Shown as notices.
@@ -153,16 +154,17 @@ pub fn shake_camera(
     mut camera: Single<&mut Transform, With<PartyCamera>>,
 ) {
     let rest = Vec3::Y * EYE_ABOVE_CENTRE;
-    if shake.timer.as_ref().is_none_or(Timer::is_finished) {
-        if camera.translation != rest {
-            camera.translation = rest;
+    if let Some(active) = &mut shake.0 {
+        if !active.timer.is_finished() {
+            let strength = if active.fade_out { active.timer.fraction_remaining() } else { 1.0 };
+            let offset = Vec3::from_array(std::array::from_fn(|_| rng.0.random_range(-1.0..1.0)));
+            camera.translation = rest + offset * active.amplitude * strength;
+            active.timer.tick(time.delta());
+            return;
         }
-        return;
+        shake.0 = None;
     }
-    let (amplitude, fade_out) = (shake.amplitude, shake.fade_out);
-    let Some(timer) = shake.timer.as_mut() else { return };
-    let strength = if fade_out { timer.fraction_remaining() } else { 1.0 };
-    let offset = Vec3::from_array(std::array::from_fn(|_| rng.0.random_range(-1.0..1.0)));
-    camera.translation = rest + offset * amplitude * strength;
-    timer.tick(time.delta());
+    if camera.translation != rest {
+        camera.translation = rest;
+    }
 }

@@ -161,7 +161,7 @@ enum Caption {
 struct TopicList;
 /// A topic available for the textbox.
 #[derive(Component)]
-struct TopicRow(String);
+struct TopicRow;
 
 #[derive(Component)]
 struct QuoteBubble;
@@ -513,16 +513,19 @@ fn paint_topic_text(
     inputs: Query<&EditableText, With<TopicInput>>,
     mut texts: Query<&mut BitmapText>,
 ) {
-    for (row, hovered, children) in &rows {
+    for (_, hovered, children) in &rows {
+        let Some(mut text) = children.first().and_then(|&child| texts.get_mut(child).ok()) else {
+            continue;
+        };
         let session = views.session();
         let selected =
-            inputs.iter().any(|text| text.value().to_string().eq_ignore_ascii_case(&row.0));
+            inputs.iter().any(|input| input.value().to_string().eq_ignore_ascii_case(&text.value));
         let name = if hovered.0 {
             "paletteyellow"
         } else if facts
             .topics
             .iter()
-            .any(|topic| topic.taught_in == Some(session) && topic.text == row.0)
+            .any(|topic| topic.taught_in == Some(session) && topic.text == text.value)
         {
             "palettegreen"
         } else if selected {
@@ -531,12 +534,8 @@ fn paint_topic_text(
             "palettebrown"
         };
         let palette = Some(assets.load(format!("retail://data/fonts/{name}.sti")));
-        for child in children.iter() {
-            if let Ok(mut text) = texts.get_mut(child)
-                && text.palette != palette
-            {
-                text.palette = palette.clone();
-            }
+        if text.palette != palette {
+            text.palette = palette;
         }
     }
 }
@@ -588,7 +587,8 @@ fn activate_row(
     choices: Query<&Choice>,
     questions: Query<&Asked>,
     rows: Query<&TradeRow>,
-    topics: Query<&TopicRow>,
+    topics: Query<&Children, With<TopicRow>>,
+    labels: Query<&BitmapText>,
     views: Query<(Entity, &ConversationView)>,
     mut inputs: Query<&mut EditableText, With<TopicInput>>,
     mut commands: Commands,
@@ -608,10 +608,12 @@ fn activate_row(
         commands.trigger(crate::game::npcs::conversation::Answer { conversation: view.0, reply });
     } else if let Ok(&TradeRow(source)) = rows.get(event.entity) {
         commands.queue(move |world: &mut World| select(world, root, source));
-    } else if let Ok(TopicRow(topic)) = topics.get(event.entity) {
+    } else if let Some(topic) =
+        topics.get(event.entity).ok().and_then(|children| labels.get(*children.first()?).ok())
+    {
         for mut input in &mut inputs {
             input.clear();
-            input.queue_edit(bevy::text::TextEdit::Insert(topic.clone().into()));
+            input.queue_edit(bevy::text::TextEdit::Insert(topic.value.clone().into()));
         }
     }
 }
@@ -745,7 +747,8 @@ fn sync_topic_rows(
     assets: Res<AssetServer>,
     facts: Res<StoryFacts>,
     lists: Query<(Entity, Option<&Children>), With<TopicRows>>,
-    rows: Query<&TopicRow>,
+    rows: Query<&Children, With<TopicRow>>,
+    labels: Query<&BitmapText>,
 ) {
     for (list, children) in &lists {
         let state = views.state();
@@ -764,7 +767,7 @@ fn sync_topic_rows(
             children,
             &topics,
             |text| *text,
-            |e| rows.get(e).ok().map(|row| row.0.as_str()),
+            |e| labels.get(*rows.get(e).ok()?.first()?).ok().map(|label| label.value.as_str()),
             |commands, existing, &text| {
                 existing.unwrap_or_else(|| {
                     let (entity, _) = row_button(
@@ -781,7 +784,7 @@ fn sync_topic_rows(
                             align_items: AlignItems::Center,
                             ..default()
                         },
-                        TopicRow(text.to_owned()),
+                        TopicRow,
                         bevy::picking::hover::Hovered::default(),
                     ));
                     entity

@@ -107,13 +107,12 @@ fn close_by_key(event: On<Start<CloseMagic>>, mut commands: Commands) {
 pub struct MagicView {
     pub caster: Entity,
     source_list: SourceList,
-    realm: Option<Realm>,
     choice: Option<DraftCast>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceList {
-    Learned,
+    Learned(Option<Realm>),
     Carried,
     Pool,
 }
@@ -128,7 +127,7 @@ struct DraftCast {
 
 impl MagicView {
     fn items(&self) -> bool {
-        self.source_list != SourceList::Learned
+        !matches!(self.source_list, SourceList::Learned(_))
     }
 
     /// Whether a portrait click now aims the spell rather than selects, for
@@ -315,8 +314,7 @@ fn spawn_view(
             TabGroup::modal(),
             MagicView {
                 caster,
-                source_list: if items { SourceList::Carried } else { SourceList::Learned },
-                realm: None,
+                source_list: if items { SourceList::Carried } else { SourceList::Learned(None) },
                 choice: None,
             },
             absolute(Vec2::ZERO, crate::presentation::screen_art::SCREEN),
@@ -589,10 +587,8 @@ impl Sources<'_, '_> {
                 (available, silenced)
             }
             Source::Learned(id)
-                if !view.items()
+                if matches!(view.source_list, SourceList::Learned(Some(realm)) if spell.realm == Some(realm))
                     && known.0.contains(&id)
-                    && view.realm.is_some()
-                    && view.realm == spell.realm
                     && (!restricted || suits) =>
             {
                 let silenced = silenced(
@@ -653,8 +649,14 @@ pub(super) fn follow_caster(
             use crate::game::world::interaction::{Action, DeviceAction};
             commands.trigger(DeviceAction { attempt, action: Action::ReleasePins(member) });
         }
-        *view =
-            MagicView { caster: member, source_list: view.source_list, realm: None, choice: None };
+        *view = MagicView {
+            caster: member,
+            source_list: match view.source_list {
+                SourceList::Learned(_) => SourceList::Learned(None),
+                items => items,
+            },
+            choice: None,
+        };
     }
     let unable = attempt.is_some() && !able.contains(view.caster);
     if unable || !fits(target, &occasion) {
@@ -699,12 +701,12 @@ pub(super) fn draw_magic_view(
     let (_, _, _, _, points, _) = sources.members.get(view.caster)?;
     // Realms: their points, the chosen one latched; the first with points
     // chosen when none is.
-    if !view.items() {
-        if view.realm.is_none() {
-            view.realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
+    if let SourceList::Learned(realm) = &mut view.source_list {
+        if realm.is_none() {
+            *realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
         }
         for (button, selected, entity, disabled) in &realms {
-            let wanted = view.realm == Some(button.0);
+            let wanted = *realm == Some(button.0);
             crate::presentation::retail_controls::set_selected(
                 &mut commands,
                 entity,
@@ -721,7 +723,7 @@ pub(super) fn draw_magic_view(
         let step = (time.elapsed_secs() / 0.05) as usize;
         for (icon, mut picture) in &mut icons {
             let index = icon.0 as usize;
-            let frame = if view.realm == Some(icon.0) {
+            let frame = if *realm == Some(icon.0) {
                 step % REALM_CYCLES[index]
             } else {
                 REALM_FRAMES[index]
@@ -940,7 +942,7 @@ fn toggle_pool(_: On<Activate>, mut view: Single<&mut MagicView>) {
     view.source_list = match view.source_list {
         SourceList::Carried => SourceList::Pool,
         SourceList::Pool => SourceList::Carried,
-        SourceList::Learned => return,
+        SourceList::Learned(_) => return,
     };
     view.choice = None;
 }
@@ -951,8 +953,10 @@ fn choose_realm(
     mut view: Single<&mut MagicView>,
 ) -> Result {
     let realm = realms.get(click.entity)?;
-    view.realm = Some(realm.0);
-    view.choice = None;
+    if let SourceList::Learned(selected) = &mut view.source_list {
+        *selected = Some(realm.0);
+        view.choice = None;
+    }
     Ok(())
 }
 

@@ -125,7 +125,12 @@ pub fn orbit_sun_and_moon(clock: Res<GameClock>, mut bodies: Query<(&Celestial, 
 
 /// Optional sky content belongs to presentation, including its loading lifetime.
 #[derive(Component, Debug)]
-pub struct LevelSky(pub Option<Handle<LevelGeometry>>);
+pub struct LevelSky(Handle<LevelGeometry>);
+
+#[derive(Component)]
+struct SkyRoot {
+    _geometry: Handle<LevelGeometry>,
+}
 
 /// Request an active level's sky as it becomes active; [`build_sky`] waits
 /// for it.
@@ -139,13 +144,11 @@ pub fn request_skies(
     let sky = crate::content::levels::LevelInfo::for_path(&level.path)
         .and_then(crate::content::levels::LevelInfo::sky_path)
         .map(|path| assets.load(crate::content::paths::retail(&path)));
-    commands.entity(add.entity).insert(LevelSky(sky));
+    if let Some(sky) = sky {
+        commands.entity(add.entity).insert(LevelSky(sky));
+    }
     Ok(())
 }
-
-/// The level's sky has been built (or it has none).
-#[derive(Component, Debug)]
-pub struct SkyBuilt;
 
 /// The render layer sky worlds are drawn on, by their own camera.
 pub const SKY_LAYER: usize = 1;
@@ -154,21 +157,23 @@ pub const SKY_LAYER: usize = 1;
 /// once it has loaded. Cosmetic: the level is played without waiting.
 pub fn build_sky(
     mut commands: Commands,
-    levels: Query<(Entity, &LevelSky), Without<SkyBuilt>>,
+    levels: Query<(Entity, &LevelSky)>,
     geometry: Res<Assets<LevelGeometry>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (root, level) in &levels {
-        let Some(sky) = &level.0 else {
-            commands.entity(root).insert(SkyBuilt);
-            continue;
-        };
-        let Some(sky) = geometry.get(sky) else { continue };
-        commands.entity(root).insert(SkyBuilt);
+        let Some(sky) = geometry.get(&level.0) else { continue };
+        commands.entity(root).remove::<LevelSky>();
         info!("sky ready: {} parts, {} props", sky.parts.len(), sky.props.len());
         let layer = RenderLayers::layer(SKY_LAYER);
         let sky_root = commands
-            .spawn((Name::new("Sky"), Transform::default(), Visibility::default(), ChildOf(root)))
+            .spawn((
+                Name::new("Sky"),
+                SkyRoot { _geometry: level.0.clone() },
+                Transform::default(),
+                Visibility::default(),
+                ChildOf(root),
+            ))
             .id();
         for part in &sky.parts {
             commands.spawn((

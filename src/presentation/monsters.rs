@@ -57,26 +57,26 @@ pub struct MonsterPlayback {
     playing: Option<(String, Stopwatch)>,
 }
 
-/// The hierarchy itself records which visual entities were successfully built.
-#[derive(Component, Debug)]
-pub struct ModelRoot;
-
 #[derive(Component, Debug)]
 pub struct ModelCycle(String);
 
 pub fn build_monster_instances(
     mut commands: Commands,
-    actors: Query<(Entity, &Monster, &MonsterVisual, Option<&Walker>), Without<MonsterPlayback>>,
+    actors: Query<(Entity, &Monster, &MonsterVisual, Option<&Walker>, Option<&Children>)>,
+    built: Query<(), With<MonsterPlayback>>,
     models: Res<Assets<MonsterModel>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (actor, monster, visual, walker) in &actors {
+    for (actor, monster, visual, walker, children) in &actors {
+        if children.is_some_and(|children| children.iter().any(|child| built.contains(child))) {
+            continue;
+        }
         let Some(model) = models.get(&visual.0) else { continue };
         // Retail models face -Z; after the Z mirror that is +Z, so turn them
         // to face the actor's forward (-Z). Feet are at the model's origin.
         let model_root = commands
             .spawn((
-                ModelRoot,
+                MonsterPlayback { playing: None },
                 Transform {
                     translation: Vec3::NEG_Y * walker.map_or(0.0, Walker::float_height),
                     rotation: Quat::from_rotation_y(std::f32::consts::PI),
@@ -118,7 +118,6 @@ pub fn build_monster_instances(
             }
         }
         commands.entity(actor).insert((
-            MonsterPlayback { playing: None },
             LightingSample::monster(),
             ActorLight::default(),
             Visibility::default(),
@@ -147,18 +146,19 @@ fn wanted_cycle(
 pub fn animate_monsters(
     mut commands: Commands,
     time: Res<Time<Virtual>>,
-    mut actors: Query<(
+    actors: Query<(
         (Entity, &crate::game::characters::Vitals, Option<&Cycle>),
         &MonsterVisual,
-        &mut MonsterPlayback,
         Option<&LinearVelocity>,
         &Children,
     )>,
     models: Res<Assets<MonsterModel>>,
-    roots: Query<&Children, With<ModelRoot>>,
+    mut roots: Query<(&mut MonsterPlayback, &Children)>,
     mut cycles: Query<(&ModelCycle, &mut MorphWeights, &mut Visibility)>,
 ) {
-    for ((actor, vitals, asked), visual, mut playback, velocity, children) in &mut actors {
+    for ((actor, vitals, asked), visual, velocity, roots_of_actor) in &actors {
+        let mut built = roots.iter_many_mut(roots_of_actor.iter()).matched();
+        let Some((mut playback, children)) = built.fetch_next() else { continue };
         let Some(model) = models.get(&visual.0) else { continue };
         // What the game asked for, unless the actor has died or its model
         // has no such cycle, which is over as soon as asked.
@@ -197,16 +197,13 @@ pub fn animate_monsters(
         let frames = cycle.frame_count as f32;
         let elapsed = played.tick(time.delta()).elapsed_secs() * cycle.frames_per_second;
         let frame = if once { elapsed.min(frames - 1.0) } else { elapsed % frames };
-        for root in roots.iter_many(children).matched() {
-            for child in root.iter() {
-                let Ok((cycle_name, mut weights, mut visibility)) = cycles.get_mut(child) else {
-                    continue;
-                };
-                let active = cycle_name.0 == name;
-                visibility.set_if_neq(visible_if(active));
-                if !active {
-                    continue;
-                }
+        for child in children.iter() {
+            let Ok((cycle_name, mut weights, mut visibility)) = cycles.get_mut(child) else {
+                continue;
+            };
+            let active = cycle_name.0 == name;
+            visibility.set_if_neq(visible_if(active));
+            if active {
                 cycle.write_weights(frame, weights.weights_mut());
             }
         }

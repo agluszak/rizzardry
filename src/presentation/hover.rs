@@ -17,14 +17,11 @@ use crate::presentation::screen_art::{BitmapText, absolute};
 /// pointer, and how long it has been (retail `highlighted_item`,
 /// `selected_item`).
 #[derive(Resource, Debug, Default)]
-pub struct Hover {
-    entity: Option<Entity>,
-    held: Stopwatch,
-}
+pub struct Hover(Option<(Entity, Stopwatch)>);
 
 impl Hover {
     pub fn entity(&self) -> Option<Entity> {
-        self.entity
+        self.0.as_ref().map(|(entity, _)| *entity)
     }
 }
 
@@ -46,10 +43,12 @@ pub fn hover(
         };
         wanted.then_some(hit.entity)
     });
-    if under != hovered.entity {
-        *hovered = Hover { entity: under, held: Stopwatch::new() };
+    if under != hovered.entity() {
+        hovered.0 = under.map(|entity| (entity, Stopwatch::new()));
     }
-    hovered.held.tick(time.delta());
+    if let Some((_, held)) = &mut hovered.0 {
+        held.tick(time.delta());
+    }
 }
 
 /// Retail's help box waits the tooltip delay, at most half a second.
@@ -100,8 +99,12 @@ pub fn show_tooltip(
     // Resolve the description from its real dependencies every time. The
     // retained label caches only rasterized text, never a target/cursor key.
     let wanted = (|| {
-        let (entity, at) =
-            hovered.entity.filter(|_| hovered.held.elapsed_secs() >= TOOLTIP_DELAY).zip(cursor)?;
+        let (entity, at) = hovered
+            .0
+            .as_ref()
+            .filter(|(_, held)| held.elapsed_secs() >= TOOLTIP_DELAY)
+            .map(|(entity, _)| *entity)
+            .zip(cursor)?;
         let target = interface.as_ref()?.logical_target_size()? / scale.0;
         let sheet = sheets.get(&*font)?;
         let text = if let Some(name) = items.name(entity, true) {

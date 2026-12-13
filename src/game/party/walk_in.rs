@@ -5,9 +5,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use super::body::PartyBody;
-use crate::content::level::{Arrival, LevelDefinition};
-use crate::game::world::level::InPlay;
-use crate::game::world::level::{Level, Travel, ask_travel};
+use crate::content::level::Arrival;
+use crate::game::world::level::{InPlay, PlayedLevel, Travel, ask_travel};
 use crate::game::world::props::pose;
 use crate::game::world::triggers::{LevelState, PartyMove};
 
@@ -25,11 +24,11 @@ pub struct PathFlight {
 pub fn move_party(
     mut commands: Commands,
     party: Single<(Entity, &mut PartyBody, &mut Position, &mut Transform, Has<PathFlight>)>,
-    levels: Single<(Entity, &Level, &mut LevelState, &PartyMove), With<InPlay>>,
-    geometry: Res<Assets<LevelDefinition>>,
+    levels: Single<(Entity, &mut LevelState, &PartyMove), With<InPlay>>,
+    level: PlayedLevel,
     mut travel: MessageWriter<Travel>,
 ) {
-    let (origin, level, mut state, pending) = levels.into_inner();
+    let (origin, mut state, pending) = levels.into_inner();
     let party_move = pending.clone();
     commands.entity(origin).remove::<PartyMove>();
     let (entity, mut body, mut position, mut transform, flying) = party.into_inner();
@@ -53,7 +52,9 @@ pub fn move_party(
         // flying through its trigger runs it again.
         PartyMove::Fly(_) if flying => {}
         PartyMove::Fly(path) => {
-            let camera = &geometry.get(&level.definition).unwrap().camera_paths[path];
+            let camera =
+                &level.of(origin).expect("camera path belongs to the played level").camera_paths
+                    [path];
             info!("flying camera path {}", camera.name);
             commands.entity(entity).insert(PathFlight { path, frame: 0.0 });
         }
@@ -65,7 +66,7 @@ pub fn move_party(
 pub fn fly_party(
     mut commands: Commands,
     time: Res<Time>,
-    level: crate::game::world::level::PlayedLevel,
+    level: PlayedLevel,
     party: Single<(
         Entity,
         &mut PathFlight,

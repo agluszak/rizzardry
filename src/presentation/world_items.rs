@@ -44,14 +44,14 @@ pub fn show_world_items(
 
 /// An item taken up, or thrown into hiding, is no longer shown in the world:
 /// its model and its light go.
-pub fn hide_taken_items(
+pub(super) fn hide_taken_items(
     taken: On<Remove<Lying>>,
-    visuals: Query<Entity, With<ItemVisual>>,
+    visuals: Query<(), With<ItemVisual>>,
     children: Query<&Children>,
     mut commands: Commands,
 ) {
     let item = taken.entity;
-    for visual in children.get(item).iter().flat_map(|children| children.iter()) {
+    for visual in children.get(item).into_iter().flat_map(|children| children.iter()) {
         if visuals.contains(visual) {
             commands.entity(visual).try_despawn();
         }
@@ -65,11 +65,15 @@ pub struct ItemVisual;
 
 pub(super) fn build_world_items(
     mut commands: Commands,
-    items: Query<(Entity, &ItemShown), (With<Lying>, Without<LightingSample>)>,
+    items: Query<(Entity, &ItemShown, Option<&Children>), With<Lying>>,
+    visuals: Query<(), With<ItemVisual>>,
     models: Res<Assets<ItemModel>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (entity, shown) in &items {
+    for (entity, shown, children) in &items {
+        if children.is_some_and(|children| children.iter().any(|child| visuals.contains(child))) {
+            continue;
+        }
         let Some(model) = models.get(&shown.0) else { continue };
         commands.entity(entity).insert((
             Visibility::default(),
