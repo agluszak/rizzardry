@@ -174,40 +174,36 @@ pub fn calls(
     let at = spot.translation;
     let far =
         level_assets.get(&level.definition).ok_or("the level played is loaded")?.view_distance();
-    let mut order: Vec<_> = monsters
-        .iter()
-        .filter(|(_, _, owner, ..)| owner.0 == root)
-        .map(|(entity, monster, ..)| (monster.placement.is_none(), monster.placement, entity))
-        .collect();
-    order.sort_unstable();
-    // Who resists a lure already is judged before those before this one go.
-    let mut tested = Vec::new();
-    for (_, _, monster) in order {
-        let (_, kind, _, pose, influence) = monsters.get(monster)?;
-        let (standing, can_fight, conditions, level, resistances, species, member) =
-            minds.get(monster)?;
-        let here = pose.translation();
-        let put_to_test = standing.stance(&sides) == Stance::Hostile
-            && !influence.is_some_and(|held| held.response == Response::Resisted)
-            && can_fight
-            && !conditions.has(Condition::Blind)
-            && (here - at).abs().max_element() <= far
-            && obstacles.clear(kind.eye(here), at);
-        if put_to_test {
-            let response = workings::lure_response(
-                &mut rng,
-                (level.0, resistances.realms[Realm::Mental]),
-                species.is_some_and(|kind| kind.0 == MonsterKind::Undead),
-                against,
-            );
-            tested.push((monster, response, member.and_then(|m| groups.get(m.0).ok())));
-        }
-    }
+    let mut candidates: Vec<_> =
+        monsters.iter().filter(|&(_, _, owner, ..)| owner.0 == root).collect();
+    candidates.sort_unstable_by_key(|&(entity, monster, ..)| {
+        (monster.placement.is_none(), monster.placement, entity)
+    });
+    // Inspect the old influence before its deferred despawn; the new
+    // influence is queued after all old lures are removed.
     for old in others.iter().filter(|&old| old != lure) {
         commands.entity(old).despawn();
     }
-    for (monster, response, group) in tested {
-        let group = group.filter(|_| battle.is_none());
+    for (monster, kind, _, pose, influence) in candidates {
+        let (standing, can_fight, conditions, level, resistances, species, member) =
+            minds.get(monster)?;
+        let here = pose.translation();
+        if standing.stance(&sides) != Stance::Hostile
+            || influence.is_some_and(|held| held.response == Response::Resisted)
+            || !can_fight
+            || conditions.has(Condition::Blind)
+            || (here - at).abs().max_element() > far
+            || !obstacles.clear(kind.eye(here), at)
+        {
+            continue;
+        }
+        let response = workings::lure_response(
+            &mut rng,
+            (level.0, resistances.realms[Realm::Mental]),
+            species.is_some_and(|kind| kind.0 == MonsterKind::Undead),
+            against,
+        );
+        let group = member.and_then(|m| groups.get(m.0).ok()).filter(|_| battle.is_none());
         for body in
             group.into_iter().flat_map(GroupMembers::iter).chain(group.is_none().then_some(monster))
         {

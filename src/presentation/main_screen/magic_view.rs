@@ -109,10 +109,14 @@ pub struct MagicView {
     pub items: bool,
     pool: bool,
     realm: Option<Realm>,
-    source: Option<Source>,
-    /// A chosen pip: power 1..=7, or [`AUTO_POWER`].
+    choice: Option<DraftCast>,
+}
+
+/// A power and a target only exist once there is a source to cast.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DraftCast {
+    source: Source,
     power: Option<u32>,
-    /// The party member a one-victim spell is aimed at, from a portrait.
     member: Option<Entity>,
 }
 
@@ -122,14 +126,18 @@ impl MagicView {
     /// cast at one party member, and none is chosen yet.
     pub(super) fn wants_member(&self, targeting: &SpellSources, at: Option<&CastsAt>) -> bool {
         at.and_then(CastsAt::attempt).is_none()
-            && self.member.is_none()
-            && self.source.is_some_and(|source| {
-                targeting.spell(source).map(|spell| spell.targeting) == Some(Targeting::Ally)
+            && self.choice.is_some_and(|choice| {
+                choice.member.is_none()
+                    && targeting
+                        .spell(choice.source)
+                        .is_some_and(|spell| spell.targeting == Targeting::Ally)
             })
     }
 
     pub fn aim_at(&mut self, member: Entity) {
-        self.member = Some(member);
+        if let Some(choice) = &mut self.choice {
+            choice.member = Some(member);
+        }
     }
 }
 
@@ -305,15 +313,7 @@ fn spawn_view(
         .insert((
             RestoreFocus(restore),
             TabGroup::modal(),
-            MagicView {
-                caster,
-                items,
-                pool: false,
-                realm: None,
-                source: None,
-                power: None,
-                member: None,
-            },
+            MagicView { caster, items, pool: false, realm: None, choice: None },
             absolute(Vec2::ZERO, crate::presentation::screen_art::SCREEN),
             GlobalZIndex(25),
             Pickable::IGNORE,
@@ -641,9 +641,7 @@ pub(super) fn follow_caster(
             items: view.items,
             pool: view.pool,
             realm: None,
-            source: None,
-            power: None,
-            member: None,
+            choice: None,
         };
     }
     let unable = attempt.is_some() && !able.contains(view.caster);
@@ -754,7 +752,7 @@ pub(super) fn draw_magic_view(
         }
         visibility.set_if_neq(visible_if(shown.is_some()));
     }
-    let chosen = |offer: &Offer| view.source.is_some_and(|source| source == offer.source);
+    let chosen = |offer: &Offer| view.choice.is_some_and(|choice| choice.source == offer.source);
     let palette = |i: usize, offer: &Offer| {
         if chosen(offer) {
             Some(art.blue.clone())
@@ -784,6 +782,7 @@ pub(super) fn draw_magic_view(
         label.reborrow().map_unchanged(|label| &mut label.palette).set_if_neq(colour);
     }
     let spell = offers.iter().find(|o| chosen(o)).map(|o| o.spell);
+    let power = view.choice.and_then(|choice| choice.power);
     // Pips: as many lit as the chosen power, rated by failure chance;
     // auto pips only where retail offers them.
     if !view.items {
@@ -807,7 +806,7 @@ pub(super) fn draw_magic_view(
                             trained.as_ref().map_or(0, |trained| trained.failure(spell, pip.0 + 1)),
                         )
                     };
-                    let lit = match view.power {
+                    let lit = match power {
                         Some(AUTO_POWER) => pip.0 >= 7,
                         Some(power) => pip.0 < 7 && pip.0 < power,
                         None => false,
@@ -826,7 +825,7 @@ pub(super) fn draw_magic_view(
                 picture.frame = frame;
             }
         }
-        let cost = match (spell, view.power) {
+        let cost = match (spell, power) {
             (Some(_), Some(AUTO_POWER)) => "?".to_owned(),
             (Some(spell), Some(power)) => spell.cost_at(power).to_string(),
             _ => String::new(),
@@ -838,8 +837,8 @@ pub(super) fn draw_magic_view(
         }
     } else {
         let icon = view
-            .source
-            .and_then(Source::item)
+            .choice
+            .and_then(|choice| choice.source.item())
             .and_then(|s| sources.held.id(s))
             .map(|id| &items[id]);
         for (mut picture, mut visibility) in &mut parts.p6() {
@@ -866,7 +865,7 @@ pub(super) fn draw_magic_view(
 /// power as soon as it is chosen (retail `SC:990-1002`).
 pub(super) fn commit_magic_choice(
     mut commands: Commands,
-    view: Single<(Entity, &mut MagicView, Option<&CastsAt>)>,
+    view: Single<(Entity, &MagicView, Option<&CastsAt>)>,
     (party, held): (
         Single<(Entity, &avian3d::prelude::Position, &PartyBody), With<PartyRoster>>,
         Items,
@@ -876,22 +875,16 @@ pub(super) fn commit_magic_choice(
     actors: crate::game::npcs::access::NpcActors,
     mut requests: MessageWriter<MagicRequest>,
 ) -> Result {
-    let (root, mut view, target) = view.into_inner();
-    let attempt = target.and_then(CastsAt::attempt);
-    let Some(source) = view.source else { return Ok(()) };
-    let Some(spell) = learned.spell(source) else {
-        return Ok(());
+    let (root, view, target) = *view;
+    let Some(DraftCast { source, power, member }) = view.choice else { return Ok(()) };
+    let Some(spell) = learned.spell(source) else { return Ok(()) };
+    let power = match (view.items, power, spell.power) {
+        (true, ..) | (false, None, PowerChoice::Fixed) => 1,
+        (false, None, PowerChoice::Maximum) => AUTO_POWER,
+        (false, Some(power), _) => power,
+        _ => return Ok(()),
     };
-    if !view.items && view.power.is_none() {
-        match spell.power {
-            PowerChoice::Maximum => view.power = Some(AUTO_POWER),
-            PowerChoice::Fixed => view.power = Some(1),
-            _ => {}
-        }
-    }
-    // An item casts at its own power.
-    let power = if view.items { Some(1) } else { view.power };
-    let Some(power) = power else { return Ok(()) };
+    let attempt = target.and_then(CastsAt::attempt);
     let aim = if let Some(relation) = target.filter(|t| !t.device) {
         let conversation = conversations.get(relation.target)?;
         let Some(body) = actors.active_body(conversation.conversation.actor) else {
@@ -913,7 +906,7 @@ pub(super) fn commit_magic_choice(
                 Some(item) => Aim::Item(item),
                 None => return Ok(()),
             },
-            Targeting::Ally => match view.member {
+            Targeting::Ally => match member {
                 Some(member) => Aim::Body(member),
                 None => return Ok(()),
             },
@@ -932,9 +925,7 @@ pub(super) fn commit_magic_choice(
 
 fn toggle_pool(_: On<Activate>, mut view: Single<&mut MagicView>) {
     view.pool = !view.pool;
-    view.source = None;
-    view.power = None;
-    view.member = None;
+    view.choice = None;
 }
 
 fn choose_realm(
@@ -944,9 +935,7 @@ fn choose_realm(
 ) -> Result {
     let realm = realms.get(click.entity)?;
     view.realm = Some(realm.0);
-    view.source = None;
-    view.power = None;
-    view.member = None;
+    view.choice = None;
     Ok(())
 }
 
@@ -964,9 +953,7 @@ fn choose_row(
         && sources.candidates(&view).any(|source| source == shown)
         && sources.offer(&view, shown, context).is_some_and(|offer| offer.available)
     {
-        view.source = Some(shown);
-        view.power = None;
-        view.member = None;
+        view.choice = Some(DraftCast { source: shown, power: None, member: None });
     }
     Ok(())
 }
@@ -977,12 +964,10 @@ fn choose_power(
     mut view: Single<&mut MagicView>,
 ) -> Result {
     let pip = pips.get(click.entity)?;
-    if view.source.is_none() {
-        return Ok(());
-    }
+    let Some(choice) = &mut view.choice else { return Ok(()) };
     let power = if pip.0 >= 7 { AUTO_POWER } else { (pip.0 + 1).min(MAX_POWER) };
     // Clicking the lit pip again takes the choice back.
-    view.power = if view.power == Some(power) { None } else { Some(power) };
+    choice.power = if choice.power == Some(power) { None } else { Some(power) };
     Ok(())
 }
 
