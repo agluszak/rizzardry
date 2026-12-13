@@ -401,20 +401,22 @@ pub(super) fn reconcile_rows<K: PartialEq, T>(
     commands: &mut Commands,
     parent: Entity,
     children: Option<&Children>,
-    rows: &[(K, T)],
+    rows: &[T],
+    key: impl Fn(&T) -> K,
     old: impl Fn(Entity) -> Option<K>,
-    mut render: impl FnMut(&mut Commands, Option<Entity>, &(K, T)) -> Entity,
+    mut render: impl FnMut(&mut Commands, Option<Entity>, &T) -> Entity,
 ) {
     let old: Vec<_> = children.into_iter().flatten().filter_map(|&e| Some((e, old(e)?))).collect();
-    for (entity, key) in &old {
-        if !rows.iter().any(|(wanted, _)| wanted == key) {
+    for (entity, previous) in &old {
+        if !rows.iter().any(|row| key(row) == *previous) {
             commands.entity(*entity).despawn();
         }
     }
     let ordered: Vec<_> = rows
         .iter()
         .map(|row| {
-            let entity = old.iter().find(|(_, key)| *key == row.0).map(|&(e, _)| e);
+            let wanted = key(row);
+            let entity = old.iter().find(|(_, previous)| *previous == wanted).map(|&(e, _)| e);
             render(commands, entity, row)
         })
         .collect();

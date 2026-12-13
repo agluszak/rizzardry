@@ -101,6 +101,29 @@ pub(super) fn button(
     ));
 }
 
+pub(super) fn navigation(
+    commands: &mut Commands,
+    parent: Entity,
+    sheet: Handle<SpriteSheet>,
+    reset: Option<Action>,
+    back: Option<Page>,
+    next: Action,
+) {
+    button(commands, parent, sheet.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
+    for (x, frame, action, inactive) in [
+        (508., 20, reset, 23),
+        (552., 12, back.map(Action::Page), 15),
+        (596., if next == Action::Finish { 16 } else { 8 }, Some(next), 0),
+    ] {
+        let at = Vec2::new(x, 450.);
+        if let Some(action) = action {
+            button(commands, parent, sheet.clone(), at, frame, action);
+        } else {
+            spawn_picture(commands, parent, sheet.clone(), inactive, at);
+        }
+    }
+}
+
 /// The creator's shared retail frame; each retained page owns its own controls.
 pub(super) fn frame(commands: &mut Commands, parent: Entity, assets: &AssetServer, page: Page) {
     let pieces: Handle<SpriteSheet> = assets.load("retail://data/char generation/cg_pieces.sti");
@@ -109,98 +132,46 @@ pub(super) fn frame(commands: &mut Commands, parent: Entity, assets: &AssetServe
     for (frame, x, y) in [(0, 195., 0.), (1, 0., 0.), (2, 10., 12.), (4, 0., 450.)] {
         spawn_picture(commands, parent, pieces.clone(), frame, Vec2::new(x, y));
     }
+    use bevy::text::Justify::{Center, Right};
     if page == Page::Identity {
         spawn_picture(commands, parent, pieces.clone(), 3, Vec2::new(5., 165.));
-    } else {
+    }
+    for y in [354., 388.].into_iter().filter(|_| !matches!(page, Page::Review | Page::Magic)) {
+        spawn_picture(commands, parent, pieces.clone(), 5, Vec2::new(143., y));
+    }
+    label(commands, parent, heading, Vec2::new(195., 14.), 445., Center, Value::Title(page));
+    let mut line = |x, y, width, justify, value| {
+        label(commands, parent, font.clone(), Vec2::new(x, y), width, justify, value)
+    };
+    if page != Page::Identity {
         for i in 0..3 {
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(5., 180. + i as f32 * 14.),
-                188.,
-                bevy::text::Justify::Center,
-                Value::Summary(i),
-            );
+            line(5., 180. + i as f32 * 14., 188., Center, Value::Summary(i));
         }
     }
-    label(
-        commands,
-        parent,
-        heading,
-        Vec2::new(195., 14.),
-        445.,
-        bevy::text::Justify::Center,
-        Value::Title(page),
-    );
     for i in 0..5 {
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(8., 280. + i as f32 * 11.),
-            180.,
-            bevy::text::Justify::Center,
-            Value::Help(page, i),
-        );
+        line(8., 280. + i as f32 * 11., 180., Center, Value::Help(page, i));
     }
-    if page == Page::Review {
-        for line in 0..3 {
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(8., 412. + line as f32 * 11.),
-                180.,
-                bevy::text::Justify::Center,
-                Value::Error(line),
-            );
+    match page {
+        Page::Review => {
+            for i in 0..3 {
+                line(8., 412. + i as f32 * 11., 180., Center, Value::Error(i));
+            }
         }
-    }
-    if page != Page::Review && page != Page::Magic {
-        for y in [354., 388.] {
-            spawn_picture(commands, parent, pieces.clone(), 5, Vec2::new(143., y));
+        Page::Magic => {}
+        _ => {
+            for i in 0..2 {
+                let dy = i as f32 * 11.;
+                line(8., 354. + dy, 130., Center, Value::LimitLabel(page, i));
+                line(8., 388. + dy, 130., Center, Value::TotalLabel(i));
+            }
+            line(145., 358., 45., Right, Value::Limit(page));
+            line(145., 392., 45., Right, Value::Total(page));
         }
-        for line in 0..2 {
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(8., 354. + line as f32 * 11.),
-                130.,
-                bevy::text::Justify::Center,
-                Value::LimitLabel(page, line),
-            );
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(8., 388. + line as f32 * 11.),
-                130.,
-                bevy::text::Justify::Center,
-                Value::TotalLabel(line),
-            );
-        }
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(145., 358.),
-            45.,
-            bevy::text::Justify::Right,
-            Value::Limit(page),
-        );
-        label(
-            commands,
-            parent,
-            font,
-            Vec2::new(145., 392.),
-            45.,
-            bevy::text::Justify::Right,
-            Value::Total(page),
-        );
     }
 }
+
+const PROFESSION_FRAMES: [usize; 15] = [10, 24, 8, 2, 16, 20, 12, 28, 6, 0, 18, 22, 4, 14, 26];
+const RACE_FRAMES: [usize; 11] = [8, 4, 12, 16, 14, 20, 0, 10, 2, 18, 6];
 
 pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServer) {
     let load = |path: &str| assets.load(crate::content::paths::sheet(path));
@@ -224,6 +195,9 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
     frame(commands, parent, assets, Page::Identity);
     spawn_picture(commands, parent, stats.clone(), 0, Vec2::new(195., 43.));
     use bevy::text::Justify::{Center, Left, Right};
+    let mut line = |x, y, width, justify, value| {
+        label(commands, parent, font.clone(), Vec2::new(x, y), width, justify, value);
+    };
     for (id, x, y, width, justify) in [
         (0x96, 424., 57., 195., Center),
         (0x87, 473., 169., 143., Left),
@@ -238,7 +212,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
         (0xb9, 221., 363., 202., Center),
         (0x87, 487., 420., 125., Left),
     ] {
-        label(commands, parent, font.clone(), Vec2::new(x, y), width, justify, Value::String(id));
+        line(x, y, width, justify, Value::String(id));
     }
     for (field, x, y, width) in [
         (Value::Remaining, 445., 169., 22.),
@@ -249,75 +223,32 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
         (Value::Capacity, 559., 285., 39.),
         (Value::SkillTotal, 454., 420., 22.),
     ] {
-        label(commands, parent, font.clone(), Vec2::new(x, y), width, Right, field);
+        line(x, y, width, Right, field);
     }
     for i in 0..7 {
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(224., 230. + i as f32 * 14.),
-            195.,
-            Left,
-            Value::Trait(i),
-        );
+        line(224., 230. + i as f32 * 14., 195., Left, Value::Trait(i));
     }
     for i in 0..5 {
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(441., 345. + i as f32 * 14.),
-            170.,
-            Left,
-            Value::ProfessionSkill(i),
-        );
+        line(441., 345. + i as f32 * 14., 170., Left, Value::ProfessionSkill(i));
     }
     for (i, attribute) in EnumSet::<Attribute>::all().iter().enumerate() {
         let y = 70. + 14. * i as f32;
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(425., y),
-            120.,
-            Left,
-            Value::String(0x274 + i),
-        );
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(546., y),
-            21.,
-            Right,
-            Value::Attribute(attribute),
-        );
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(586., y),
-            14.,
-            Right,
-            Value::Allocated(attribute),
-        );
-        button(
-            commands,
-            parent,
-            controls.clone(),
-            Vec2::new(570., y),
-            25,
-            Action::Attribute(attribute, false),
-        );
-        button(
-            commands,
-            parent,
-            controls.clone(),
-            Vec2::new(604., y),
-            30,
-            Action::Attribute(attribute, true),
-        );
+        line(425., y, 120., Left, Value::String(0x274 + i));
+        line(546., y, 21., Right, Value::Attribute(attribute));
+        line(586., y, 14., Right, Value::Allocated(attribute));
+    }
+    for (i, attribute) in EnumSet::<Attribute>::all().iter().enumerate() {
+        let y = 70. + 14. * i as f32;
+        for (x, frame, up) in [(570., 25, false), (604., 30, true)] {
+            button(
+                commands,
+                parent,
+                controls.clone(),
+                Vec2::new(x, y),
+                frame,
+                Action::Attribute(attribute, up),
+            );
+        }
     }
     for (i, (name, icon, left, right)) in [
         (Value::Profession, Icon::Profession, Action::Profession(-1), Action::Profession(1)),
@@ -352,15 +283,23 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
             ChildOf(parent),
         ));
     }
-    for (i, realm) in ["fire", "water", "air", "earth", "mental", "divine"].into_iter().enumerate()
+    for (i, (realm, file, frame)) in [
+        (Realm::Fire, "fire", 3),
+        (Realm::Water, "water", 8),
+        (Realm::Air, "air", 8),
+        (Realm::Earth, "earth", 1),
+        (Realm::Mental, "mental", 14),
+        (Realm::Divine, "divine", 11),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let x = 230. + (i / 2) as f32 * 63.;
         let y = 384. + (i % 2) as f32 * 26.;
-        let frame = [3, 8, 8, 1, 14, 11][i];
         spawn_picture(
             commands,
             parent,
-            load(&format!("spell casting/{realm}_realm")),
+            load(&format!("spell casting/{file}_realm")),
             frame,
             Vec2::new(x, y),
         );
@@ -371,16 +310,17 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
             Vec2::new(x + 22., y + 2.),
             33.,
             Center,
-            Value::Resistance(
-                [Realm::Fire, Realm::Water, Realm::Air, Realm::Earth, Realm::Mental, Realm::Divine]
-                    [i],
-            ),
+            Value::Resistance(realm),
         );
     }
-    button(commands, parent, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    button(commands, parent, bottom.clone(), Vec2::new(508., 450.), 20, Action::ResetAttributes);
-    spawn_picture(commands, parent, bottom.clone(), 15, Vec2::new(552., 450.));
-    button(commands, parent, bottom, Vec2::new(596., 450.), 8, Action::Page(Page::Skills));
+    navigation(
+        commands,
+        parent,
+        bottom,
+        Some(Action::ResetAttributes),
+        None,
+        Action::Page(Page::Skills),
+    );
     for (choice, y) in [
         (CreatorChoice::Profession, 57.),
         (CreatorChoice::Race, 108.),
@@ -404,7 +344,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
                     (
                         Action::ChooseProfession(profession),
                         crate::content::ui::PROFESSION_NAMES + index,
-                        [10, 24, 8, 2, 16, 20, 12, 28, 6, 0, 18, 22, 4, 14, 26][index],
+                        PROFESSION_FRAMES[index],
                         profession_icons.clone(),
                     )
                 })
@@ -416,7 +356,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
                     (
                         Action::ChooseRace(race),
                         crate::content::ui::RACE_NAMES + index,
-                        [8, 4, 12, 16, 14, 20, 0, 10, 2, 18, 6][index],
+                        RACE_FRAMES[index],
                         race_icons.clone(),
                     )
                 })
@@ -693,18 +633,14 @@ pub(super) fn refresh(
         let (sheet, frame) = match icon {
             Icon::Profession => {
                 if session.choices.profession {
-                    (
-                        &art.profession_icons,
-                        [10, 24, 8, 2, 16, 20, 12, 28, 6, 0, 18, 22, 4, 14, 26]
-                            [profession as usize],
-                    )
+                    (&art.profession_icons, PROFESSION_FRAMES[profession as usize])
                 } else {
                     (&art.base_icons, 2)
                 }
             }
             Icon::Race => {
                 if session.choices.race {
-                    (&art.race_icons, [8, 4, 12, 16, 14, 20, 0, 10, 2, 18, 6][race as usize])
+                    (&art.race_icons, RACE_FRAMES[race as usize])
                 } else {
                     (&art.base_icons, 0)
                 }

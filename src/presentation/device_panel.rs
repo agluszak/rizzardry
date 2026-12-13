@@ -323,14 +323,14 @@ fn sync_loot_rows(
                 && (focused == row || children.iter_descendants(row).any(|e| e == focused))
         })
     });
-    let wanted: Vec<_> = stacks.iter().map(|&id| (id, ())).collect();
     super::retail_controls::reconcile_rows(
         &mut commands,
         list,
         existing,
-        &wanted,
+        stacks,
+        |id| *id,
         id_of,
-        |commands, row, &(id, ())| {
+        |commands, row, &id| {
             row.unwrap_or_else(|| {
                 let row =
                     commands.spawn((LootRow(id), Node { column_gap: px(4), ..default() })).id();

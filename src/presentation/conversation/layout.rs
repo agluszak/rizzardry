@@ -450,49 +450,32 @@ fn build_topics(world: &mut World, group: Entity) {
             }
         },
     );
-    for (i, text) in ["+", "-", "Talk About", "Where Is"].into_iter().enumerate() {
-        let at = match i {
-            0 => Vec2::new(17., 35.),
-            1 => Vec2::new(38., 35.),
-            2 => Vec2::new(9., 51.),
-            _ => Vec2::new(9., 67.),
-        };
-        let e = if i < 2 {
-            let frame = if i == 0 { 5 } else { 10 };
-            let sheet = world
-                .resource::<AssetServer>()
-                .load("retail://data/npc interaction/npc_buttons.sti");
-            world
-                .spawn((
-                    button_art(
-                        sheet,
-                        at,
-                        ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
-                    ),
-                    ChildOf(input_panel),
-                ))
-                .id()
-        } else {
-            action(world, input_panel, text, at, Vec2::new(123., 16.))
-        };
-        match i {
-            2 => {
-                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
-                    commands.entity(input).insert(SubmitTopic::Ask);
-                });
-            }
-            0 | 1 => {
-                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
-                    let edit = if i == 1 { NotebookEdit::Forget } else { NotebookEdit::Remember };
-                    commands.entity(input).insert(SubmitTopic::Edit(edit));
-                });
-            }
-            _ => {
-                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
-                    commands.entity(input).insert(SubmitTopic::Where);
-                });
-            }
-        }
+    let sheet =
+        world.resource::<AssetServer>().load("retail://data/npc interaction/npc_buttons.sti");
+    for (at, frame, edit) in [
+        (Vec2::new(17., 35.), 5, NotebookEdit::Remember),
+        (Vec2::new(38., 35.), 10, NotebookEdit::Forget),
+    ] {
+        world
+            .spawn((
+                button_art(
+                    sheet.clone(),
+                    at,
+                    ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
+                ),
+                ChildOf(input_panel),
+            ))
+            .observe(move |_: On<Activate>, mut commands: Commands| {
+                commands.entity(input).insert(SubmitTopic::Edit(edit));
+            });
+    }
+    for (label, y, submit) in
+        [("Talk About", 51., SubmitTopic::Ask), ("Where Is", 67., SubmitTopic::Where)]
+    {
+        let button = action(world, input_panel, label, Vec2::new(9., y), Vec2::new(123., 16.));
+        world.entity_mut(button).observe(move |_: On<Activate>, mut commands: Commands| {
+            commands.entity(input).insert(submit);
+        });
     }
     world.resource_mut::<InputFocus>().set(input, FocusCause::Navigated);
 }

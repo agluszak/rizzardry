@@ -36,73 +36,38 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
             ))
             .id();
         spawn_picture(commands, row, background.clone(), 2, Vec2::ZERO);
-        creator_stats::label(
-            commands,
-            row,
-            font.clone(),
-            Vec2::new(5., 1.),
-            104.,
-            Left,
-            creator_stats::Value::SkillName(skill),
-        );
-        creator_stats::label(
-            commands,
-            row,
-            font.clone(),
-            Vec2::new(109., 1.),
-            23.,
-            Right,
-            creator_stats::Value::Skill(skill),
-        );
-        creator_stats::label(
-            commands,
-            row,
-            font.clone(),
-            Vec2::new(151., 1.),
-            15.,
-            Right,
-            creator_stats::Value::AllocatedSkill(skill),
-        );
-        creator_stats::button(
-            commands,
-            row,
-            buttons.clone(),
-            Vec2::new(136., 1.),
-            25,
-            Action::Skill(skill, false),
-        );
-        creator_stats::button(
-            commands,
-            row,
-            buttons.clone(),
-            Vec2::new(170., 1.),
-            30,
-            Action::Skill(skill, true),
-        );
+        for (x, width, align, value) in [
+            (5., 104., Left, creator_stats::Value::SkillName(skill)),
+            (109., 23., Right, creator_stats::Value::Skill(skill)),
+            (151., 15., Right, creator_stats::Value::AllocatedSkill(skill)),
+        ] {
+            creator_stats::label(
+                commands,
+                row,
+                font.clone(),
+                Vec2::new(x, 1.),
+                width,
+                align,
+                value,
+            );
+        }
+        for (x, frame, up) in [(136., 25, false), (170., 30, true)] {
+            creator_stats::button(
+                commands,
+                row,
+                buttons.clone(),
+                Vec2::new(x, 1.),
+                frame,
+                Action::Skill(skill, up),
+            );
+        }
     }
-    creator_stats::button(commands, root, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(508., 450.),
-        20,
-        Action::ResetSkills,
-    );
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(552., 450.),
-        12,
-        Action::Page(Page::Identity),
-    );
-    creator_stats::button(
+    creator_stats::navigation(
         commands,
         root,
         bottom,
-        Vec2::new(596., 450.),
-        8,
+        Some(Action::ResetSkills),
+        Some(Page::Identity),
         Action::Page(Page::Review),
     );
 }

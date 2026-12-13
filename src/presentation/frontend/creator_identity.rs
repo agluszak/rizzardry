@@ -208,18 +208,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         (295., 146., 10, Action::Portrait(-1)),
         (519., 146., 15, Action::Portrait(1)),
     ] {
-        // These controls use five frames with their pressed and hover order reversed.
-        commands.spawn((
-            bevy::ui_widgets::Button,
-            TabIndex(0),
-            FocusHighlight,
-            creator_stats::StatsControl,
-            action,
-            ControlSkin::new(frame, frame + 1, frame + 2, frame + 2, frame + 3),
-            Picture { sheet: buttons.clone(), frame, at: Vec2::new(x, y), bounds: Some(frame) },
-            Pickable::default(),
-            ChildOf(root),
-        ));
+        creator_stats::button(commands, root, buttons.clone(), Vec2::new(x, y), frame, action);
     }
     let input_font = assets.load("retail://data/fonts/wiz_text_font.sti#font");
     input(commands, root, input_font.clone(), 214., false);
@@ -242,17 +231,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
             ChildOf(root),
         ))
         .observe(open_summary);
-    creator_stats::button(commands, root, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    spawn_picture(commands, root, bottom.clone(), 23, Vec2::new(508., 450.));
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(552., 450.),
-        12,
-        Action::Page(Page::Skills),
-    );
-    creator_stats::button(commands, root, bottom, Vec2::new(596., 450.), 16, Action::Finish);
+    creator_stats::navigation(commands, root, bottom, None, Some(Page::Skills), Action::Finish);
 }
 
 pub(super) fn refresh(

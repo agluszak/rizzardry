@@ -181,14 +181,14 @@ pub(super) fn sync_trade_rows(
                 });
             }
         }
-        let listing: Vec<_> = rows.into_iter().map(|row| (row.source, row)).collect();
         reconcile_rows(
             &mut commands,
             list,
             children,
-            &listing,
+            &rows,
+            |row| row.source,
             |e| row_data.get(e).ok().map(|(r, _)| r.0),
-            |commands, entity, (source, Listing { text, .. })| {
+            |commands, entity, Listing { source, text, .. }| {
                 if let Some(entity) = entity {
                     if let Ok((_, children)) = row_data.get(entity)
                         && let Some(child) = children.first()

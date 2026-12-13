@@ -207,7 +207,7 @@ struct Choice(usize);
 
 #[derive(Component)]
 pub(crate) struct TopicInput;
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 enum SubmitTopic {
     Ask,
     /// Ask where what was typed is.
@@ -772,18 +772,19 @@ fn sync_topic_rows(
             .topics
             .iter()
             .filter(|(c, _)| state.category.is_none_or(|wanted| wanted == *c))
-            .map(|(_, t)| (t.as_str(), ()))
+            .map(|(_, t)| t.as_str())
             .collect();
         if state.alphabetical {
-            topics.sort_by_key(|(t, _)| t.to_lowercase());
+            topics.sort_by_key(|t| t.to_lowercase());
         }
         reconcile_rows(
             &mut commands,
             list,
             children,
             &topics,
+            |text| *text,
             |e| rows.get(e).ok().map(|row| row.0.as_str()),
-            |commands, existing, &(text, ())| {
+            |commands, existing, &text| {
                 existing.unwrap_or_else(|| {
                     let (entity, _) = row_button(
                         commands,
