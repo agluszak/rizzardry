@@ -193,9 +193,33 @@ fn playing() -> (App, Entity) {
     (app, level)
 }
 
+fn trigger(name: &str) -> crate::content::level::TriggerDefinition {
+    use crate::content::level::{TriggerAction, TriggerDefinition, TriggerUse};
+    TriggerDefinition {
+        name: name.into(),
+        usable: true,
+        once: false,
+        fire_linked: false,
+        initial: TriggerUse { action: TriggerAction::Nothing, message: None },
+        alternate: None,
+        fallback: None,
+        alternate_toggles: false,
+        recipients: vec![],
+        sound: None,
+        sound_on_commit: false,
+        required_states: vec![],
+        state_change: None,
+        initial_state: None,
+        range: (0.0, 0.0),
+        door: None,
+        lock: None,
+        place: None,
+        loot_table: None,
+    }
+}
+
 #[test]
 fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
-    use crate::content::level::{TriggerAction, TriggerDefinition, TriggerUse};
     use crate::content::npcs::{DialogueScript, NpcDefinition, NpcId};
     use crate::game::npcs::{ActorId, NpcAssets, NpcSpeaker};
     use crate::game::world::triggers::DeviceNames;
@@ -205,29 +229,12 @@ fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
     let level = spawn_level(&mut app, floor());
     let world = app.world_mut();
     let definition = world.get::<Level>(level).unwrap().definition.clone();
-    world.resource_mut::<Assets<LevelDefinition>>().get_mut(&definition).unwrap().triggers.push(
-        TriggerDefinition {
-            name: "_VoIcE".into(),
-            usable: true,
-            once: false,
-            fire_linked: false,
-            initial: TriggerUse { action: TriggerAction::Nothing, message: None },
-            alternate: None,
-            fallback: None,
-            alternate_toggles: false,
-            recipients: vec![],
-            sound: None,
-            sound_on_commit: false,
-            required_states: vec![],
-            state_change: None,
-            initial_state: None,
-            range: (0.0, 0.0),
-            door: None,
-            lock: None,
-            place: None,
-            loot_table: None,
-        },
-    );
+    world
+        .resource_mut::<Assets<LevelDefinition>>()
+        .get_mut(&definition)
+        .unwrap()
+        .triggers
+        .push(trigger("_VoIcE"));
     let id = NpcId(0);
     world.resource_mut::<Catalogs>().npcs.0.push(NpcDefinition {
         source_name: "voice".into(),
@@ -252,9 +259,7 @@ fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
 
 #[test]
 fn a_linked_device_changes_the_variable_before_its_source_settles() {
-    use crate::content::level::{
-        StateChange, TriggerAction, TriggerDefinition, TriggerUse, VariableName,
-    };
+    use crate::content::level::{StateChange, VariableName};
     use crate::game::world::triggers::{Activate, By, DeviceNames, LevelState, TriggerEffect};
 
     let mut app = app();
@@ -265,26 +270,12 @@ fn a_linked_device_changes_the_variable_before_its_source_settles() {
     let world = app.world_mut();
     let definition = world.get::<Level>(level).unwrap().definition.clone();
     let flag = VariableName::from("linked");
-    let device = |name: &str, change, recipients: Vec<usize>| TriggerDefinition {
-        name: name.into(),
-        usable: true,
-        once: false,
+    let device = |name, change, recipients: Vec<usize>| crate::content::level::TriggerDefinition {
         fire_linked: !recipients.is_empty(),
-        initial: TriggerUse { action: TriggerAction::Nothing, message: None },
-        alternate: None,
-        fallback: None,
-        alternate_toggles: false,
         recipients,
-        sound: None,
-        sound_on_commit: false,
-        required_states: vec![],
         state_change: Some((flag.clone(), change)),
         initial_state: Some(false),
-        range: (0.0, 0.0),
-        door: None,
-        lock: None,
-        place: None,
-        loot_table: None,
+        ..trigger(name)
     };
     world.resource_mut::<Assets<LevelDefinition>>().get_mut(&definition).unwrap().triggers = vec![
         device("source", StateChange::Toggle, vec![1]),
@@ -343,48 +334,6 @@ fn update_until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{what} within 5 s");
         std::thread::yield_now();
     }
-}
-
-/// A prop the party walks through is built without collision.
-#[test]
-fn a_walk_through_prop_without_collision_is_entered() {
-    use crate::content::level::{PropModel, PropModelPart};
-    let (mut app, _) = playing();
-    let party = party_entities(&mut app);
-    let prop = PropModel {
-        name: "broken".into(),
-        collidable: false,
-        face_camera: false,
-        frames_per_second: 10.0,
-        parts: vec![PropModelPart {
-            transform: Transform::IDENTITY,
-            keys: vec![],
-            collision: CollisionMesh::default(),
-        }],
-        wraps: false,
-        slots: vec![],
-        trigger: None,
-    };
-    let enter = |app: &mut App| {
-        let mut level = test_level(app, floor());
-        level.path = "levels/other/other.pvl".into();
-        let mut definition = app
-            .world()
-            .resource::<Assets<LevelDefinition>>()
-            .get(&level.definition)
-            .unwrap()
-            .clone();
-        definition.props = vec![prop];
-        app.world_mut()
-            .resource_mut::<Assets<LevelDefinition>>()
-            .insert(&level.definition, definition)
-            .unwrap();
-        app.world_mut().spawn(Destination::new(level, default(), Entry::Travel)).id()
-    };
-    let destination = enter(&mut app);
-    app.update();
-    assert!(is_played(&app, destination));
-    assert_eq!(party_entities(&mut app), party);
 }
 
 #[test]
@@ -624,10 +573,26 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
         });
     app.world_mut().entity_mut(source).insert(PartyMove::Fly(0));
     app.world_mut().run_system_once(move_party).unwrap();
+    use crate::content::level::{PropModel, PropModelPart};
     let mut next = app.world().get::<Level>(source).unwrap().clone();
     next.path = "levels/next/next.pvl".into();
-    let geometry =
+    let mut geometry =
         app.world().resource::<Assets<LevelDefinition>>().get(&next.definition).unwrap().clone();
+    let prop = PropModel {
+        name: "broken".into(),
+        collidable: false,
+        face_camera: false,
+        frames_per_second: 10.0,
+        parts: vec![PropModelPart {
+            transform: Transform::IDENTITY,
+            keys: vec![],
+            collision: CollisionMesh::default(),
+        }],
+        wraps: false,
+        slots: vec![],
+        trigger: None,
+    };
+    geometry.props.push(prop);
     let loading = app.world_mut().resource_mut::<Assets<LevelDefinition>>().reserve_handle();
     next.definition = loading.clone();
     let mut destination = Destination::new(next.clone(), default(), Entry::Travel);
@@ -644,6 +609,15 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     app.world_mut().resource_mut::<Assets<LevelDefinition>>().insert(&loading, geometry).unwrap();
     app.update();
     assert!(is_played(&app, destination));
+    {
+        use crate::game::world::props::PropPart;
+        let world = app.world_mut();
+        let part = world
+            .query_filtered::<Option<&avian3d::prelude::Collider>, With<PropPart>>()
+            .single(world)
+            .expect("the non-solid prop was built");
+        assert!(part.is_none(), "walk-through prop has no solid collision");
+    }
     assert!(is_set_aside(&app, source));
     assert_eq!(party_entities(&mut app), members);
     assert!(app.world().get::<crate::game::characters::Vitals>(monster).unwrap().is_dead());

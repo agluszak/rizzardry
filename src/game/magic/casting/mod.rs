@@ -217,7 +217,7 @@ fn work(
             return None;
         }
     };
-    let power = powered.power;
+    let power = powered.strength.power;
     let came = powered.roll(&mut rng, spell, underwater.is_some_and(|state| state.camera_sway));
     let report = means.pay_and_report(
         (caster, choice.castable, item, spell),

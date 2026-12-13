@@ -99,14 +99,13 @@ pub struct Deed {
     report: Impact,
     /// The original targets, with the time still to fly or a completed arrival.
     targets: Vec<(Entity, Option<Timer>)>,
-    /// Its party effects have landed, with the first member reached.
-    party_reached: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Impact {
     effects: Vec<Effect>,
     harm: u32,
+    party_reached: bool,
 }
 
 impl Deed {
@@ -126,7 +125,7 @@ impl Deed {
                 (victim, Some(Timer::from_seconds(seconds.unwrap_or(0.0), TimerMode::Once)))
             })
             .collect();
-        Self { strike, targets, report: Impact::default(), party_reached: false }
+        Self { strike, targets, report: Impact::default() }
     }
 }
 
@@ -187,12 +186,10 @@ fn arrive(world: &mut World, id: Entity, delta: std::time::Duration) -> Result {
     }
     let strike = deed.strike;
     let mut report = std::mem::take(&mut deed.report);
-    let mut party_reached = deed.party_reached;
-    let result = land_on(world, &strike, due, &mut report, &mut party_reached);
+    let result = land_on(world, &strike, due, &mut report);
     if flying {
         if let Some(mut deed) = world.get_mut::<Deed>(id) {
             deed.report = report;
-            deed.party_reached = party_reached;
         }
     } else if world.get::<Deed>(id).is_some() {
         world.trigger(Landed {
@@ -213,7 +210,7 @@ pub(crate) fn resolve(
     victims: Vec<Entity>,
 ) -> Result<Vec<Effect>> {
     let mut report = Impact::default();
-    land_on(world, &strike, victims, &mut report, &mut false)?;
+    land_on(world, &strike, victims, &mut report)?;
     Ok(report.effects)
 }
 
@@ -222,7 +219,6 @@ fn land_on(
     strike: &Strike,
     victims: Vec<Entity>,
     report: &mut Impact,
-    party_reached: &mut bool,
 ) -> Result {
     for victim in victims {
         if world.get::<Disabled>(victim).is_some()
@@ -231,8 +227,8 @@ fn land_on(
             continue;
         }
         effects::land(world, strike, victim, report)?;
-        if !*party_reached && world.get::<PartyMember>(victim).is_some() {
-            *party_reached = true;
+        if !report.party_reached && world.get::<PartyMember>(victim).is_some() {
+            report.party_reached = true;
             let () =
                 world.run_system_cached_with(effects::lands_on_party, (strike, &mut *report))?;
         }

@@ -65,7 +65,7 @@ enum Caption {
     Remaining,
     Message,
     Allocation(Allotment),
-    Spell(SpellId),
+    Spell,
 }
 #[derive(Component)]
 struct PagePanel(Page);
@@ -110,7 +110,10 @@ fn button(
         ))
         .observe(press)
         .id();
-    label(commands, id, &art.font, text);
+    let text = label(commands, id, &art.font, text);
+    if matches!(action, Action::Spell(_)) {
+        commands.entity(text).insert(Caption::Spell);
+    }
     id
 }
 /// Put the offer in the review header, with live eligibility rather than a
@@ -158,7 +161,7 @@ fn offer(
     }
 }
 fn open(
-    _: On<Activate>,
+    event: On<Activate>,
     mut commands: Commands,
     screen: Single<(Entity, &InventoryScreen)>,
     editors: Query<(), With<Editor>>,
@@ -173,6 +176,7 @@ fn open(
     let member = screen.member;
     commands.trigger(Advance { member });
     let spells = &content.spells;
+    let previous_focus = Some(event.entity);
     let root = commands.spawn_scene(bsn! {
         Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), justify_content: JustifyContent::Center, align_items: AlignItems::Center }
         GlobalZIndex(20) BackgroundColor(Color::srgba(0.,0.,0.,0.95))
@@ -187,6 +191,7 @@ fn open(
     }).insert((
         Editor { member, message: String::new(), page: Page::Attributes, again: false },
         ChildOf(parent),
+        crate::presentation::retail_controls::RestoreFocus(previous_focus),
     )).id();
     let panel = commands
         .spawn((
@@ -272,8 +277,6 @@ fn open(
                     let id =
                         button(&mut commands, list, &art, &spell.name, Action::Spell(spell.id));
                     commands.entity(id).insert(Name::new(spell.name.clone()));
-                    let text = label(&mut commands, id, &art.font, "");
-                    commands.entity(text).insert(Caption::Spell(spell.id));
                 }
             }
         }
@@ -290,12 +293,7 @@ fn cancel(
     mut commands: Commands,
     editors: Query<&Editor>,
     drafts: Query<&Becoming>,
-    mut focus: ResMut<InputFocus>,
-    offer: Option<Single<Entity, With<Open>>>,
 ) {
-    if let Some(button) = offer.map(Single::into_inner) {
-        focus.set(button, bevy::input_focus::FocusCause::Navigated);
-    }
     if let Ok(editor) = editors.get(event.context)
         && let Ok(draft) = drafts.get(editor.member).map(Becoming::draft)
     {
@@ -311,8 +309,6 @@ fn press(
     drafts: Query<&Becoming>,
     sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills), &Calling)>,
     members: Query<(&Birth, &Abilities, &Calling)>,
-    mut focus: ResMut<InputFocus>,
-    offer: Option<Single<Entity, With<Open>>>,
 ) -> Result {
     let action = actions.get(event.entity)?;
     let (id, mut editor) = editor.into_inner();
@@ -320,9 +316,6 @@ fn press(
     let Ok(draft) = drafts.get(editor.member).map(Becoming::draft) else { return Ok(()) };
     match *action {
         Action::Cancel => {
-            if let Some(button) = offer.map(Single::into_inner) {
-                focus.set(button, bevy::input_focus::FocusCause::Navigated);
-            }
             commands.entity(draft).despawn();
             commands.entity(id).despawn();
         }
@@ -363,8 +356,6 @@ fn follow_draft(
     mut editors: Query<(Entity, &mut Editor)>,
     drafts: Query<&Becoming>,
     advancement: Advancement,
-    mut focus: ResMut<InputFocus>,
-    offer: Option<Single<Entity, With<Open>>>,
 ) {
     for (id, mut editor) in &mut editors {
         if drafts.contains(editor.member) {
@@ -374,9 +365,6 @@ fn follow_draft(
         if std::mem::take(&mut editor.again) && advancement.ready(member) {
             commands.trigger(Advance { member });
             continue;
-        }
-        if let Some(button) = offer.as_deref() {
-            focus.set(*button, bevy::input_focus::FocusCause::Navigated);
         }
         commands.entity(id).despawn();
     }
@@ -407,7 +395,7 @@ fn refresh(
     study: Study,
     content: If<Res<Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
-    mut captions: Query<(&Caption, &mut BitmapText)>,
+    mut captions: Query<(&Caption, &ChildOf, &mut BitmapText)>,
     mut pages: Query<(&PagePanel, &mut Node, &mut Visibility)>,
     mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
@@ -436,7 +424,7 @@ fn refresh(
     let name = |index, fallback: String| {
         strings.table().and_then(|t| t.get(index)).map_or(fallback, str::to_owned)
     };
-    for (caption, mut text) in &mut captions {
+    for (caption, parent, mut text) in &mut captions {
         let value = match *caption {
             Caption::Header => format!(
                 "{} - level {} {} (profession level {})",
@@ -468,12 +456,10 @@ fn refresh(
                 training.0[s],
                 allotted.skills[s]
             ),
-            Caption::Spell(s) => {
-                if picked.contains(s) {
-                    "  Selected".into()
-                } else {
-                    String::new()
-                }
+            Caption::Spell => {
+                let Ok((_, Action::Spell(id), ..)) = actions.get(parent.parent()) else { continue };
+                let name = &content.spells[*id].name;
+                if picked.contains(*id) { format!("{name}  Selected") } else { name.clone() }
             }
         };
         if text.value != value {

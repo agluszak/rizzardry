@@ -112,7 +112,7 @@ pub fn cast(
         Ok(powered) => powered,
         Err(bad) => return means.bad_performance(caster, bad, &mut commands),
     };
-    let power = powered.power;
+    let power = powered.strength.power;
     let extent = extent(power);
 
     // Section 5: whom its shape takes in about it, its power known.

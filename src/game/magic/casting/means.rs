@@ -39,7 +39,6 @@ pub fn goes_again((stamina, pool): (u32, &SpellPoints), spell: &SpellDefinition)
 /// whether a failure passes without notice, how likely a blind aim holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Powered {
-    pub power: u32,
     pub strength: Strength,
     failure: u32,
     quiet: bool,
@@ -343,7 +342,6 @@ impl Means<'_, '_> {
                 false => 0,
             };
             return Ok(Powered {
-                power,
                 strength: power::strength(figure, power, boost, spell),
                 failure: paced(fails(power.clamp(1, 7))) + harder,
                 quiet: false,
@@ -385,7 +383,6 @@ impl Means<'_, '_> {
         let (failure, quiet) =
             roll::item(calling, skills, (casts.use_type, identified), spell, power, pace);
         Ok(Powered {
-            power,
             strength: power::strength(i32::from(figure), power, 0, spell),
             failure,
             quiet,
