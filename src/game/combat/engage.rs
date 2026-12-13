@@ -15,7 +15,7 @@ use crate::game::npcs::Embodies;
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::Party;
 use crate::game::world::hostility::{Allegiances, Sides, Stand};
-use crate::game::world::identify::Leads;
+use crate::game::world::identify::{GroupMember, Leader};
 use crate::game::world::obstacles::WorldObstacles;
 use avian3d::prelude::Position;
 use bevy::ecs::{entity::EntityHashSet, system::InMut};
@@ -27,23 +27,28 @@ use bevy::ecs::{entity::EntityHashSet, system::InMut};
 fn alert_factions(
     sides: Sides,
     leading: Query<
-        (Entity, &Leads, &Vitals, Allegiances, Has<Combatant>, &LevelOwned),
+        (Entity, &GroupMember, &Vitals, Allegiances, Has<Combatant>, &LevelOwned),
         With<Monster>,
     >,
+    leaders_of: Query<&Leader>,
     eyesight: Eyesight,
     level: PlayedLevel,
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
     let leaders = || {
-        leading.iter().filter(|&(_, _, vitals, _, _, owner)| owner.0 == root && !vitals.is_dead())
+        leading.iter().filter(|&(body, group, vitals, _, _, owner)| {
+            owner.0 == root
+                && !vitals.is_dead()
+                && leaders_of.get(group.0).is_ok_and(|leader| leader.member() == body)
+        })
     };
-    for (leader, &Leads(group), _, side, _, _) in leaders() {
+    for (leader, &GroupMember(group), _, side, _, _) in leaders() {
         let Some(allegiance) = sides.species(&side) else { continue };
         let stirred = allegiance.npc.is_none()
             && allegiance.faction != crate::game::factions::UNALIGNED
             && sides.own(&side) != Stance::Hostile
-            && leaders().any(|(theirs, &Leads(other), _, their_side, fighting, _)| {
+            && leaders().any(|(theirs, &GroupMember(other), _, their_side, fighting, _)| {
                 other != group
                     && fighting
                     && sides.own(&their_side) == Stance::Hostile
@@ -149,13 +154,9 @@ fn come_in_provoked(
 fn admit_groups(
     (InMut(joined), In(fighting)): (InMut<EntityHashSet>, In<bool>),
     sides: Sides,
-    groups: Query<(Entity, &GroupMembers, &LevelOwned), With<MonsterGroup>>,
+    groups: Query<(Entity, &GroupMembers, &LevelOwned, Option<&Leader>), With<MonsterGroup>>,
     monsters: Query<Fighter, Eligible>,
-    (making_out, reinforcing, leading): (
-        Query<(), With<MakesOutParty>>,
-        Query<(), With<Reinforces>>,
-        Query<(), With<Leads>>,
-    ),
+    (making_out, reinforcing): (Query<(), With<MakesOutParty>>, Query<(), With<Reinforces>>),
     bodies: Query<(
         &Monster,
         &crate::game::actors::arm::Arms,
@@ -221,7 +222,7 @@ fn admit_groups(
                     || special.can_breathe(fighter, &views, &aiming)
             })
     };
-    for (group, members, owner) in &groups {
+    for (group, members, owner, leader) in &groups {
         if owner.0 != root {
             continue;
         }
@@ -233,7 +234,10 @@ fn admit_groups(
         let enters = match (sides.own(&first.side), fighting) {
             (Stance::Hostile, false) => sees_party() && fighters().any(can_open),
             (Stance::Hostile, true) => {
-                let leader = fighters().find(|&m| leading.contains(m)).unwrap_or(first.entity);
+                let leader = leader
+                    .map(Leader::member)
+                    .filter(|&leader| fighters().any(|m| m == leader))
+                    .unwrap_or(first.entity);
                 (sees_party() && in_reach(leader)) || fighters().any(near_in_view)
             }
             (Stance::Neutral, true) => fighters().any(|m| reinforcing.contains(m)),

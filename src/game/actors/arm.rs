@@ -18,7 +18,12 @@ const FIST_SOUND: u8 = 9;
 #[derive(Component)]
 pub enum Arms {
     Hands(Box<[Arm; 2]>),
-    Natural { attacks: Box<[Arm]>, hit_weights: EnumMap<BodyPart, u8> },
+    Natural {
+        attacks: Box<[Arm]>,
+        attacks_per_round: u32,
+        swings: Swings,
+        hit_weights: EnumMap<BodyPart, u8>,
+    },
 }
 
 impl Default for Arms {
@@ -36,6 +41,20 @@ impl Arms {
         match self {
             Self::Hands(hands) => hands.as_slice(),
             Self::Natural { attacks, .. } => attacks,
+        }
+    }
+
+    pub fn swings(&self, arm: &Arm) -> Swings {
+        match self {
+            Self::Natural { swings, .. } => *swings,
+            Self::Hands(_) => arm.swings,
+        }
+    }
+
+    fn attacks_per_round(&self, arm: &Arm) -> u32 {
+        match self {
+            Self::Natural { attacks_per_round, .. } => *attacks_per_round,
+            Self::Hands(_) => arm.attacks,
         }
     }
 
@@ -438,14 +457,14 @@ impl Arms {
     pub fn tempo(&self) -> Tempo {
         let mut tempo = Tempo::default();
         for arm in self.all() {
-            tempo.attacks[arm.hand] = tempo.attacks[arm.hand].max(arm.attacks);
+            tempo.attacks[arm.hand] = tempo.attacks[arm.hand].max(self.attacks_per_round(arm));
             tempo.initiative[arm.hand] = tempo.initiative[arm.hand].max(arm.initiative);
         }
         tempo
     }
 
     pub fn longest(&self) -> Option<Reach> {
-        self.all().iter().filter(|arm| arm.attacks > 0).map(|arm| arm.reach).max()
+        self.all().iter().filter(|arm| self.attacks_per_round(arm) > 0).map(|arm| arm.reach).max()
     }
 
     pub fn reaches(&self, gap: f32) -> bool {
@@ -453,7 +472,7 @@ impl Arms {
     }
 
     pub fn guard_reach(&self) -> Option<Reach> {
-        self.all().iter().find(|arm| arm.attacks > 0).map(|arm| arm.reach)
+        self.all().iter().find(|arm| self.attacks_per_round(arm) > 0).map(|arm| arm.reach)
     }
 }
 

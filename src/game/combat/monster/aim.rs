@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use super::sight::MakesOutParty;
 use crate::content::spells::{SpellDefinition, Targeting};
 use crate::game::characters::{Conditions, Vitals};
+use crate::game::magic::aim::blast_hits;
 use crate::game::magic::reach::{Aim, blast_radius, in_cone};
 use crate::game::party::roster::PartyMember;
 use crate::game::world::hostility::{self, Allegiances, Sides, Stance, StandingBody};
@@ -171,8 +172,7 @@ impl Aiming<'_, '_> {
                 let there = self.places.of(body);
                 match spell.targeting {
                     Targeting::Radius => {
-                        there.centre.distance(target) - there.radius <= radius
-                            && self.obstacles.clear(target, there.centre)
+                        blast_hits(target, target, radius, &there, &self.obstacles)
                     }
                     _ => {
                         self.places.gap(monster, body) <= range

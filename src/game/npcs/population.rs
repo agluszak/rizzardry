@@ -213,24 +213,26 @@ pub struct GreetsOnArrival;
 pub(super) fn station(
     posted: Query<(Entity, &ActorId, &Whereabouts, Has<GreetsOnArrival>), Without<Embodied>>,
     people: People,
-    level: Single<(
-        Entity,
-        &crate::game::world::level::Level,
-        &crate::game::world::navigation::LevelNavigation,
-        &mut crate::game::world::population::MonsterBodies,
-    )>,
-    definitions: Res<Assets<crate::content::level::LevelDefinition>>,
+    level: Single<
+        (
+            Entity,
+            &crate::game::world::navigation::LevelNavigation,
+            &mut crate::game::world::population::MonsterBodies,
+        ),
+        With<crate::game::world::level::InPlay>,
+    >,
+    played: crate::game::world::level::PlayedLevel,
     (bodies, server): (Res<Assets<crate::content::monster::MonsterBody>>, Res<AssetServer>),
     content: If<Res<Catalogs>>,
     mut configs: ResMut<Assets<crate::game::world::navigation::WalkerMotionConfig>>,
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    let (root, played, navigation, mut handles) = level.into_inner();
-    let Some(definition) = definitions.get(&played.definition) else { return };
+    let (root, navigation, mut handles) = level.into_inner();
+    let (Some(path), Some(definition)) = (played.path(), played.definition()) else { return };
     for (person, &ActorId(id), whereabouts, greets) in &posted {
         let Whereabouts::Posted { map, spot } = whereabouts else { continue };
-        if *map != played.path || people.member(person).is_some() {
+        if map != path || people.member(person).is_some() {
             continue;
         }
         let Some(feet) = definition.spot(spot) else { continue };

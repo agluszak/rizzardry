@@ -51,16 +51,8 @@ pub struct GroupMembers(Vec<Entity>);
 
 /// The member that leads a group (`docs/rules/monsters.md`, "A group's
 /// leader"): the first to come into it, until it dies or goes; then the
-/// fittest of the rest. Whoever asks for a group's leader asks which of
-/// its members carries this.
+/// fittest of the rest.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[relationship(relationship_target = Leader)]
-pub struct Leads(pub Entity);
-
-/// A group's leader, maintained by Bevy from [`Leads`]: one at most, the
-/// last to take the lead.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[relationship_target(relationship = Leads)]
 pub struct Leader(Entity);
 
 impl Leader {
@@ -78,10 +70,11 @@ pub(super) fn first_leads(
     let member = joined.entity;
     if let Ok(&GroupMember(group)) = members.get(member) {
         commands.queue(move |world: &mut World| {
-            if world.get::<Leader>(group).is_none()
-                && let Ok(mut member) = world.get_entity_mut(member)
+            if world.get::<GroupMember>(member).is_some_and(|membership| membership.0 == group)
+                && let Ok(mut group) = world.get_entity_mut(group)
+                && !group.contains::<Leader>()
             {
-                member.insert(Leads(group));
+                group.insert(Leader(member));
             }
         });
     }
@@ -90,8 +83,7 @@ pub(super) fn first_leads(
 /// A group whose leader is gone takes a new one.
 #[derive(SystemParam)]
 pub(super) struct Succession<'w, 's> {
-    groups: Query<'w, 's, &'static GroupMembers>,
-    leading: Query<'w, 's, (), With<Leads>>,
+    groups: Query<'w, 's, (&'static GroupMembers, Option<&'static Leader>)>,
     members: Query<'w, 's, Option<&'static GroupMember>>,
     fit: Query<
         'w,
@@ -108,11 +100,11 @@ impl Succession<'_, '_> {
     /// not Turncoat or worse leads it now, the first of them among equals,
     /// or else the first still living; it takes up the script the old
     /// leader followed (retail `ElectGroupLeaderMember`).
-    fn after(&mut self, gone: Entity) {
+    fn after(&mut self, gone: Entity, leaving: bool) {
         // One of no group led none.
         let Some(&GroupMember(group)) = self.members.get(gone).expect("a body") else { return };
-        let members = self.groups.get(group).expect("a group has its members");
-        if !self.leading.contains(gone) {
+        let Ok((members, Some(leader))) = self.groups.get(group) else { return };
+        if leader.member() != gone {
             return;
         }
         let mut first = None;
@@ -126,8 +118,13 @@ impl Succession<'_, '_> {
                 best = Some((member, level.0));
             }
         }
-        let Some(next) = best.map(|(member, _)| member).or(first) else { return };
-        self.commands.entity(next).insert(Leads(group));
+        let Some(next) = best.map(|(member, _)| member).or(first) else {
+            if leaving {
+                self.commands.entity(group).try_remove::<Leader>();
+            }
+            return;
+        };
+        self.commands.entity(group).try_insert(Leader(next));
         if let Ok(script) = self.scripts.get(gone) {
             self.commands.entity(next).insert(script.clone());
         }
@@ -139,12 +136,12 @@ pub(super) fn succeed_the_dead(
     died: On<Add<crate::game::characters::Dead>>,
     mut succession: Succession,
 ) {
-    succession.after(died.entity);
+    succession.after(died.entity, false);
 }
 
 /// A leader that leaves its group, or is gone from the world, is succeeded.
 pub(super) fn succeed_the_gone(left: On<Remove<GroupMember>>, mut succession: Succession) {
-    succession.after(left.entity);
+    succession.after(left.entity, true);
 }
 
 /// "Ragnar identifies the Crocodiles:", "They're Ironskin Crocodiles!"
@@ -382,7 +379,9 @@ mod tests {
             .get_mut::<Conditions>(turned)
             .unwrap()
             .afflict(Condition::Turncoat, Lasting::Rounds(3));
-        let leads = |world: &World, member| world.get::<Leads>(member).is_some();
+        let leads = |world: &World, member| {
+            world.get::<Leader>(group).is_some_and(|leader| leader.member() == member)
+        };
         assert!(leads(&world, first));
         world.entity_mut(low).insert(Dead::default());
         assert!(leads(&world, first), "not the leader's death");
@@ -392,5 +391,17 @@ mod tests {
         // With only the turned one left, it leads all the same.
         world.entity_mut(high).insert(Dead::default());
         assert!(leads(&world, turned));
+    }
+    #[test]
+    fn a_departed_last_leader_does_not_block_the_next_arrival() {
+        let mut world = World::new();
+        world.add_observer(first_leads);
+        world.add_observer(succeed_the_gone);
+        let group = world.spawn(MonsterGroup::default()).id();
+        let first = world.spawn(GroupMember(group)).id();
+        world.despawn(first);
+        assert!(world.get::<Leader>(group).is_none());
+        let next = world.spawn(GroupMember(group)).id();
+        assert_eq!(world.get::<Leader>(group).map(Leader::member), Some(next));
     }
 }

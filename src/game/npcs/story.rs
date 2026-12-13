@@ -845,7 +845,7 @@ pub(super) fn befalls_the_level(
     In(row): In<LevelAct>,
     monsters: Query<(Entity, &Monster, &GroupMember)>,
     people: Query<Person>,
-    leading: Query<(), With<crate::game::world::identify::Leads>>,
+    leaders: Query<&crate::game::world::identify::Leader>,
     positions: Query<&Position>,
     spots: PlayedLevel,
     (content, mut rng): (Res<Catalogs>, ResMut<GameRng>),
@@ -856,7 +856,11 @@ pub(super) fn befalls_the_level(
     // The leader of the first group of a species.
     let first = |species: u32| {
         let of_kind = || monsters.iter().filter(|(_, monster, _)| monster.species == species);
-        of_kind().find(|&(body, ..)| leading.contains(body)).or_else(|| of_kind().next())
+        of_kind()
+            .find(|&(body, _, group)| {
+                leaders.get(group.0).is_ok_and(|leader| leader.member() == body)
+            })
+            .or_else(|| of_kind().next())
     };
     match row {
         LevelAct::HostilesDie => commands.run_system_cached(hostiles_die),

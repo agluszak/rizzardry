@@ -397,7 +397,8 @@ fn open(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let Attack { actor, target, .. } = with;
-    let arm = arms.get(with.actor)?.get(with.arm)?;
+    let armed = arms.get(actor)?;
+    let arm = armed.get(with.arm)?;
     let (conditions, ordered, lightning, calling) = attackers.get(actor)?;
     if ordered && stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
         commands.trigger(Provocation { monster: target });
@@ -426,7 +427,8 @@ fn open(
             surprise.unaware = facing.opposite() == Some(attacker_on);
         }
     }
-    let mut most = (rng.below(arm.swings.most) as i32 + 1 + arm.swings.extra).max(1) as u32;
+    let swings = armed.swings(arm);
+    let mut most = (rng.below(swings.most) as i32 + 1 + swings.extra).max(1) as u32;
     if lightning && arm.hand == WeaponSlot::Primary {
         if arm.sword
             && !conditions.has(Condition::Slowed)

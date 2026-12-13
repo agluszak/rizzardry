@@ -313,17 +313,17 @@ pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(
     let transfer =
         world.run_system_cached_with(transfer, quote).map_err(|_| TradeError::Unavailable)??;
     match transfer {
-        Transfer::Buy { id, limit, sources } => {
+        Transfer::Buy(sources) => {
             if world.get::<PartyInventory>(party).expect("the party").gold < quote.gold {
                 return Err(TradeError::Funds);
             }
-            if !items::buy(world, party, &sources, id, limit) {
+            if !items::buy(world, party, &sources) {
                 return Err(TradeError::Capacity);
             }
             world.get_mut::<PartyInventory>(party).expect("the party").gold -= quote.gold;
         }
-        Transfer::Sell { source, capacity } => {
-            items::sell(world, source, quote.quantity as u16, quote.merchant, capacity);
+        Transfer::Sell(source) => {
+            items::sell(world, source, quote.quantity as u16, quote.merchant);
             world.get_mut::<PartyInventory>(party).expect("the party").gold += quote.gold;
         }
     }
@@ -331,8 +331,8 @@ pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(
 }
 
 enum Transfer {
-    Buy { id: ItemId, limit: u16, sources: Vec<(Entity, u16)> },
-    Sell { source: Entity, capacity: u16 },
+    Buy(Vec<(Entity, u16)>),
+    Sell(Entity),
 }
 
 fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> {
@@ -343,7 +343,7 @@ fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> 
     let item = terms.item;
     let TradeSource::Stock(first) = q.source else {
         let TradeSource::Party(source) = q.source else { unreachable!() };
-        return Ok(Transfer::Sell { source, capacity: item.full_quantity() });
+        return Ok(Transfer::Sell(source));
     };
     let mut left = q.quantity;
     let sources = stock_for(&pricing.held, q.merchant, first, item)
@@ -353,8 +353,7 @@ fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> 
             (amount > 0).then_some((source, amount as u16))
         })
         .collect();
-    let limit = if item.quantity == QuantityKind::Stack { item.stack_limit.into() } else { 0 };
-    Ok(Transfer::Buy { id: item.id, limit, sources })
+    Ok(Transfer::Buy(sources))
 }
 
 pub struct Terms<'a> {

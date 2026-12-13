@@ -487,9 +487,26 @@ fn spawn_view(
 struct Offer<'a> {
     source: Source,
     spell: &'a SpellDefinition,
-    available: bool,
-    /// Barred by silence: shown orange, not red.
-    silenced: bool,
+    state: OfferState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OfferState {
+    Ready,
+    Silenced,
+    Unavailable,
+}
+
+impl OfferState {
+    fn for_cast(silenced: bool, possible: bool) -> Self {
+        if silenced {
+            Self::Silenced
+        } else if possible {
+            Self::Ready
+        } else {
+            Self::Unavailable
+        }
+    }
 }
 
 /// Whether the party's moment still suits what the view was opened for:
@@ -567,7 +584,7 @@ impl Sources<'_, '_> {
         let suits = usable_now(spell, context);
         let restricted =
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
-        let (available, silenced) = match source {
+        let state = match source {
             Source::Item(item) if view.items() => {
                 let there = if view.source_list == SourceList::Pool {
                     self.held.pool(*self.party).contains(&item)
@@ -580,11 +597,11 @@ impl Sources<'_, '_> {
                 let silenced = conditions.has(Condition::Silenced)
                     && self.held.casts(item)?.use_type
                         == crate::content::items::UseType::Instrument;
-                let available = suits && !silenced;
-                if (restricted || context == UseContext::Camp) && !available {
+                let state = OfferState::for_cast(silenced, suits);
+                if (restricted || context == UseContext::Camp) && state != OfferState::Ready {
                     return None;
                 }
-                (available, silenced)
+                state
             }
             Source::Learned(id)
                 if matches!(view.source_list, SourceList::Learned(Some(realm)) if spell.realm == Some(realm))
@@ -596,11 +613,14 @@ impl Sources<'_, '_> {
                     conditions,
                     skills[crate::content::characters::Skill::Alchemy] > 0,
                 );
-                (suits && !silenced && affordable(spell, points) > 0 && resolvable(spell), silenced)
+                OfferState::for_cast(
+                    silenced,
+                    suits && affordable(spell, points) > 0 && resolvable(spell),
+                )
             }
             _ => return None,
         };
-        Some(Offer { source, spell, available, silenced })
+        Some(Offer { source, spell, state })
     }
 
     fn label(&self, offer: &Offer) -> String {
@@ -739,7 +759,7 @@ pub(super) fn draw_magic_view(
         .collect();
     if !view.items() {
         // Castable first, then the rest (retail's two passes).
-        offers.sort_by_key(|offer| !offer.available);
+        offers.sort_by_key(|offer| offer.state != OfferState::Ready);
     }
     let (scroll_value, scroll_range) = sliders.get(scroll.0)?;
     let maximum = offers.len().max(ROWS) - ROWS;
@@ -757,9 +777,9 @@ pub(super) fn draw_magic_view(
     let palette = |hovered: bool, offer: &Offer| {
         if chosen(offer) {
             Some(art.blue.clone())
-        } else if offer.silenced {
+        } else if offer.state == OfferState::Silenced {
             Some(art.orange.clone())
-        } else if !offer.available {
+        } else if offer.state != OfferState::Ready {
             Some(art.red.clone())
         } else if hovered {
             Some(art.yellow.clone())
@@ -971,7 +991,9 @@ fn choose_row(
     let (mut view, target) = view.into_inner();
     let context = occasion.context();
     if fits(target, &occasion)
-        && sources.offer(&view, shown, context).is_some_and(|offer| offer.available)
+        && sources
+            .offer(&view, shown, context)
+            .is_some_and(|offer| offer.state == OfferState::Ready)
     {
         view.choice = Some(DraftCast { source: shown, power: None, member: None });
     }

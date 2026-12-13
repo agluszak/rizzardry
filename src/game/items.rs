@@ -769,18 +769,17 @@ fn matching_stack(world: &World, item: Entity, key: StackKey) -> Option<&Count> 
 
 /// Buy from these exact stacks or bundles. Capacity is checked before any
 /// stock moves; each source remainder takes one row, even if overfull.
-pub(crate) fn buy(
-    world: &mut World,
-    party: Entity,
-    sources: &[(Entity, u16)],
-    id: ItemId,
-    limit: u16,
-) -> bool {
+pub(crate) fn buy(world: &mut World, party: Entity, sources: &[(Entity, u16)]) -> bool {
+    let Some(&(first, _)) = sources.first() else { return true };
+    let id = *world.get::<Item>(first).expect("merchant stock");
+    let definition = &world.resource::<Catalogs>().items[id.0];
+    let limit =
+        if definition.quantity == QuantityKind::Stack { definition.stack_limit.into() } else { 0 };
     let rows = world.get::<Pool>(party).map_or(&[][..], |pool| &pool.0);
     let mut free = POOL_LIMIT.saturating_sub(rows.len());
     let mut room: u32 = rows
         .iter()
-        .filter_map(|&row| matching_stack(world, row, StackKey { id: Item(id), identified: true }))
+        .filter_map(|&row| matching_stack(world, row, StackKey { id, identified: true }))
         .map(|count| space(limit, count.of) as u32)
         .sum();
     for &(_, amount) in sources {
@@ -801,7 +800,7 @@ pub(crate) fn buy(
     true
 }
 
-pub(crate) fn sell(world: &mut World, item: Entity, amount: u16, merchant: Entity, capacity: u16) {
+pub(crate) fn sell(world: &mut World, item: Entity, amount: u16, merchant: Entity) {
     let at = Place::Container(merchant);
     let sold = if world.get::<Count>(item).is_some_and(|count| amount < count.of) {
         split_at(world, item, amount, at, None)
@@ -810,8 +809,10 @@ pub(crate) fn sell(world: &mut World, item: Entity, amount: u16, merchant: Entit
         item
     };
     world.get_mut::<Known>(sold).expect("an item").identified = true;
-    if let Some(mut charges) = world.get_mut::<Charges>(sold) {
-        charges.left = capacity;
+    if world.get::<Charges>(sold).is_some() {
+        let id = world.get::<Item>(sold).expect("an item").0;
+        let capacity = world.resource::<Catalogs>().items[id].full_quantity();
+        world.get_mut::<Charges>(sold).expect("a charged item").left = capacity;
     }
 }
 
@@ -1841,14 +1842,14 @@ mod tests {
             put_at(&mut world, item, Place::Container(merchant), None, false);
         }
         let count = |world: &World, item| world.get::<Count>(item).unwrap().of;
-        assert!(!buy(&mut world, party, &[(first, 95), (second, 15)], ARROWS, 100));
+        assert!(!buy(&mut world, party, &[(first, 95), (second, 15)]));
         assert_eq!(
             (count(&world, quiver), count(&world, first), count(&world, second)),
             (99, 95, 15)
         );
         world.despawn(world.get::<Pool>(party).unwrap().0[POOL_LIMIT - 1]);
-        assert!(!buy(&mut world, party, &[(first, 95), (second, 15)], ARROWS, 100));
-        assert!(buy(&mut world, party, &[(first, 95), (second, 6)], ARROWS, 100));
+        assert!(!buy(&mut world, party, &[(first, 95), (second, 15)]));
+        assert!(buy(&mut world, party, &[(first, 95), (second, 6)]));
         assert_eq!(
             (count(&world, quiver), count(&world, first), count(&world, second)),
             (100, 100, 9)

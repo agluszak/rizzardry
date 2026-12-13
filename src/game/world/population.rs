@@ -263,9 +263,9 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     // What it strikes with: each of its species' attacks an arm, all in its
     // main hand.
     let rogue = kind.kind == MonsterKind::Rogue;
-    let (attacks, swings) =
-        (u32::from(kind.attacks_per_round), u32::from(kind.swings_per_round.max(1)));
     let arms = Arms::Natural {
+        attacks_per_round: u32::from(kind.attacks_per_round),
+        swings: Swings { most: u32::from(kind.swings_per_round.max(1)), extra: 0 },
         attacks: kind
             .attacks
             .iter()
@@ -276,8 +276,6 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
                 rolls: Rolls { dice: swung.damage, unarmed: None },
                 effects: swung.effects,
                 rating: swung.score as i32,
-                attacks,
-                swings: Swings { most: swings, extra: 0 },
                 word: Some((swung.word, swung.named())),
                 sound: swung.sound_class,
                 modern: swung.tires_little(),
@@ -478,11 +476,8 @@ pub struct Coming {
 pub fn come(
     mut commands: Commands,
     coming: Query<(Entity, &Coming, &LevelOwned)>,
-    level: Single<
-        (Entity, &super::level::Level, &LevelNavigation, &mut MonsterBodies),
-        With<InPlay>,
-    >,
-    definitions: Res<Assets<crate::content::level::LevelDefinition>>,
+    level: Single<(Entity, &LevelNavigation, &mut MonsterBodies), With<InPlay>>,
+    played: super::level::PlayedLevel,
     (bodies, server): (Res<Assets<MonsterBody>>, Res<AssetServer>),
     (content, clock): (If<Res<Catalogs>>, Res<crate::game::time::GameClock>),
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
@@ -491,8 +486,8 @@ pub fn come(
     if coming.is_empty() {
         return;
     }
-    let (root, played, navigation, mut handles) = level.into_inner();
-    let Some(definition) = definitions.get(&played.definition) else { return };
+    let (root, navigation, mut handles) = level.into_inner();
+    let Some(definition) = played.definition() else { return };
     for (request, arrival, &LevelOwned(owner)) in &coming {
         if owner != root {
             continue;

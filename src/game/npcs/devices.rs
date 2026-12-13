@@ -13,7 +13,6 @@ use super::conversation::Begin;
 use super::story::{DeviceAct, Due, Reading, Readings, StoryFacts, StoryTold};
 use crate::content::items::AttackMode;
 use crate::content::items::{Dice, ItemId};
-use crate::content::level::LevelDefinition;
 use crate::content::levels::LevelInfo;
 use crate::content::spells::{SpellId, Targeting};
 use crate::game::actors::Laying;
@@ -152,7 +151,7 @@ pub(super) fn befalls_at_a_device(
     mut members: Query<(&mut Experience, &Vitals)>,
     mut played: Option<Single<(Entity, &Level, &mut MonsterBodies), With<InPlay>>>,
     mut generators: Query<(&mut EncounterGenerator, &LevelOwned)>,
-    (definitions, server): (Res<Assets<LevelDefinition>>, Res<AssetServer>),
+    (spots, server): (crate::game::world::level::PlayedLevel, Res<AssetServer>),
     held: Items,
     (content, mut rng): (Res<Catalogs>, ResMut<GameRng>),
     (mut effects, mut told, mut births): (
@@ -184,8 +183,8 @@ pub(super) fn befalls_at_a_device(
         // The generators that draw from one table draw from another from
         // now on (retail `SetEncounterTable`); what it holds is made ready.
         DeviceAct::Breeds { from, to } => {
-            if let Some((root, level, bodies)) = played.as_deref_mut()
-                && let Some(definition) = definitions.get(&level.definition)
+            if let Some((root, _, bodies)) = played.as_deref_mut()
+                && let Some(definition) = spots.of(*root)
                 && let Some((to, other)) = definition
                     .encounters
                     .tables
@@ -208,8 +207,8 @@ pub(super) fn befalls_at_a_device(
             }
         }
         DeviceAct::Generator(name, on) => {
-            if let Some((root, level, ..)) = played.as_deref()
-                && let Some(level) = definitions.get(&level.definition)
+            if let Some((root, ..)) = played.as_deref()
+                && let Some(level) = spots.definition()
             {
                 for (mut generator, owner) in &mut generators {
                     if owner.0 == *root
@@ -276,15 +275,14 @@ const MISSILE_REACH: f32 = 30.0;
 pub(super) fn shoots(
     In((from, dice)): In<(Vec<String>, (i32, i32, i32))>,
     mut magic: ParamSet<(Laid, Laying)>,
-    level: Single<&Level, With<InPlay>>,
-    definitions: Res<Assets<LevelDefinition>>,
+    spots: crate::game::world::level::PlayedLevel,
     party: Single<(&Position, &PartyRoster)>,
     mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against)>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
     (mut effects, mut damage): (MessageWriter<TriggerEffect>, MessageWriter<Damaged>),
 ) {
-    let Some(definition) = definitions.get(&level.definition) else { return };
+    let Some(definition) = spots.definition() else { return };
     let (at, roster) = *party;
     let dice = Dice { count: dice.0, sides: dice.1, base: dice.2 };
     for launcher in from {

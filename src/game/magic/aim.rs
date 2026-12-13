@@ -120,6 +120,17 @@ pub fn reaches(from: &Place, to: &Place, reach: f32, obstacles: &WorldObstacles)
     from.gap(to) <= reach && obstacles.clear(from.eye, to.eye)
 }
 
+/// A blast reaches a body's edge but needs a clear line to its centre.
+pub(crate) fn blast_hits(
+    spot: Vec3,
+    origin: Vec3,
+    radius: f32,
+    body: &Place,
+    obstacles: &WorldObstacles,
+) -> bool {
+    body.centre.distance(spot) - body.radius <= radius && obstacles.clear(origin, body.centre)
+}
+
 /// Who stands where, as magic sees them: whom an area takes in, the foe an
 /// aim picks, a group's leader.
 #[derive(SystemParam)]
@@ -379,9 +390,7 @@ impl Reaching<'_, '_> {
             }
             Area::Blast { spot, origin, radius } if radius > 0.0 => {
                 self.living(whose, against, |body| {
-                    let there = self.place(body);
-                    there.centre.distance(spot) - there.radius <= radius
-                        && self.obstacles.clear(origin, there.centre)
+                    blast_hits(spot, origin, radius, &self.place(body), &self.obstacles)
                 })
             }
             Area::Blast { .. } => Vec::new(),

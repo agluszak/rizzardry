@@ -54,7 +54,7 @@ struct Cancel;
 enum Action {
     Profession,
     Page(Page),
-    Allocate(Allotment, bool),
+    Allocate(bool),
     Spell(SpellId),
     Accept,
     Cancel,
@@ -64,11 +64,13 @@ enum Caption {
     Header,
     Remaining,
     Message,
-    Allocation(Allotment),
+    Allocation,
     Spell,
 }
 #[derive(Component)]
 struct PagePanel(Page);
+#[derive(Component)]
+struct AllocationRow(Allotment);
 
 fn label(
     commands: &mut Commands,
@@ -250,6 +252,7 @@ fn open(
                 for what in entries {
                     let row = commands
                         .spawn((
+                            AllocationRow(what),
                             Node {
                                 align_items: AlignItems::Center,
                                 column_gap: px(8),
@@ -262,9 +265,9 @@ fn open(
                     let cell =
                         commands.spawn((Node { width: px(330), ..default() }, ChildOf(row))).id();
                     let text = label(&mut commands, cell, &art.font, "");
-                    commands.entity(text).insert(Caption::Allocation(what));
+                    commands.entity(text).insert(Caption::Allocation);
                     for (up, sign) in [(false, "-"), (true, "+")] {
-                        button(&mut commands, row, &art, sign, Action::Allocate(what, up));
+                        button(&mut commands, row, &art, sign, Action::Allocate(up));
                     }
                 }
             }
@@ -304,13 +307,14 @@ fn cancel(
 fn press(
     event: On<Activate>,
     mut commands: Commands,
-    actions: Query<&Action>,
+    actions: Query<(&Action, &ChildOf)>,
+    rows: Query<&AllocationRow>,
     editor: Single<(Entity, &mut Editor)>,
     drafts: Query<&Becoming>,
     sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills), &Calling)>,
     members: Query<(&Birth, &Abilities, &Calling)>,
 ) -> Result {
-    let action = actions.get(event.entity)?;
+    let (action, parent) = actions.get(event.entity)?;
     let (id, mut editor) = editor.into_inner();
     editor.message.clear();
     let Ok(draft) = drafts.get(editor.member).map(Becoming::draft) else { return Ok(()) };
@@ -342,7 +346,10 @@ fn press(
                 commands.trigger(Follow { draft, profession });
             }
         }
-        Action::Allocate(what, up) => commands.trigger(Allot { draft, what, up }),
+        Action::Allocate(up) => {
+            let &AllocationRow(what) = rows.get(parent.parent())?;
+            commands.trigger(Allot { draft, what, up });
+        }
         Action::Spell(spell) => commands.trigger(Pick { draft, spell }),
     }
     Ok(())
@@ -397,7 +404,9 @@ fn refresh(
     strings: crate::presentation::screen_art::GameStrings,
     mut captions: Query<(&Caption, &ChildOf, &mut BitmapText)>,
     mut pages: Query<(&PagePanel, &mut Node, &mut Visibility)>,
-    mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
+    mut actions: Query<(Entity, &Action, &ChildOf, Has<InteractionDisabled>, &mut BackgroundColor)>,
+    rows: Query<&AllocationRow>,
+    ancestry: Query<&ChildOf>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
 ) {
     let Ok((plan, picked, abilities, usable)) =
@@ -443,19 +452,23 @@ fn refresh(
                 picks
             ),
             Caption::Message => editor.message.clone(),
-            Caption::Allocation(Allotment::Attribute(a)) => {
-                format!(
-                    "{a:?}: {} (+{})",
-                    abilities.0[a],
-                    allotted.forced[a] + allotted.attributes[a]
-                )
+            Caption::Allocation => {
+                let Ok(row) = ancestry.get(parent.parent()) else { continue };
+                match rows.get(row.parent()).map(|row| row.0) {
+                    Ok(Allotment::Attribute(a)) => format!(
+                        "{a:?}: {} (+{})",
+                        abilities.0[a],
+                        allotted.forced[a] + allotted.attributes[a]
+                    ),
+                    Ok(Allotment::Skill(s)) => format!(
+                        "{}: {} (+{})",
+                        name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
+                        training.0[s],
+                        allotted.skills[s]
+                    ),
+                    Err(_) => continue,
+                }
             }
-            Caption::Allocation(Allotment::Skill(s)) => format!(
-                "{}: {} (+{})",
-                name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
-                training.0[s],
-                allotted.skills[s]
-            ),
             Caption::Spell => {
                 let Ok((_, Action::Spell(id), ..)) = actions.get(parent.parent()) else { continue };
                 let name = &content.spells[*id].name;
@@ -471,11 +484,11 @@ fn refresh(
         crate::presentation::screen_art::display_if(&mut node, shown);
         visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
     }
-    for (id, action, disabled, mut color) in &mut actions {
+    for (id, action, parent, disabled, mut color) in &mut actions {
         let enabled = match *action {
-            Action::Allocate(what, up) => {
-                what.allowed(up, allotted, (&abilities, training, &usable))
-            }
+            Action::Allocate(up) => rows
+                .get(parent.parent())
+                .is_ok_and(|row| row.0.allowed(up, allotted, (&abilities, training, &usable))),
             Action::Spell(s) => {
                 picked.contains(s)
                     || budget.as_ref().is_some_and(|budget| study.may_pick(&plan, budget, s))
