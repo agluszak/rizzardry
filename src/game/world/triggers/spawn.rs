@@ -1,8 +1,6 @@
 //! A level's devices, made as it is: what each is and does, read from the
 //! level's definition once.
 
-use std::collections::HashMap;
-
 use bevy::prelude::*;
 
 use super::walk::WalkVolume;
@@ -24,7 +22,8 @@ pub fn spawn_devices(
     geometry: &LevelDefinition,
     props: &[Entity],
     tables: &LootTables,
-    mut speakers: HashMap<usize, Vec<crate::content::npcs::NpcId>>,
+    path: &str,
+    speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
 ) {
     super::super::particles::spawn_emitters(commands, level, geometry);
     let mut attached = vec![None; geometry.triggers.len()];
@@ -40,12 +39,25 @@ pub fn spawn_devices(
         .iter()
         .map(|prop| prop.map_or_else(|| commands.spawn(LevelOwned(level)).id(), |(prop, _)| prop))
         .collect();
+    let names = DeviceNames(
+        geometry
+            .triggers
+            .iter()
+            .zip(&devices)
+            .map(|(definition, &device)| (definition.name.to_ascii_lowercase(), device))
+            .collect(),
+    );
     let mut state = LevelState { camera_sway: geometry.camera_sway, ..default() };
     for (index, definition) in geometry.triggers.iter().enumerate() {
         let mut device = commands.entity(devices[index]);
         device.insert(Device(index));
-        if let Some(ids) = speakers.remove(&index) {
-            device.insert(crate::game::npcs::devices::PendingSpeaker(ids));
+        if let Some(speaker) = speaker(index) {
+            device.insert(speaker);
+        }
+        if names.named(&definition.name) == Some(device.id())
+            && let Some(gate) = crate::game::npcs::devices::Gate::for_device(path, &definition.name)
+        {
+            device.insert(gate);
         }
         if !definition.recipients.is_empty() {
             device.insert(Recipients(definition.recipients.iter().map(|&i| devices[i]).collect()));
@@ -98,14 +110,9 @@ pub fn spawn_devices(
             device.insert(Guarded::new(lock));
         }
         if let Some(centre) = definition.place {
-            device.insert(WalkVolume { centre, range: definition.range, order: index });
+            device.insert(WalkVolume { centre, range: definition.range });
+            state.walk_volumes.push(device.id());
         }
     }
-    let names = geometry.triggers.iter().zip(&devices);
-    let names = names.map(|(definition, &device)| (definition.name.to_ascii_lowercase(), device));
-    commands.entity(level).insert((
-        state,
-        LightActivation::default(),
-        DeviceNames(names.collect()),
-    ));
+    commands.entity(level).insert((state, LightActivation::default(), names));
 }

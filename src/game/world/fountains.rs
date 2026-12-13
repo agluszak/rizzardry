@@ -11,7 +11,7 @@ use crate::game::magic::Strength;
 use crate::game::party::roster::PartyRoster;
 use crate::game::time::GameClock;
 
-use super::triggers::{Committed, Doing, TriggerEffect};
+use super::triggers::{Doing, TriggerEffect};
 
 /// What a fountain has left to give, and where it stands.
 #[derive(Component, Debug)]
@@ -83,6 +83,6 @@ pub(super) fn drink(
         crate::game::hits::resolve(world, strike, drinkers).map(drop)
     });
     outcomes.write(TriggerEffect::FountainUsed { at: supply.at });
-    commands.trigger(Committed { device, doing });
+    super::triggers::commit(&mut commands, device, doing);
     Ok(())
 }

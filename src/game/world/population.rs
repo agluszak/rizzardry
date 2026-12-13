@@ -605,7 +605,7 @@ pub fn populate(
     (handles, bodies): (&MonsterBodies, &Assets<MonsterBody>),
     (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
     rng: &mut GameRng,
-) {
+) -> Vec<(crate::content::npcs::NpcId, Entity)> {
     let (species, items) = (&catalogs.species, &catalogs.items);
     // Every placed monster is rolled in placement order, the unborn too.
     let mut groups = HashMap::new();
@@ -643,6 +643,7 @@ pub fn populate(
     super::encounters::spawn_generators(commands, root, &geometry.encounters, rng);
     let average = npcs.average_level();
     let mut placed_actors = std::collections::HashSet::new();
+    let mut speakers = Vec::new();
     for placed in geometry.monsters.iter().filter(|placed| !placed.unborn) {
         let kind = &species[placed.species];
         let Some(id) = kind.npc else { continue };
@@ -654,9 +655,13 @@ pub fn populate(
             Newborn::placed(placed, kind, handles.get(placed.species, bodies).unwrap(), rng);
         let group = group_for(commands, placed.group);
         spawn(commands, actor, group, Some(person));
+        if catalogs.npcs[id].monster_bound {
+            speakers.push((id, person));
+        }
     }
     info!("placed {count} monsters and {} items", geometry.items.len());
     for placement in &geometry.items {
         place_item(commands, root, placement, &items[placement.item]);
     }
+    speakers
 }

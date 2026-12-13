@@ -168,6 +168,19 @@ impl NpcPopulation<'_, '_> {
         })
     }
 
+    /// Find a device's person among those already present or just placed.
+    pub(crate) fn speaker(
+        &self,
+        ids: &[NpcId],
+        placed: &[(NpcId, Entity)],
+    ) -> Option<super::NpcSpeaker> {
+        self.persons
+            .iter()
+            .find_map(|(person, id, _)| ids.contains(&id.0).then_some(person))
+            .or_else(|| placed.iter().find_map(|(id, entity)| ids.contains(id).then_some(*entity)))
+            .map(super::NpcSpeaker)
+    }
+
     pub fn place(
         &mut self,
         commands: &mut Commands,

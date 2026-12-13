@@ -1,8 +1,6 @@
 //! Changes to a device's prop and controls.
 
-use super::{
-    Committed, Device, DialState, Doing, DoorState, LevelState, TriggerEffect, TriggerState,
-};
+use super::{Device, DialState, Doing, DoorState, LevelState, TriggerEffect, TriggerState};
 use crate::content::level::Animation;
 use crate::game::world::level::{LevelOwned, PlayedLevel};
 use crate::game::world::props::{Prop, PropMotion};
@@ -45,7 +43,7 @@ pub(super) fn dial(
         level.set_variable(&name.numbered(old), false);
         level.set_variable(&name.numbered(next), true);
     }
-    commands.trigger(Committed { device, doing });
+    super::commit(&mut commands, device, doing);
 }
 
 #[derive(Clone, Copy)]
@@ -96,5 +94,5 @@ pub(in crate::game::world) fn move_prop(
         }
     }
     state.awaits_animation = true;
-    commands.trigger(Committed { device, doing });
+    super::commit(&mut commands, device, doing);
 }

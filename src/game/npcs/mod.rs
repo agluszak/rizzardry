@@ -186,7 +186,6 @@ impl Plugin for NpcPlugin {
                 Update,
                 (
                     population::initialize.before(crate::game::GameplaySet::LevelActivation),
-                    devices::bind_devices.after(crate::game::GameplaySet::LevelActivation),
                     devices::enter.after(crate::game::GameplaySet::LevelActivation),
                     population::station
                         .after(crate::game::GameplaySet::LevelActivation)

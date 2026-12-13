@@ -68,9 +68,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Settle,
         (
-            settle_exhaustion,
-            notice_the_fallen,
-            notice_the_raised,
+            settle_vitals,
             crate::game::items::weigh.run_if(not(resource_exists::<crate::game::combat::Battle>)),
             figures::follow_calling,
             crate::game::magic::castable::repertoire,
@@ -118,38 +116,25 @@ fn woken_anew(
     });
 }
 
-/// Spent stamina knocks a body out. The exhausted wake above 9.
-fn settle_exhaustion(mut bodies: Query<(&Vitals, &mut Conditions), (Changed<Vitals>, Placed)>) {
-    for (vitals, mut conditions) in &mut bodies {
+/// Settle the two consequences of a change to the body's pools: stamina
+/// controls exhaustion, and crossing zero health is a fall or a revival.
+fn settle_vitals(
+    mut bodies: Query<(Entity, &Vitals, &mut Conditions, Has<Dead>), (Changed<Vitals>, Placed)>,
+    mut commands: Commands,
+) {
+    for (body, vitals, mut conditions, dead) in &mut bodies {
         let spent = vitals.stamina.max > 0 && vitals.stamina.current == 0;
         if spent && !vitals.is_dead() && !conditions.exhausted() {
             conditions.exhaust();
         } else if conditions.exhausted() && vitals.stamina.current > COMES_ROUND_ABOVE {
             conditions.lift(Condition::Unconscious);
         }
-    }
-}
-
-/// A body whose health has run out has fallen.
-fn notice_the_fallen(
-    bodies: Query<(Entity, &Vitals), (Changed<Vitals>, Without<Dead>, Placed)>,
-    mut commands: Commands,
-) {
-    for (body, vitals) in &bodies {
-        if vitals.is_dead() {
-            commands.trigger(Fell { body });
-        }
-    }
-}
-
-/// One of the dead with health again is dead no longer.
-fn notice_the_raised(
-    bodies: Query<(Entity, &Vitals), (Changed<Vitals>, With<Dead>, Placed)>,
-    mut commands: Commands,
-) {
-    for (body, vitals) in &bodies {
-        if !vitals.is_dead() {
-            commands.entity(body).remove::<Dead>();
+        match (vitals.is_dead(), dead) {
+            (true, false) => commands.trigger(Fell { body }),
+            (false, true) => {
+                commands.entity(body).remove::<Dead>();
+            }
+            _ => {}
         }
     }
 }
