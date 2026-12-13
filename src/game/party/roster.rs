@@ -80,7 +80,7 @@ pub struct Recruit {
 impl Recruit {
     /// The new character as a draft, ready to join (`draft::Join`).
     pub fn draft(&self, commands: &mut Commands) -> Entity {
-        use crate::game::characters::draft::{Conceive, Introduce, Newborn, newborn_bundle};
+        use crate::game::characters::draft::{Conceive, Newborn, newborn_bundle};
         let draft = commands.spawn((newborn_bundle(&self.name), Newborn)).id();
         let (race, gender, profession) = (self.race, self.gender, self.profession);
         commands.trigger(Conceive { draft, race, gender, profession });
@@ -93,7 +93,7 @@ impl Recruit {
             voice,
             portrait: self.portrait.clone(),
         };
-        commands.trigger(Introduce { draft, identity });
+        commands.entity(draft).insert(identity);
         draft
     }
 }

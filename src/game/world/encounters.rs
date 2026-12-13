@@ -64,10 +64,8 @@ pub enum Arrival {
 pub struct EncounterGenerator {
     pub enabled: bool,
     pub timer: Timer,
-    interval: f32,
-    chance: i32,
+    definition: usize,
     pub(crate) table: usize,
-    harasses: bool,
 }
 
 impl EncounterBudget {
@@ -95,14 +93,9 @@ pub fn spawn_generators(
     budget.clamp();
     commands.entity(level).insert((budget, Arrival::First));
     let generators = if encounters.held { &[][..] } else { &encounters.generators[..] };
-    for definition in generators {
+    for (index, definition) in generators.iter().enumerate() {
         let Some(table) = definition.table else { continue };
-        let (interval, chance) = if definition.uses_defaults {
-            (f32::from(encounters.default_interval.max(0)), i32::from(encounters.default_chance))
-        } else {
-            (f32::from(definition.interval), i32::from(definition.chance))
-        };
-        let duration = jittered(interval, rng);
+        let duration = jittered(interval(encounters, definition), rng);
         let mut timer = Timer::from_seconds(duration, TimerMode::Once);
         timer.set_elapsed(std::time::Duration::from_secs_f32(
             definition.progress.max(0.0) * duration,
@@ -112,10 +105,8 @@ pub fn spawn_generators(
             EncounterGenerator {
                 enabled: definition.enabled && !definition.disabled,
                 timer,
-                interval,
-                chance,
+                definition: index,
                 table,
-                harasses: definition.harasses,
             },
             Transform::from_translation(definition.position),
             LevelOwned(level),
@@ -137,6 +128,14 @@ pub fn age_encounters(
         Err(_) => Arrival::Returned { away },
     };
     commands.entity(woke.level).insert(arrival);
+}
+
+fn interval(encounters: &Encounters, generator: &crate::content::level::Generator) -> f32 {
+    if generator.uses_defaults {
+        f32::from(encounters.default_interval.max(0))
+    } else {
+        f32::from(generator.interval)
+    }
 }
 
 /// An interval jittered by up to a fifth either way (retail `MonGen::Reset`).
@@ -354,9 +353,11 @@ fn poll_generators(
     mut encounters: Query<(Entity, &mut Encounter, &LevelOwned)>,
     _party: Single<(), With<PartyBody>>,
     time: Res<Time<Fixed>>,
+    level_data: super::level::PlayedLevel,
     mut rng: ResMut<GameRng>,
 ) {
     let (root, mut budget, arrival) = budgets.into_inner();
+    let Some(level) = level_data.of(root) else { return };
     let mut forced = false;
     if let Some(arrival) = arrival {
         let elapsed = match *arrival {
@@ -405,8 +406,10 @@ fn poll_generators(
     } else {
         for (entity, mut generator, owner) in &mut generators {
             if owner.0 == root && generator.timer.tick(time.delta()).is_finished() {
+                let duration =
+                    interval(&level.encounters, &level.encounters.generators[generator.definition]);
                 generator.timer =
-                    Timer::from_seconds(jittered(generator.interval, &mut rng), TimerMode::Once);
+                    Timer::from_seconds(jittered(duration, &mut rng), TimerMode::Once);
                 commands.run_system_cached_with(admit_and_retire, (entity, false));
             }
         }
@@ -494,10 +497,7 @@ fn admit_and_retire(
             }
         }
     }
-    commands.run_system_cached_with(
-        spawn_encounter,
-        (owner.0, at.translation, (generator.table, generator.chance, generator.harasses), forced),
-    );
+    commands.run_system_cached_with(spawn_encounter, (entity, forced));
     Ok(())
 }
 
@@ -508,7 +508,8 @@ fn admit_and_retire(
 /// A harassing generator never generates here: the possession facts it waits
 /// on are not kept yet.
 fn spawn_encounter(
-    In((root, at, (table, chance, harasses), forced)): In<(Entity, Vec3, (usize, i32, bool), bool)>,
+    In((entity, forced)): In<(Entity, bool)>,
+    generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
     mut commands: Commands,
     levels: Query<(&EncounterBudget, &LevelNavigation, &MonsterBodies)>,
     population: Population,
@@ -523,7 +524,18 @@ fn spawn_encounter(
     mut rng: ResMut<GameRng>,
     content: Res<crate::game::data::Catalogs>,
 ) -> Result {
+    let (generator, at, &LevelOwned(root)) = generators.get(entity)?;
+    let at = at.translation;
     let (budget, navigation, bodies) = levels.get(root)?;
+    let Some(level) = level_data.of(root) else { return Ok(()) };
+    let encounters = &level.encounters;
+    let definition = &encounters.generators[generator.definition];
+    let chance = if definition.uses_defaults {
+        i32::from(encounters.default_chance)
+    } else {
+        i32::from(definition.chance)
+    };
+
     let (party_at, roster) = *party;
     if population.count(root) >= budget.capacity()
         || (!forced && (population.occupied(root, at) || (rng.below(100) as i32) >= chance))
@@ -531,15 +543,14 @@ fn spawn_encounter(
         return Ok(());
     }
     // Harassment's possession gate is not implemented yet.
-    if harasses {
+    if definition.harasses {
         return Ok(());
     }
     let party_level = crate::game::party::mean_level(roster.iter().map(|member| {
         let (calling, companion) = characters.get(member).unwrap();
         (calling.level(), companion)
     }));
-    let Some(level) = level_data.of(root) else { return Ok(()) };
-    let table = &level.encounters.tables[table];
+    let table = &encounters.tables[generator.table];
     let Some(chosen) = choose_entry(table, party_level, night(&clock), &mut rng) else {
         return Ok(());
     };

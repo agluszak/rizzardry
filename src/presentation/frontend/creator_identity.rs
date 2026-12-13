@@ -1,7 +1,6 @@
 //! Retail portrait, personality and name page.
 use super::{
     Action, Creation, NameInput, NicknameInput, Page, absolute, creator_stats, finish_name,
-    update_name,
 };
 use crate::content::characters::{Personality, Voice};
 use crate::content::ui::SpriteSheet;
@@ -74,7 +73,7 @@ fn input(commands: &mut Commands, parent: Entity, font: Handle<Font>, y: f32, ni
     } else {
         entity.insert(NameInput);
     }
-    entity.observe(update_name).observe(finish_name);
+    entity.observe(finish_name);
 }
 
 fn choice_group(commands: &mut Commands, root: Entity, assets: &AssetServer, personality: bool) {
@@ -137,17 +136,15 @@ fn select(
     event: On<ValueChange<Entity>>,
     choices: Query<&Choice>,
     session: Single<&Creation>,
-    drafts: Query<&Identity>,
-    mut commands: Commands,
+    mut drafts: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
 ) -> Result {
     let choice = choices.get(event.value)?;
     let Some(draft) = session.mode.draft() else { return Ok(()) };
-    let mut identity = drafts.get(draft)?.clone();
+    let mut identity = drafts.get_mut(draft)?;
     match choice {
         Choice::Personality(value) => identity.personality = *value,
         Choice::Voice(value) => identity.voice = *value,
     }
-    commands.trigger(crate::game::characters::draft::Introduce { draft, identity });
     Ok(())
 }
 

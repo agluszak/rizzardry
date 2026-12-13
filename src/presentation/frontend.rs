@@ -7,8 +7,8 @@ use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::creation::{PARTY_LIMIT, PLAYABLE_RACES, default_gender, identity};
 use crate::game::characters::draft::{
-    Allot, Allotment, Allotted, Conceive, Introduce, MadeIn, Newborn, Picked, budget,
-    newborn_bundle, picks_left, unready,
+    Allot, Allotment, Allotted, Conceive, MadeIn, Newborn, Picked, budget, newborn_bundle,
+    picks_left, unready,
 };
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Identity, Training};
@@ -23,7 +23,7 @@ use bevy::input_focus::{
 };
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextEditChange};
+use bevy::text::EditableText;
 use bevy::ui::{InteractionDisabled, Pressed};
 use bevy::ui_widgets::{Activate, Button as UiButton};
 use bevy_enhanced_input::prelude::Action as InputBindingAction;
@@ -490,8 +490,8 @@ fn activate(
         &Allotted,
         (&Abilities, &Training, &UsableSkills),
         (&Birth, &Calling, &SpellPicks, &Picked),
-        &Identity,
     )>,
+    mut identities: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
     content: If<Res<Catalogs>>,
 ) -> Result {
     if !dialogs.is_empty() {
@@ -576,7 +576,7 @@ fn activate(
         }
         Action::DeleteCandidate => {
             if let Some(candidate) = session.selected
-                && let Ok((.., identity)) = drafts.get(candidate)
+                && let Ok(identity) = identities.get(candidate)
             {
                 confirmation::open(&mut commands, &assets, candidate, &identity.name, &mut focus);
             }
@@ -592,7 +592,7 @@ fn activate(
                 if session.choices.open == Some(choice) { None } else { Some(choice) };
         }
         Action::Page(Page::Skills) if session.mode.page() == Page::Identity => {
-            if let Some((spent, (abilities, ..), (_, calling, granted, picked), _)) = sheet
+            if let Some((spent, (abilities, ..), (_, calling, granted, picked))) = sheet
                 && session.choices.complete()
                 && spent.attributes_done(abilities)
             {
@@ -601,7 +601,7 @@ fn activate(
             }
         }
         Action::Page(Page::Skills) if session.mode.page() == Page::Magic => {
-            if let Some((_, _, (_, calling, granted, picked), _)) = sheet {
+            if let Some((_, _, (_, calling, granted, picked))) = sheet {
                 let (left, total) = spell_picks(calling, granted, picked, &content);
                 if left > 0 && left < total {
                     confirmation::confirm_remaining_spells(&mut commands, &assets, &mut focus);
@@ -611,17 +611,19 @@ fn activate(
             }
         }
         Action::Page(Page::Identity) if session.mode.page() == Page::Skills => {
-            let magic = sheet.is_some_and(|(_, _, (_, calling, granted, picked), _)| {
+            let magic = sheet.is_some_and(|(_, _, (_, calling, granted, picked))| {
                 spell_picks(calling, granted, picked, &content).1 > 0
             });
             session.mode.set_page(if magic { Page::Magic } else { Page::Identity });
         }
         Action::Page(Page::Review) if session.mode.page() == Page::Skills => {
-            if let Some((allotted, (_, training, usable), _, identity)) = sheet
+            if let Some((allotted, (_, training, usable), _)) = sheet
                 && allotted.skills_done((training, usable))
             {
                 session.mode.set_page(Page::Review);
-                let nickname = !identity.full_name.trim().is_empty();
+                let nickname = editing
+                    .and_then(|draft| identities.get(draft).ok())
+                    .is_some_and(|identity| !identity.full_name.trim().is_empty());
                 if let Some(entity) = names.iter_mut().find_map(|(entity, _, is_nickname)| {
                     (nickname == is_nickname).then_some(entity)
                 }) {
@@ -647,10 +649,8 @@ fn activate(
             });
         }
         action => {
-            let (
-                Some(draft),
-                Some((spent, (abilities, training, usable), (birth, calling, _, _), identity)),
-            ) = (editing, sheet)
+            let (Some(draft), Some((spent, (abilities, training, usable), (birth, calling, _, _)))) =
+                (editing, sheet)
             else {
                 return Ok(());
             };
@@ -716,13 +716,8 @@ fn activate(
                     } else {
                         identity::next_portrait_group
                     };
-                    commands.trigger(Introduce {
-                        draft,
-                        identity: Identity {
-                            portrait: change(&identity.portrait, direction).into(),
-                            ..identity.clone()
-                        },
-                    });
+                    let mut identity = identities.get_mut(draft)?;
+                    identity.portrait = change(&identity.portrait, direction).into();
                     Ok(())
                 }
                 Action::Attribute(_, up) | Action::Skill(_, up) => {
@@ -801,7 +796,8 @@ fn spell_picks(
 fn commit_creation(
     mut sessions: Query<(Entity, &mut Creation), With<FinishPending>>,
     inputs: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,
-    drafts: Query<(&Identity, &Allotted, (&Abilities, &Training, &UsableSkills))>,
+    sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills))>,
+    mut identities: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
     mut commands: Commands,
 ) {
     for (entity, mut session) in &mut sessions {
@@ -815,54 +811,36 @@ fn commit_creation(
             continue;
         }
         let Some(draft) = session.mode.draft() else { continue };
-        let (identity, spent, sheet) = drafts.get(draft).expect("the draft edited is a character");
-        let mut identity = identity.clone();
-        for (input, nickname) in &inputs {
-            let value = input.value().to_string();
-            if nickname {
-                identity.name = value;
-            } else {
-                identity.full_name = value;
-            }
+        let (spent, sheet) = sheets.get(draft).expect("the draft edited is a character");
+        let (full, short) = inputs.iter().fold((None, None), |(full, short), (input, nickname)| {
+            let name = Some(input.value().to_string());
+            if nickname { (full, name) } else { (name, short) }
+        });
+        let taken = short.as_deref().is_some_and(|name| {
+            crate::game::characters::draft::nickname_taken(
+                name,
+                session.candidates.iter().filter_map(|&other| identities.get(other).ok()),
+            )
+        });
+        let Ok(mut identity) = identities.get_mut(draft) else { continue };
+        if let Some(full) = full {
+            identity.full_name = full;
         }
-        // The nickname is told apart from every other character made.
-        let others = session.candidates.iter().filter_map(|&other| drafts.get(other).ok());
-        let taken = crate::game::characters::draft::nickname_taken(
-            &identity.name,
-            others.map(|(theirs, ..)| theirs),
-        );
+        if let Some(short) = short {
+            identity.name = short;
+        }
         match unready(&identity, spent, sheet) {
             Some(why) => session.message = why.into(),
             None if taken => {
                 session.message = "A character with that nickname already exists.".into();
             }
             None => {
-                commands.trigger(Introduce { draft, identity });
                 session.candidates.push(draft);
                 session.selected = Some(draft);
                 session.mode = CreationMode::Party;
             }
         }
     }
-}
-
-fn update_name(
-    event: On<TextEditChange>,
-    names: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,
-    session: Single<&Creation>,
-    drafts: Query<&Identity>,
-    mut commands: Commands,
-) -> Result {
-    let (name, nickname) = names.get(event.event_target())?;
-    let Some(draft) = session.mode.draft() else { return Ok(()) };
-    let mut identity = drafts.get(draft)?.clone();
-    let value = name.value().to_string();
-    let field = if nickname { &mut identity.name } else { &mut identity.full_name };
-    if *field != value {
-        *field = value;
-        commands.trigger(Introduce { draft, identity });
-    }
-    Ok(())
 }
 
 fn finish_name(

@@ -820,19 +820,6 @@ pub fn unready(
     unfinished(allotted, (abilities, training, usable))
 }
 
-/// A new character is named, or given a portrait, personality or voice.
-#[derive(EntityEvent, Clone, Debug)]
-pub struct Introduce {
-    #[event_target]
-    pub draft: Entity,
-    pub identity: Identity,
-}
-
-fn introduce(introduce: On<Introduce>, mut drafts: Query<&mut Identity, With<Drafted>>) -> Result {
-    drafts.get_mut(introduce.draft)?.set_if_neq(introduce.identity.clone());
-    Ok(())
-}
-
 /// A new character joins the party, complete (retail
 /// `FinalizeCreatedCharacter`, `AddCharacterStartingEquipment`): what was
 /// spent is theirs, their goal is their profession's weight, their health,
@@ -873,7 +860,6 @@ fn join(
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, let_go_stale)
-        .add_observer(introduce)
         .add_observer(join)
         .add_observer(allot)
         .add_observer(refund)
@@ -959,8 +945,7 @@ mod tests {
             portrait: "humf1".into(),
             ..default()
         };
-        world.trigger(Introduce { draft, identity });
-        world.flush();
+        world.entity_mut(draft).insert(identity);
         let mut ready =
             world.query::<(&Identity, &Allotted, (&Abilities, &Training, &UsableSkills))>();
         let (identity, spent, sheet) = ready.get(world, draft).unwrap();
