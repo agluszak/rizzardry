@@ -55,9 +55,10 @@ fn advance(
         if carries(member).is_some() {
             return Ok(());
         }
-        let room = items.pack_room(member, definition.id, true, 1)
-            + items.pool_room(party, definition.id, true, 1);
-        if room == 0 {
+        // An omnigun is charged equipment, not a stack: a slot is all it needs.
+        if items.free_pack_slot(member).is_none()
+            && items.pool(party).len() >= crate::game::items::POOL_LIMIT
+        {
             return Ok(());
         }
         let given = make(&mut commands, definition, roll_amount(definition, &mut rng, false), true);

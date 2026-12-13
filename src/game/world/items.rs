@@ -78,80 +78,56 @@ pub fn place_item(
     lay(commands, level, (placement.position, placement.hidden), item);
 }
 
-/// The player takes an item lying in the world.
+/// Item gestures carry the player's order. The item and hand are checked
+/// after each gesture commits, not predicted in a second inventory.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
-pub struct TakeItem {
-    pub item: Entity,
+pub enum ItemGesture {
+    Take(Entity),
+    Drop(Dir3),
 }
 
-/// The player throws the held item from the party's eye along `aim`.
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
-pub struct DropHeld {
-    pub aim: Dir3,
+pub fn handle_gestures(mut requests: MessageReader<ItemGesture>, mut commands: Commands) {
+    for &gesture in requests.read() {
+        commands.run_system_cached_with(handle_gesture, gesture);
+    }
 }
 
-/// Take items the party can reach from its eye (retail measures to the
-/// model bounds' centre, `ItemDistanceToCamera`; the gameplay placement
-/// stands in, so pickup never needs artwork): a lone item into the hand,
-/// a bag's contents into the pool as far as there is room.
-pub fn take_items(
-    mut requests: MessageReader<TakeItem>,
+fn handle_gesture(
+    In(gesture): In<ItemGesture>,
     freedom: crate::game::freedom::Freedom,
     party: Single<(Entity, &avian3d::prelude::Position), With<Party>>,
     held: Items,
     lying: Query<(super::ActorPose, Has<Bag>), (With<Lying>, Without<Hidden>)>,
-    mut commands: Commands,
-) {
-    let (party, position) = *party;
-    let eye = crate::game::party::body::PartyBody::eye(position);
-    let mut taken = Vec::new();
-    // The hand fills as a lone item is taken, though it shows only once
-    // the takings are carried out.
-    let mut handful = held.held(party).is_some();
-    for &TakeItem { item } in requests.read() {
-        // A second take of an item already taken finds nothing.
-        let Ok((at, bag)) = lying.get(item) else { continue };
-        if !freedom.free()
-            || taken.contains(&item)
-            || eye.distance(at.translation()) > REACH
-            || handful
-        {
-            continue;
-        }
-        taken.push(item);
-        let inside = held.stowed(item);
-        if !bag {
-            commands.trigger(Put { item, at: Place::Hand });
-            handful = true;
-        } else if inside.is_empty() {
-            commands.entity(item).despawn();
-        }
-        // What the pool has no room for stays in the bag, which is gone once
-        // it is empty.
-        for &inside in inside {
-            commands.trigger(Give { told: true, ..Give::to_pool(inside) });
-        }
-    }
-}
-
-/// Throw the held item: it stops short of what it hits and rests above the
-/// ground below, or stays in hand if there is no ground.
-pub fn drop_held(
-    mut requests: MessageReader<DropHeld>,
-    freedom: crate::game::freedom::Freedom,
-    party: Single<(Entity, &avian3d::prelude::Position), With<Party>>,
-    held: Items,
     obstacles: super::obstacles::WorldObstacles,
     mut commands: Commands,
 ) {
+    if !freedom.free() {
+        return;
+    }
     let (party, position) = *party;
     let eye = crate::game::party::body::PartyBody::eye(position);
-    for &DropHeld { aim } in requests.read() {
-        if !freedom.free() || held.held(party).is_none() {
-            continue;
+    match gesture {
+        ItemGesture::Take(item) if held.held(party).is_none() => {
+            let Ok((at, bag)) = lying.get(item) else { return };
+            if eye.distance(at.translation()) > REACH {
+                return;
+            }
+            if !bag {
+                commands.trigger(Put { item, at: Place::Hand });
+            } else if held.stowed(item).is_empty() {
+                commands.entity(item).despawn();
+            } else {
+                for &inside in held.stowed(item) {
+                    commands.trigger(Give { told: true, ..Give::to_pool(inside) });
+                }
+            }
         }
-        let Some(ground) = landing(eye, aim, &obstacles) else { continue };
-        commands.trigger(Throw { at: ground + Vec3::Y * CLEARANCE });
+        ItemGesture::Drop(aim) if held.held(party).is_some() => {
+            if let Some(ground) = landing(eye, aim, &obstacles) {
+                commands.trigger(Throw { at: ground + Vec3::Y * CLEARANCE });
+            }
+        }
+        _ => {}
     }
 }
 

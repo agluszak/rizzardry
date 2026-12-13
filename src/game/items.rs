@@ -175,6 +175,18 @@ impl Default for CarriedAt {
 #[relationship_target(relationship = CarriedBy, linked_spawn)]
 pub(crate) struct Carries(Vec<Entity>);
 
+impl Carries {
+    fn pack(&self, location: impl Fn(Entity) -> CarriedAt) -> [Option<Entity>; PACK_SLOTS] {
+        let mut slots = [None; PACK_SLOTS];
+        for item in self.iter() {
+            if let CarriedAt::Packed(slot) = location(item) {
+                slots[slot] = Some(item);
+            }
+        }
+        slots
+    }
+}
+
 /// An item in the party's pool.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[relationship(relationship_target = Pool)]
@@ -360,13 +372,9 @@ impl Items<'_, '_> {
 
     /// A member's pack, slot by slot.
     pub fn pack(&self, member: Entity) -> [Option<Entity>; PACK_SLOTS] {
-        let mut slots = [None; PACK_SLOTS];
-        for item in self.carriers.get(member).into_iter().flat_map(Carries::iter) {
-            if let CarriedAt::Packed(slot) = self.carried.get(item).expect("a carried item").at {
-                slots[slot] = Some(item);
-            }
-        }
-        slots
+        self.carriers.get(member).map_or([None; PACK_SLOTS], |items| {
+            items.pack(|item| self.carried.get(item).expect("a carried item").at)
+        })
     }
 
     /// Everything a member carries: what they wear, then their pack in order.
@@ -523,38 +531,8 @@ impl Items<'_, '_> {
             .map_or(0, |item| space(u16::from(item.stack_limit), count.of))
     }
 
-    /// How many units of an item of this definition, known or not, the
-    /// stacks among `holding` have room for.
-    pub fn room_among(
-        &self,
-        holding: impl IntoIterator<Item = Entity>,
-        id: ItemId,
-        identified: bool,
-    ) -> u32 {
-        holding
-            .into_iter()
-            .filter_map(|stack| {
-                let (item, count, _, known) = self.items.get(stack).ok()?;
-                (item.0 == id && known.identified == identified).then_some(count?)
-            })
-            .map(|count| u32::from(self.room_in(id, count)))
-            .sum()
-    }
-
-    /// How many units of this definition a party's pool could take: what its
-    /// alike rows have room for, and a row's worth (`per_row`) for each row
-    /// still free.
-    pub fn pool_room(&self, party: Entity, id: ItemId, identified: bool, per_row: u32) -> u32 {
-        let rows = self.pool(party);
-        self.room_among(rows.iter().copied(), id, identified)
-            + (POOL_LIMIT - rows.len()) as u32 * per_row
-    }
-
-    /// How many of `wanted` units a member could take: what the stacks they
-    /// carry have room for, and all of it if a pack slot is free.
-    pub fn pack_room(&self, member: Entity, id: ItemId, identified: bool, wanted: u32) -> u32 {
-        let alike = self.room_among(self.carried(member), id, identified);
-        if self.pack(member).iter().any(Option::is_none) { alike.max(wanted) } else { alike }
+    pub fn free_pack_slot(&self, member: Entity) -> Option<usize> {
+        self.pack(member).iter().position(Option::is_none)
     }
 }
 
@@ -974,20 +952,18 @@ fn receive(
             world.despawn(item);
             return 0;
         }
-        if merged > 0 {
-            world.get_mut::<Count>(item).unwrap().of -= merged;
+        let remaining = stock - merged;
+        if merged != 0 {
+            world.get_mut::<Count>(item).unwrap().of = remaining;
         }
         if let Some(at) = vacant
-            && left > 0
-            && left < stock - merged
+            && (1..remaining).contains(&left)
         {
             split_at(world, item, left, at, party);
             return 0;
         }
     }
-    if left > 0
-        && let Some(at) = vacant
-    {
+    if let Some(at) = vacant.filter(|_| left != 0) {
         put_at(world, item, at, party, false);
         return 0;
     }
@@ -1016,21 +992,20 @@ fn fill_pack(
     amount: u16,
     member: Entity,
 ) -> u16 {
-    let mut packed = [None; PACK_SLOTS];
-    let mut worn = Vec::new();
-    for carried in world.get::<Carries>(member).into_iter().flat_map(Carries::iter) {
-        match world.get::<CarriedBy>(carried).unwrap().at {
-            CarriedAt::Packed(slot) => packed[slot] = Some(carried),
-            CarriedAt::Worn(_) => worn.push(carried),
-        }
-    }
+    let Some(carries) = world.get::<Carries>(member) else {
+        return receive(world, party, item, amount, [], Some(Place::packed(member, 0)));
+    };
+    let location = |item| world.get::<CarriedBy>(item).expect("a carried item").at;
+    let packed = carries.pack(location);
+    let dressed: Vec<_> =
+        carries.iter().filter(|&item| matches!(location(item), CarriedAt::Worn(_))).collect();
     let vacant = packed.iter().position(Option::is_none).map(|slot| Place::packed(member, slot));
     receive(
         world,
         party,
         item,
         amount,
-        worn.into_iter().chain(packed.into_iter().flatten()),
+        dressed.into_iter().chain(packed.into_iter().flatten()),
         vacant,
     )
 }
@@ -1211,8 +1186,7 @@ fn carry(
         let displaced = partner.filter(|&(_, other)| {
             items.wearable(other).is_some_and(|other| !hold_together(coming, other))
         });
-        let vacating: Vec<EquipSlot> =
-            std::iter::once(slot).chain(displaced.map(|(other, _)| other)).collect();
+        let vacating = [slot, displaced.map_or(slot, |(other, _)| other)];
         if let Some((other, leaving)) = displaced {
             held_fast(leaving, other, commands)?;
         }
@@ -1228,7 +1202,7 @@ fn carry(
                 .chain(items.pool(party).iter().copied())
                 .map(|onto| u32::from(items.room(onto, leaving)))
                 .sum();
-            let pack_full = items.pack(member).iter().all(Option::is_some);
+            let pack_full = items.free_pack_slot(member).is_none();
             if pack_full && items.pool(party).len() >= POOL_LIMIT && room < items.units(leaving) {
                 return Err(Refusal::NoRoom);
             }

@@ -88,8 +88,7 @@ impl Plugin for WorldPlugin {
             .init_resource::<search::Search>()
             .add_message::<triggers::TriggerEffect>()
             .add_message::<interaction::LockNews>()
-            .add_message::<items::TakeItem>()
-            .add_message::<items::DropHeld>()
+            .add_message::<items::ItemGesture>()
             .add_message::<population::Birth>()
             .add_observer(crate::game::automap::commit_note)
             .add_plugins((interaction::plugin, encounters::plugin, triggers::plugin))
@@ -110,10 +109,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     level::activate_level.in_set(GameplaySet::LevelActivation),
-                    (items::take_items, items::drop_held)
-                        .chain()
-                        .after(GameplaySet::Bodies)
-                        .before(GameplaySet::Combat),
+                    items::handle_gestures.after(GameplaySet::Bodies).before(GameplaySet::Combat),
                     population::give_birth.run_if(level::level_active).before(GameplaySet::Combat),
                     population::come.run_if(level::level_active).before(GameplaySet::Combat),
                     search::toggle_search.run_if(level::level_active).after(level::activate_level),

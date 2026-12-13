@@ -79,8 +79,8 @@ enum Fate {
 }
 
 /// A swing uses the actor's current allegiance and remaining attacks.
-pub(super) fn strikes(
-    In((actor, fights)): In<(Entity, Fights)>,
+pub(super) fn strike_with(
+    In((actor, fights, other_set)): In<(Entity, Fights, bool)>,
     mut commands: Commands,
     actors: Query<(Has<Berserk>, Has<AttacksLeft>, Has<PartyMember>, &Conditions)>,
 ) -> Result {
@@ -90,7 +90,7 @@ pub(super) fn strikes(
     }
     let stance = if insane { Stance::Friendly } else { Stance::Hostile };
     let as_actor = if member {
-        SearchAs::Member { fellows: insane || conditions.has(Condition::Turncoat) }
+        SearchAs::Member { fellows: insane || conditions.has(Condition::Turncoat), other_set }
     } else {
         SearchAs::Monster
     };
@@ -102,7 +102,7 @@ pub(super) fn strikes(
 #[derive(Clone, Copy)]
 pub(super) enum SearchAs {
     Monster,
-    Member { fellows: bool },
+    Member { fellows: bool, other_set: bool },
     Insane { member: bool },
 }
 
@@ -149,15 +149,15 @@ pub(super) fn begin(
     commands.queue(move |world: &mut World| -> Result {
         let fellows = match as_actor {
             SearchAs::Monster => false,
-            SearchAs::Member { fellows } | SearchAs::Insane { member: fellows } => fellows,
+            SearchAs::Member { fellows, .. } | SearchAs::Insane { member: fellows } => fellows,
         };
         let search = world.run_system_cached_with(seek, (actor, stance, fellows, fights))?;
         match search {
             Search::Strike(_) | Search::Wait => {
                 match as_actor {
-                    SearchAs::Member { .. } => {
-                        let (): () =
-                            world.run_system_cached_with(super::other_set::found, actor)?;
+                    SearchAs::Member { other_set, .. } => {
+                        let (): () = world
+                            .run_system_cached_with(super::other_set::found, (actor, other_set))?;
                     }
                     SearchAs::Insane { .. } => {
                         world.run_system_cached_with(super::action::turned_berserk, actor)?;
@@ -175,10 +175,10 @@ pub(super) fn begin(
                 SearchAs::Monster => {
                     let (): () = world.run_system_cached_with(close_in, (actor, nearest))?;
                 }
-                SearchAs::Member { .. } => {
+                SearchAs::Member { other_set, .. } => {
                     let (): () = world.run_system_cached_with(
                         super::other_set::nobody,
-                        (actor, fights, evaded),
+                        (actor, fights, evaded, other_set),
                     )?;
                 }
                 SearchAs::Insane { .. } => {

@@ -4,7 +4,7 @@ use super::controls::Interact;
 use super::morph_picking::MorphRayCast;
 use super::party_view::PartyCamera;
 use crate::game::items::{Items, Lying};
-use crate::game::world::items::{DropHeld, TakeItem};
+use crate::game::world::items::ItemGesture;
 use crate::game::world::population::Monster;
 use crate::game::world::props::Prop;
 use crate::game::world::triggers::{Activate, By, Device};
@@ -71,7 +71,7 @@ pub fn activate_selection(
     held: Items,
     npcs: Query<&crate::game::npcs::Embodies>,
     mut commands: Commands,
-    mut requests: (MessageWriter<TakeItem>, MessageWriter<DropHeld>),
+    mut requests: MessageWriter<ItemGesture>,
 ) {
     if !interact.contains(ActionEvents::START) {
         return;
@@ -99,9 +99,9 @@ pub fn activate_selection(
         // Only where the pointer aims matters; gameplay throws from the
         // party's eye, not the drawn (perhaps shaking) camera.
         let Some(ray) = selection.ray else { return };
-        requests.1.write(DropHeld { aim: ray.direction });
+        requests.write(ItemGesture::Drop(ray.direction));
     } else if let Some(hit) = selection.hit {
-        requests.0.write(TakeItem { item: hit.entity });
+        requests.write(ItemGesture::Take(hit.entity));
     }
 }
 

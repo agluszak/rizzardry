@@ -9,14 +9,28 @@ use crate::content::ui::TextTable;
 use crate::game::characters::{Race, Vitals};
 
 /// The two empty hand sprites used by the HUD and character review.
-pub fn empty_hands(race: crate::game::characters::Race) -> [&'static str; 2] {
-    use crate::game::characters::Race;
+fn empty_hands(race: Race) -> [&'static str; 2] {
     match race {
         Race::Faerie => ["fhandright", "fhandleft"],
         Race::Lizardman | Race::Dracon | Race::TRang | Race::Rapax => ["clawright", "clawleft"],
         Race::Felpurr | Race::Rawulf | Race::Mook | Race::Trynnie => ["pawright", "pawleft"],
         Race::Android => ["rhandright", "rhandleft"],
         _ => ["handright", "handleft"],
+    }
+}
+
+/// The hand art is the equipped item at frame 2, or the race's bare hand.
+pub(super) fn hand_art(
+    race: Race,
+    off: bool,
+    item: Option<&crate::content::items::ItemDefinition>,
+) -> (String, usize) {
+    match item {
+        Some(item) => (crate::content::paths::retail(&item.image), 2),
+        None => {
+            let hand = empty_hands(race)[usize::from(off)];
+            (format!("retail://data/main interface/{hand}.sti"), 0)
+        }
     }
 }
 

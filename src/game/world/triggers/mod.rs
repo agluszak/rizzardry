@@ -691,34 +691,33 @@ fn bid(
     mut commands: Commands,
 ) {
     let (names, mut variables) = levels.into_inner();
-    let mut run = |name: &str| {
-        if let Some(device) = names.named(name) {
-            commands.trigger(Activate { device, by: By::Level });
-        }
-    };
     match bid.event() {
-        Bid::Run(name) => run(name),
-        Bid::RunOnce(name) => {
-            let state = names.named(name).map(|d| states.get(d).expect("a device"));
-            if state.is_some_and(|state| !state.fired) {
-                run(name);
-            }
-        }
-        Bid::SwitchOff(name) | Bid::SwitchOn(name) | Bid::Enable(name) => {
-            if let Some(device) = names.named(name) {
-                let mut state = states.get_mut(device).expect("a device");
-                state.on = !matches!(bid.event(), Bid::SwitchOff(_));
-            }
-            if matches!(bid.event(), Bid::SwitchOn(_)) {
-                run(name);
-            }
-        }
-        Bid::Unlock(name) => {
-            if let Some(device) = names.named(name) {
-                commands.entity(device).remove::<Guarded>();
-                if let Ok(mut door) = doors.get_mut(device) {
-                    door.locked = false;
+        Bid::Run(name)
+        | Bid::RunOnce(name)
+        | Bid::SwitchOff(name)
+        | Bid::SwitchOn(name)
+        | Bid::Enable(name)
+        | Bid::Unlock(name) => {
+            let Some(device) = names.named(name) else { return };
+            let run = match bid.event() {
+                Bid::Run(_) => true,
+                Bid::RunOnce(_) => !states.get(device).expect("a device").fired,
+                Bid::SwitchOff(_) | Bid::SwitchOn(_) | Bid::Enable(_) => {
+                    let mut state = states.get_mut(device).expect("a device");
+                    state.on = !matches!(bid.event(), Bid::SwitchOff(_));
+                    matches!(bid.event(), Bid::SwitchOn(_))
                 }
+                Bid::Unlock(_) => {
+                    commands.entity(device).remove::<Guarded>();
+                    if let Ok(mut door) = doors.get_mut(device) {
+                        door.locked = false;
+                    }
+                    false
+                }
+                _ => unreachable!(),
+            };
+            if run {
+                commands.trigger(Activate { device, by: By::Level });
             }
         }
         Bid::Set(name, value) => {

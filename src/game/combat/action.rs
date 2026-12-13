@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::effort::{Effort, Exerted};
 use super::monster::close;
 use super::monster::conduct::Conduct;
-use super::swings::strikes;
+use super::swings::strike_with;
 use super::turn::{
     Berserk, Fleeing, Guarding, Interceptions, MadeSpecial, Moved, Ordered, SpecialCooldown, Waited,
 };
@@ -158,8 +158,10 @@ pub(super) fn act(
             tell(Interrupt::Lured);
             commands.run_system_cached_with(follow_lure, actor);
         } else if conditions.has(Condition::Turncoat) && member {
-            commands
-                .run_system_cached_with(strikes, (actor, Fights { waits: false, berserk: false }));
+            commands.run_system_cached_with(
+                strike_with,
+                (actor, Fights { waits: false, berserk: false }, false),
+            );
         } else {
             let at_foes = matches!(
                 action,
@@ -170,7 +172,7 @@ pub(super) fn act(
             }
             match action {
                 Attempt::Strike(fights) => {
-                    commands.run_system_cached_with(strikes, (actor, fights))
+                    commands.run_system_cached_with(strike_with, (actor, fights, false))
                 }
                 Attempt::Retreat(conduct) => {
                     commands.run_system_cached_with(retreat, (actor, conduct, false));
@@ -202,7 +204,10 @@ pub(super) fn act(
     };
     tell(stopped);
     if berserk && monster {
-        commands.run_system_cached_with(strikes, (actor, Fights { waits: false, berserk: false }));
+        commands.run_system_cached_with(
+            strike_with,
+            (actor, Fights { waits: false, berserk: false }, false),
+        );
     } else {
         super::turn::finish(&mut commands, actor);
         commands.run_system_cached(super::turn::pause);

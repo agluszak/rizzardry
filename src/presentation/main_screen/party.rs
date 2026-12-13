@@ -372,17 +372,7 @@ pub(super) fn draw_party(
                 shown = !dead && !(off && two_handed);
                 let hand = if off { EquipSlot::Secondary } else { EquipSlot::Primary };
                 let item = worn(hand);
-                source = Some(match item {
-                    Some(d) => image(&d.image, 2),
-                    None => image(
-                        &format!(
-                            "data/main interface/{}.sti",
-                            crate::presentation::screen_art::empty_hands(birth.race)
-                                [usize::from(off)]
-                        ),
-                        0,
-                    ),
-                });
+                source = Some(super::super::screen_art::hand_art(birth.race, off, item));
                 hand_x = Some(
                     (if slot.is_multiple_of(2) { 2.0 } else { 619.0 })
                         + if item.is_some() { 3.0 } else { 4.0 },

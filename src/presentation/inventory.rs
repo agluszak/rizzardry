@@ -24,7 +24,7 @@ use bevy_enhanced_input::prelude::*;
 use enumset::EnumSet;
 
 use super::screen_art::{
-    BitmapText, Picture, absolute, centred, empty_hands, label, picture, rect, screen,
+    BitmapText, Picture, absolute, centred, hand_art, label, picture, rect, screen,
 };
 use crate::content::items::QuantityKind;
 use crate::content::ui::SpriteSheet;
@@ -778,17 +778,14 @@ fn draw_header_condition(
 fn draw_header_hands(
     screen: Single<&InventoryScreen>,
     assets: Res<AssetServer>,
-    content: If<Res<Catalogs>>,
     members: Query<(&crate::game::characters::Birth, &crate::game::actors::Armour)>,
     held: Items,
     mut parts: Query<(&HeaderHand, &mut Visibility, Option<&mut Picture>, Option<&mut BitmapText>)>,
 ) {
-    let catalog = &content.items;
     let (birth, armour) = members.get(screen.member).unwrap();
     let worn = |slot| held.worn(screen.member, slot);
-    let two_handed = worn(EquipSlot::Primary)
-        .and_then(|item| held.id(item))
-        .is_some_and(|id| catalog[id].two_handed);
+    let two_handed =
+        held.worn_definition(screen.member, EquipSlot::Primary).is_some_and(|d| d.two_handed);
     for (part, mut visibility, picture, text) in &mut parts {
         let off = matches!(*part, HeaderHand::Hand(true) | HeaderHand::Count(true));
         let item = worn(if off { EquipSlot::Secondary } else { EquipSlot::Primary });
@@ -802,17 +799,9 @@ fn draw_header_hands(
                 });
             }
             (HeaderHand::Hand(_), Some(mut picture), _) => {
-                let (path, frame, x) = match item.and_then(|e| held.id(e)) {
-                    Some(id) => (crate::content::paths::retail(&catalog[id].image), 2, 132.),
-                    None => (
-                        format!(
-                            "retail://data/main interface/{}.sti",
-                            empty_hands(birth.race)[usize::from(off)]
-                        ),
-                        0,
-                        133.,
-                    ),
-                };
+                let (path, frame) =
+                    hand_art(birth.race, off, item.and_then(|e| held.definition(e)));
+                let x = if frame == 0 { 133.0 } else { 132.0 };
                 show_sheet(&mut picture, &assets, path);
                 picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(frame);
                 picture.reborrow().map_unchanged(|p| &mut p.at.x).set_if_neq(x);
