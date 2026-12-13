@@ -9,7 +9,6 @@ use bevy::prelude::*;
 use super::interaction::{AttemptOn, DeviceAttempt, DeviceInteraction, Work};
 use super::props::PropMotion;
 use super::triggers::{Doing, TriggerEffect, acts};
-use crate::content::level::Animation;
 use crate::game::characters::Calling;
 use crate::game::inventory::PartyInventory;
 use crate::game::items::{Bag, Give, Items, Lying, Place, Put, Stows, make, roll_amount};
@@ -29,7 +28,7 @@ pub struct Container(pub Option<usize>);
 /// several are looked through, the lid opening first if it is shut. One
 /// already being looked through does nothing.
 pub(crate) fn open(
-    In((entity, doing, animation)): In<(Entity, Doing, Animation)>,
+    In((entity, doing)): In<(Entity, Doing)>,
     mut containers: Query<(&mut Container, &PropMotion, Has<DeviceAttempt>)>,
     content: Res<crate::game::data::Catalogs>,
     mut purse: Single<&mut PartyInventory>,
@@ -81,10 +80,7 @@ pub(crate) fn open(
         commands.trigger(Put { item, at: Place::Hand });
     }
     if !several || motion.target <= 0.0 {
-        commands.run_system_cached_with(
-            acts::move_prop,
-            (entity, doing, acts::Motion::Animate(animation)),
-        );
+        commands.run_system_cached_with(acts::move_prop, (entity, doing));
     }
     Ok(())
 }

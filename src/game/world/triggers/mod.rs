@@ -504,26 +504,11 @@ fn perform(
             commands.run_system_cached_with(acts::dial, (device, doing));
             return Ok(());
         }
-        OpenDoor | ToggleDoor => {
-            commands.run_system_cached_with(
-                acts::move_prop,
-                (
-                    device,
-                    doing,
-                    acts::Motion::Door { open_only: matches!(chosen.action, OpenDoor) },
-                ),
-            );
-            return Ok(());
-        }
-        Animate(animation) => {
-            let input = (device, doing, *animation);
-            if container {
-                commands.run_system_cached_with(super::containers::open, input);
+        OpenDoor | ToggleDoor | Animate(_) => {
+            if container && matches!(chosen.action, Animate(_)) {
+                commands.run_system_cached_with(super::containers::open, (device, doing));
             } else {
-                commands.run_system_cached_with(
-                    acts::move_prop,
-                    (device, doing, acts::Motion::Animate(*animation)),
-                );
+                commands.run_system_cached_with(acts::move_prop, (device, doing));
             }
             return Ok(());
         }

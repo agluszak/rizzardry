@@ -380,29 +380,30 @@ pub(super) fn answer(
     if talk.closing {
         return Ok(());
     }
-    match (talk.asked.cloned(), &answer.reply) {
+    match (talk.asked, &answer.reply) {
         (Some(Asked::Options { quote, words, .. }), Reply::Word(text)) => {
-            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(quote))) else {
+            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(*quote))) else {
                 return Ok(());
             };
             let listed = words.iter().any(|word| word.eq_ignore_ascii_case(text));
-            let replies = || {
-                q.operations.iter().filter_map(|op| match op {
-                    DialogueOp::Reply { response, role, words } => Some((*response, *role, words)),
-                    _ => None,
-                })
-            };
-            let own = replies()
-                .find(|(_, role, words)| {
-                    *role == 3 && listed && words.iter().any(|w| w.eq_ignore_ascii_case(text))
-                })
-                .or_else(|| replies().find(|(_, role, _)| *role == if listed { 1 } else { 2 }));
-            let Some((next, ..)) = own else { return Ok(()) };
+            let fallback = if listed { 1 } else { 2 };
+            let mut next = None;
+            for op in &q.operations {
+                let DialogueOp::Reply { response, role, words } = op else { continue };
+                if *role == 3 && listed && words.iter().any(|w| w.eq_ignore_ascii_case(text)) {
+                    next = Some(*response);
+                    break;
+                }
+                if *role == fallback && next.is_none() {
+                    next = Some(*response);
+                }
+            }
+            let Some(next) = next else { return Ok(()) };
             talk.conversation.transcript.push(TranscriptLine::Reply(text.clone()));
             talk.script.say(next);
         }
         (Some(Asked::Price { quote, gold, always }), &Reply::Accept(accept)) => {
-            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(quote))) else {
+            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(*quote))) else {
                 return Ok(());
             };
             if !accept {
@@ -411,14 +412,14 @@ pub(super) fn answer(
                         talk.script.say(*declined);
                     }
                 }
-            } else if inventory.gold < gold {
+            } else if inventory.gold < *gold {
                 talk.script.say_free(0x14);
             } else if let Ok(mut npc) = npcs.get_mut(actor) {
-                inventory.gold -= gold;
-                if !always {
-                    npc.paid_topics.push(quote);
+                inventory.gold -= *gold;
+                if !*always {
+                    npc.paid_topics.push(*quote);
                 }
-                talk.script.say_free(quote);
+                talk.script.say_free(*quote);
             }
         }
         // The person is cool toward the party at best, says so, and goes
@@ -440,7 +441,7 @@ pub(super) fn answer(
         (Some(Asked::GiveAll { gold }), &Reply::Accept(accept)) => {
             if accept {
                 commands.entity(conversation).remove::<Asked>();
-                commands.trigger(OfferGold { conversation, amount: gold, sure: true });
+                commands.trigger(OfferGold { conversation, amount: *gold, sure: true });
                 return Ok(());
             }
         }
