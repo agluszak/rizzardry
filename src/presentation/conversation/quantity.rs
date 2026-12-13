@@ -38,17 +38,38 @@ fn split_quote(
     In((conversation, source, quantity)): In<(Entity, TradeSource, u32)>,
     talks: Query<DialogueReadOnly>,
     market: trade::Pricing,
-) -> Option<(TradeQuote, crate::content::items::ItemId, u32)> {
+) -> Option<TradeQuote> {
     let talk = talks.get(conversation).ok()?;
-    if !talk.idle() {
+    let offer = talk.trade_terms(&market, source).ok()?.quote(quantity).ok()?;
+    Some(TradeQuote { conversation, offer })
+}
+
+struct SplitArt {
+    image: Handle<SpriteSheet>,
+    name: String,
+    description: String,
+}
+
+fn split_art(
+    In(quote): In<TradeQuote>,
+    talks: Query<DialogueReadOnly>,
+    market: trade::Pricing,
+    content: Res<crate::game::data::Catalogs>,
+    assets: Res<AssetServer>,
+) -> Option<SplitArt> {
+    let talk = talks.get(quote.conversation).ok()?;
+    let terms = talk.trade_terms(&market, quote.offer.source).ok()?;
+    terms.quote(quote.offer.quantity).ok()?;
+    let item = terms.item;
+    if terms.units < 2 || item.class == EquipClass::Ammunition {
         return None;
     }
-    let terms = market.terms(talk.conversation.actor, source).ok()?;
-    Some((
-        TradeQuote { conversation, offer: terms.quote(quantity).ok()? },
-        terms.item.id,
-        terms.units,
-    ))
+    let class = content.strings.get(1087 + u8::from(item.class) as usize).unwrap_or("");
+    Some(SplitArt {
+        image: assets.load(crate::content::paths::retail(&item.image)),
+        name: item.name.clone(),
+        description: format!("{class} ({})", item.kind_name),
+    })
 }
 
 pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
@@ -56,28 +77,14 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         return;
     }
     let Some(q) = world.get::<DialogueState>(view).and_then(|s| s.quote()) else { return };
-    let Some((_, item, maximum)) = world
-        .run_system_cached_with(split_quote, (q.conversation, q.offer.source, q.offer.quantity))
-        .ok()
-        .flatten()
+    let Some(SplitArt { image, name, mut description }) =
+        world.run_system_cached_with(split_art, q).ok().flatten()
     else {
         return;
     };
-    let item = &world.resource::<crate::game::data::Catalogs>().items[item];
-    if maximum < 2 || item.class == EquipClass::Ammunition {
-        return;
-    }
     let assets = world.resource::<AssetServer>().clone();
     let font = assets.load::<SpriteSheet>("retail://data/fonts/wiz_text_font.sti");
     let sheet = assets.load::<SpriteSheet>("retail://data/dialogs/popup_splititem.sti");
-    let image = assets.load(crate::content::paths::retail(&item.image));
-    let name = item.name.clone();
-    let class = world
-        .resource::<crate::game::data::Catalogs>()
-        .strings
-        .get(1087 + u8::from(item.class) as usize)
-        .unwrap_or("");
-    let mut description = format!("{class} ({})", item.kind_name);
     if let Some(font) = world.resource::<Assets<SpriteSheet>>().get(&font) {
         while font.text_width(&description) > 169 {
             description.pop();
@@ -234,7 +241,7 @@ fn finish(world: &mut World, panel: Entity, accept: bool) {
             return;
         };
         let Some(n) = world.get::<EditableText>(d.input).and_then(count) else { return };
-        let Some((quote, ..)) =
+        let Some(quote) =
             world.run_system_cached_with(split_quote, (conversation, source, n)).ok().flatten()
         else {
             return;
@@ -276,7 +283,7 @@ pub(super) fn sync(
         };
         let Ok(children) = children.get(panel) else { continue };
         let entered = inputs.get(d.input).ok().and_then(count);
-        let terms = market.terms(talk.conversation.actor, d.source).ok();
+        let terms = talk.trade_terms(&market, d.source).ok();
         let split = entered.and_then(|n| terms.as_ref()?.quote(n).ok());
         let shown = split.or_else(|| terms.as_ref()?.quote(1).ok());
         for &button in children {

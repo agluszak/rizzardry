@@ -756,9 +756,6 @@ pub fn quote_trade(
     market: trade::Pricing,
 ) -> Result<TradeQuote, TradeError> {
     let talk = talks.get(conversation).map_err(|_| TradeError::StaleSelection)?;
-    if !talk.idle() {
-        return Err(TradeError::Busy);
-    }
-    let offer = market.select(talk.conversation.actor, source)?;
+    let offer = talk.trade_terms(&market, source)?.initial_quote()?;
     Ok(TradeQuote { conversation, offer })
 }

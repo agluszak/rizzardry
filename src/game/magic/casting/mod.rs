@@ -92,7 +92,6 @@ pub struct Report {
 #[derive(Component, Clone, Debug)]
 pub struct FollowUp {
     pub skills: Vec<(crate::content::characters::Skill, u32)>,
-    pub sure: bool,
     /// Repeat this choice while a victim still needs its effect.
     pub repeat: Option<MagicChoice>,
 }

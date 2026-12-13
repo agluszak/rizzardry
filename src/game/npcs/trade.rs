@@ -262,11 +262,6 @@ pub struct Pricing<'w, 's> {
     content: Res<'w, Catalogs>,
 }
 impl Pricing<'_, '_> {
-    pub fn select(&self, merchant: Entity, source: TradeSource) -> Result<Quote, TradeError> {
-        let terms = self.terms(merchant, source)?;
-        terms.quote(if terms.item.class == EquipClass::Ammunition { terms.units } else { 1 })
-    }
-
     pub fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
         let roster = *self.speakers.roster;
@@ -367,6 +362,10 @@ pub struct Terms<'a> {
 }
 
 impl Terms<'_> {
+    pub fn initial_quote(&self) -> Result<Quote, TradeError> {
+        self.quote(if self.item.class == EquipClass::Ammunition { self.units } else { 1 })
+    }
+
     pub fn quote(&self, units: u32) -> Result<Quote, TradeError> {
         if units == 0
             || units > self.units

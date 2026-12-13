@@ -86,9 +86,9 @@ pub enum Area {
     /// down, a clear line to its eye, its feet within the arcs.
     Cone { origin: Vec3, spot: Vec3, reach: f32 },
     /// Every living body it is against whose body reaches within the radius
-    /// of `spot`, with a clear line from `origin` (retail
-    /// `CollectMonstersWithinRadius`).
-    Blast { spot: Vec3, origin: Vec3, radius: f32 },
+    /// of `spot`, with a clear line from it unless another sight origin is
+    /// supplied (retail `CollectMonstersWithinRadius`).
+    Blast { spot: Vec3, sight_from: Option<Vec3>, radius: f32 },
 }
 
 /// What a cast is aimed about: a body, or none; the spot it stands on or
@@ -245,7 +245,7 @@ impl Reaching<'_, '_> {
             }
             Shape::Blast => {
                 let blast =
-                    Area::Blast { spot: about.spot, origin: about.spot, radius: extent.radius };
+                    Area::Blast { spot: about.spot, sight_from: None, radius: extent.radius };
                 self.takes(blast, whose, against)
             }
             Shape::Reached => self.takes(Area::Reached { reach: extent.reach }, whose, against),
@@ -254,7 +254,7 @@ impl Reaching<'_, '_> {
                 if extent.radius > 0.0 {
                     let at = self.place(caster);
                     let radius = extent.radius + crate::game::party::body::RADIUS;
-                    let about = Area::Blast { spot: at.centre, origin: at.eye, radius };
+                    let about = Area::Blast { spot: at.centre, sight_from: Some(at.eye), radius };
                     let allies = self.takes(about, whose, against);
                     taken.extend(allies.into_iter().filter(|ally| !self.roster.contains(ally)));
                 }
@@ -388,9 +388,15 @@ impl Reaching<'_, '_> {
                         && in_cone(spot - origin, there.feet - origin)
                 })
             }
-            Area::Blast { spot, origin, radius } if radius > 0.0 => {
+            Area::Blast { spot, sight_from, radius } if radius > 0.0 => {
                 self.living(whose, against, |body| {
-                    blast_hits(spot, origin, radius, &self.place(body), &self.obstacles)
+                    blast_hits(
+                        spot,
+                        sight_from.unwrap_or(spot),
+                        radius,
+                        &self.place(body),
+                        &self.obstacles,
+                    )
                 })
             }
             Area::Blast { .. } => Vec::new(),

@@ -193,6 +193,18 @@ impl DialogueReadOnlyItem<'_, '_> {
     pub fn idle(&self) -> bool {
         idle(self.script, self.speaking.is_some(), self.asked.is_some(), self.closing)
     }
+
+    /// Trade reads the current merchant only when the party may act.
+    pub fn trade_terms<'a>(
+        &self,
+        market: &'a super::trade::Pricing,
+        source: super::trade::TradeSource,
+    ) -> Result<super::trade::Terms<'a>, super::trade::TradeError> {
+        if !self.idle() {
+            return Err(super::trade::TradeError::Busy);
+        }
+        market.terms(self.conversation.actor, source)
+    }
 }
 
 pub fn install(app: &mut App) {

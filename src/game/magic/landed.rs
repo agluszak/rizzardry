@@ -176,8 +176,7 @@ pub(super) fn finish_cast(
 ) {
     let Ok((deed, reflected, follow)) = deeds.get(landed.deed) else { return };
     let effects = std::mem::take(&mut landed.event_mut().effects);
-    let practise =
-        follow.is_some_and(|follow| follow.sure || crate::game::hits::affected(&effects));
+    let practise = deed.had_missile() || crate::game::hits::affected(&effects);
     if reflected {
         let victim = deed.strike.by.expect("a reflection has a caster");
         news.write(MagicNews::Landed { effects: vec![Effect::Reflected { victim }] });
@@ -235,7 +234,7 @@ pub(super) fn follow_spell(
     if let Some(bursts) = bursts {
         for victim in made.aimed_at().filter(|&victim| fallen(victim)) {
             let at = reaching.place(victim).feet;
-            let area = Area::Blast { spot: at, origin: at, radius: bursts.radius };
+            let area = Area::Blast { spot: at, sight_from: None, radius: bursts.radius };
             let taken = reaching.takes(area, None, bursts.against);
             instant(&mut commands, bursts.strike, taken);
         }
@@ -290,14 +289,14 @@ pub(super) fn follow_spell(
                 false => party,
             };
             let radius = reach::blast_radius(spell, power);
-            Some(Area::Blast { spot: centre, origin: set_out, radius })
+            Some(Area::Blast { spot: centre, sight_from: Some(set_out), radius })
         }
         Returns::Cone => {
             Some(Area::Cone { origin: from, spot: set_out, reach: spell.reach.metres() })
         }
         Returns::Reached => {
             let radius = spell.reach.metres();
-            Some(Area::Blast { spot: set_out, origin: set_out, radius })
+            Some(Area::Blast { spot: set_out, sight_from: None, radius })
         }
     };
     let victims = if returns == Returns::Owner {

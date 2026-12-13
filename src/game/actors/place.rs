@@ -109,7 +109,7 @@ impl Places<'_, '_> {
         self.find(actor).unwrap_or_default()
     }
 
-    fn find(&self, actor: Entity) -> Option<Place> {
+    pub fn find(&self, actor: Entity) -> Option<Place> {
         let party = self.members.get(actor).map_or(actor, |member| member.0);
         if let Ok((position, body)) = self.parties.get(party) {
             return Some(Place::of_party(position, body));

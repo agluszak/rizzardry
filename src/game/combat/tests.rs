@@ -136,7 +136,7 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
 }
 
 /// Lay a spell of power one on a bearer, for `turns`, absorbing `absorbs`.
-fn lay(world: &mut World, bearer: Entity, spell: SpellId, turns: u32, absorbs: u32) {
+fn lay(world: &mut World, bearer: Entity, spell: SpellId, turns: u32, absorbs: Option<u32>) {
     use bevy::ecs::system::RunSystemOnce;
     let laid = Enchantment { spell, power: 1, boost: 0 };
     world
@@ -270,7 +270,7 @@ fn final_cloud_pulse_settles_and_credits_the_kill_before_victory() {
     play(world, fight, 101);
     world.get_mut::<Round>(fight).unwrap().attacked = true;
     let actor = monster(world, fight, 3.0);
-    lay(world, actor, SpellId::FIRESTORM, 1, 0);
+    lay(world, actor, SpellId::FIRESTORM, 1, None);
     let before = world.get::<crate::game::characters::Experience>(member).unwrap().earned;
     world.run_schedule(FixedUpdate);
     assert!(world.get::<Vitals>(actor).unwrap().is_dead());
@@ -300,8 +300,8 @@ fn a_clouds_last_pulse_still_sees_the_targets_protection() {
     let fight = world.spawn(Battle::default()).id();
     play(world, fight, 101);
     let actor = monster(world, fight, 3.0);
-    lay(world, actor, SpellId::FIRESTORM, 1, 0);
-    lay(world, actor, SpellId::GUARDIAN_ANGEL, 1, 100);
+    lay(world, actor, SpellId::FIRESTORM, 1, None);
+    lay(world, actor, SpellId::GUARDIAN_ANGEL, 1, Some(100));
     world.run_schedule(FixedUpdate);
     assert_eq!(world.get::<Vitals>(actor).unwrap().health.current, 20);
     world.flush();
@@ -661,7 +661,7 @@ fn a_drain_gives_back_what_a_guardian_angel_took() {
     let fight = world.spawn(Battle::default()).id();
     let foe = monster(world, fight, 3.0);
     refresh(world);
-    lay(world, foe, SpellId::GUARDIAN_ANGEL, 10, 100);
+    lay(world, foe, SpellId::GUARDIAN_ANGEL, 10, Some(100));
     world.get_mut::<Vitals>(member).unwrap().health.current = 1;
     let choice = spell_choice((SpellId::LIFESTEAL, 1, Aim::Body(foe)));
     cast_in(world, member, choice);
@@ -828,7 +828,7 @@ fn eye_for_an_eye_turns_a_monsters_spell_back_on_it() {
     let fight = world.spawn(Battle::default()).id();
     let caster = monster(world, fight, 3.0);
     refresh(world);
-    lay(world, member, SpellId::EYE_FOR_AN_EYE, 10, 0);
+    lay(world, member, SpellId::EYE_FOR_AN_EYE, 10, None);
     assert!(is_laid(world, member, SpellId::EYE_FOR_AN_EYE));
     self::caster(world, caster, &[SpellId::ENERGY_BLAST]);
     let castable = Source::Monster(SpellId::ENERGY_BLAST);

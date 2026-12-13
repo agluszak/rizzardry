@@ -284,7 +284,7 @@ pub(super) fn summon(
         |elemental| {
             elemental.insert((Combatant(battle), SummonedBy(caster), ChildOf(battle)));
             if let Some((buff, turns)) = buff {
-                laying.lay(elemental.id(), buff, turns, 0);
+                laying.lay(elemental.id(), buff, turns, None);
             }
         },
     );

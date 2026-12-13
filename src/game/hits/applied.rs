@@ -93,17 +93,8 @@ pub fn burnt(rng: &mut GameRng, units: u32, chance: u32) -> u16 {
 }
 
 /// What a Guardian Angel absorbs when it is laid: its dice rolled, times the
-/// power, raised by the boost; nothing for another spell.
-pub fn absorbs(
-    rng: &mut GameRng,
-    absorbing: bool,
-    dice: Option<Dice>,
-    power: u32,
-    boost: u32,
-) -> u32 {
-    if !absorbing {
-        return 0;
-    }
+/// power, raised by the boost.
+pub fn absorbs(rng: &mut GameRng, dice: Option<Dice>, power: u32, boost: u32) -> u32 {
     let rolled = dice.map_or(0, |dice| rng.roll(dice)) * power;
     crate::game::magic::power::boosted(rolled, boost)
 }

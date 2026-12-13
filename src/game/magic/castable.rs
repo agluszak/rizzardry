@@ -36,7 +36,7 @@ impl Source {
 
 #[derive(SystemParam)]
 pub struct SpellSources<'w, 's> {
-    items: Query<'w, 's, &'static crate::game::items::Item>,
+    items: crate::game::items::Items<'w, 's>,
     content: Option<Res<'w, Catalogs>>,
 }
 
@@ -45,7 +45,7 @@ impl SpellSources<'_, '_> {
         let content = self.content.as_ref()?;
         let id = match source {
             Source::Learned(id) | Source::Monster(id) => id,
-            Source::Item(item) => content.items.get(self.items.get(item).ok()?.0)?.spell?.spell,
+            Source::Item(item) => self.items.casts(item)?.spell?.spell,
         };
         content.spells.get(id)
     }

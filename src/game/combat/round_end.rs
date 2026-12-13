@@ -219,7 +219,7 @@ fn pulse_clouds(
             let centre = PartyBody::centre(PartyBody::eye(position));
             let radius =
                 crate::game::party::body::RADIUS + crate::content::species::Reach::Short.metres();
-            let area = Area::Blast { spot: centre, origin: centre, radius };
+            let area = Area::Blast { spot: centre, sight_from: None, radius };
             reaching.takes(area, None, Against::Opponents(Stance::Friendly))
         } else if bearer == party {
             roster.iter().filter(|&member| alive(member)).collect()

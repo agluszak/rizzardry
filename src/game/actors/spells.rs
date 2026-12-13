@@ -267,7 +267,13 @@ impl Laying<'_, '_> {
     /// already there; a personal one only if at least as strong.
     /// `absorbs` is what Guardian Angel takes before it is spent. Whether
     /// it was laid.
-    pub fn lay(&mut self, bearer: Entity, laid: Enchantment, turns: u32, absorbs: u32) -> bool {
+    pub fn lay(
+        &mut self,
+        bearer: Entity,
+        laid: Enchantment,
+        turns: u32,
+        absorbs: Option<u32>,
+    ) -> bool {
         let old = self.find(bearer, laid.spell);
         let definition = &self.content.spells[laid.spell];
         let facts = &definition.facts;
@@ -279,7 +285,7 @@ impl Laying<'_, '_> {
             self.commands.entity(old).despawn();
         }
         let mut spell = self.commands.spawn((laid, Turns(turns), LaidOn(bearer)));
-        if row(definition).is_some_and(|row| row.absorbs) {
+        if let Some(absorbs) = absorbs {
             spell.insert(Absorbs(absorbs));
         }
         true
@@ -564,7 +570,12 @@ pub(super) mod tests {
         let lay = |world: &mut World, spell, power, turns| {
             let laid = world
                 .run_system_once(move |mut laying: Laying| {
-                    laying.lay(bearer, laid(spell, power, 0), turns, 12)
+                    laying.lay(
+                        bearer,
+                        laid(spell, power, 0),
+                        turns,
+                        (spell == SpellId::GUARDIAN_ANGEL).then_some(12),
+                    )
                 })
                 .unwrap();
             world.flush();

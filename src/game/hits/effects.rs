@@ -381,8 +381,9 @@ fn lay(
     rng: &mut GameRng,
 ) -> bool {
     let definition = &content.spells[spell];
-    let absorbing = definitions::row(definition).is_some_and(|row| row.absorbs);
-    let absorbs = applied::absorbs(rng, absorbing, definition.dice, strength.power, strength.boost);
+    let absorbs = definitions::row(definition)
+        .filter(|row| row.absorbs)
+        .map(|_| applied::absorbs(rng, definition.dice, strength.power, strength.boost));
     let laid = Enchantment { spell, power: strength.power, boost: strength.boost };
     laying.lay(bearer, laid, turns, absorbs)
 }

@@ -97,10 +97,15 @@ pub struct TravelQuestion {
 /// Replace the one pending question. The new identity rejects answers from
 /// the dismissed dialog, including two asks before presentation has run.
 pub fn ask_travel(world: &mut World, level: Entity, entrance: String) -> Option<Entity> {
-    world.get::<Level>(level)?;
-    let pending: Vec<_> =
-        world.query_filtered::<Entity, With<TravelQuestion>>().iter(world).collect();
-    for question in pending {
+    world.get::<InPlay>(level)?;
+    let pending = world.get::<LevelEntities>(level).and_then(|owned| {
+        owned
+            .entities()
+            .iter()
+            .copied()
+            .find(|&entity| world.get::<TravelQuestion>(entity).is_some())
+    });
+    if let Some(question) = pending {
         world.despawn(question);
     }
     Some(world.spawn((TravelQuestion { entrance }, LevelOwned(level))).id())
@@ -128,7 +133,8 @@ pub fn travel(
     mut requests: MessageReader<Travel>,
     entering: Query<(), With<Destination>>,
     mut answers: MessageReader<TravelAnswer>,
-    questions: Query<(Entity, &TravelQuestion)>,
+    questions: Query<(Entity, &TravelQuestion, &LevelOwned)>,
+    active: Option<Single<Entity, With<InPlay>>>,
     assets: Res<AssetServer>,
     battle: Option<Res<Battle>>,
     camp: Option<Res<crate::game::camp::Camp>>,
@@ -139,7 +145,8 @@ pub fn travel(
     for answer in answers.read() {
         // Only one question is allowed at a time; the first valid answer spends it.
         if answered.is_none()
-            && let Ok((entity, question)) = questions.get(answer.question)
+            && let Ok((entity, question, owner)) = questions.get(answer.question)
+            && active.as_deref() == Some(&owner.0)
         {
             answered = Some(entity);
             if answer.accept && battle.is_none() {
@@ -157,7 +164,7 @@ pub fn travel(
         warn!("no level has entrance {entrance}");
         return;
     };
-    for (question, _) in &questions {
+    for (question, ..) in &questions {
         if Some(question) != answered {
             commands.entity(question).despawn();
         }
@@ -494,4 +501,23 @@ fn found_party(commands: &mut Commands, drafts: Vec<Entity>) -> Entity {
         commands.trigger(crate::game::characters::draft::Join { draft, party });
     }
     party
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_played_level_can_replace_its_travel_question() {
+        let mut world = World::new();
+        let played = world.spawn(Level::test(Handle::default())).id();
+        let other = world.spawn_empty().id();
+        let first = ask_travel(&mut world, played, "first".into()).unwrap();
+        assert_eq!(ask_travel(&mut world, other, "stale".into()), None);
+        assert!(world.get::<TravelQuestion>(first).is_some());
+        let next = ask_travel(&mut world, played, "next".into()).unwrap();
+        assert!(world.get_entity(first).is_err());
+        assert_eq!(world.get::<TravelQuestion>(next).unwrap().entrance, "next");
+        assert_eq!(world.get::<LevelOwned>(next).unwrap().0, played);
+    }
 }

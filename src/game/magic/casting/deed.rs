@@ -225,7 +225,7 @@ pub fn cast(
         true => (Rows::Backfire(spell.id), row.leeches),
         false => (Rows::Spell(spell.id), row.leeches),
     };
-    let flies = spell.missile.is_some() && !backfired && !victims.is_empty();
+    let flies = spell.missile.is_some() && !backfired;
     let arrivals = victims.into_iter().map(|victim| {
         let to = to.unwrap_or_else(|| reaching.place(victim).feet);
         (victim, flies.then(|| flight(here.eye, to)))
@@ -239,7 +239,7 @@ pub fn cast(
     let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { from, aim });
     let mut deed = commands.spawn((
         LetGo,
-        FollowUp { skills: practice, sure: flies, repeat: choice.repeats(spell).then_some(choice) },
+        FollowUp { skills: practice, repeat: choice.repeats(spell).then_some(choice) },
     ));
     if let Some(bursts) = bursts {
         deed.insert(bursts);

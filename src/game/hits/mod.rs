@@ -118,7 +118,14 @@ pub struct Deed {
     pub strike: Strike,
     report: Impact,
     /// The original targets, with the time still to fly or a completed arrival.
-    targets: Vec<(Entity, Option<Timer>)>,
+    targets: Vec<(Entity, Arrival)>,
+}
+
+#[derive(Clone, Debug)]
+enum Arrival {
+    Immediate,
+    Missile(Timer),
+    Arrived { missile: bool },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +140,12 @@ impl Deed {
         self.targets.iter().map(|&(victim, _)| victim)
     }
 
+    pub fn had_missile(&self) -> bool {
+        self.targets.iter().any(|(_, arrival)| {
+            matches!(arrival, Arrival::Missile(_) | Arrival::Arrived { missile: true })
+        })
+    }
+
     /// A deed that reaches each victim at once or after its missile's
     /// flight in seconds.
     pub fn flying(
@@ -142,7 +155,10 @@ impl Deed {
         let targets = victims
             .into_iter()
             .map(|(victim, seconds)| {
-                (victim, Some(Timer::from_seconds(seconds.unwrap_or(0.0), TimerMode::Once)))
+                let arrival = seconds.map_or(Arrival::Immediate, |seconds| {
+                    Arrival::Missile(Timer::from_seconds(seconds, TimerMode::Once))
+                });
+                (victim, arrival)
             })
             .collect();
         Self { strike, targets, report: Impact::default() }
@@ -191,14 +207,20 @@ fn arrive(world: &mut World, id: Entity, delta: std::time::Duration) -> Result {
     let Some(mut deed) = world.get_mut::<Deed>(id) else { return Ok(()) };
     let mut due = Vec::new();
     let mut flying = false;
-    for (victim, flight) in &mut deed.targets {
-        let Some(timer) = flight else { continue };
-        if timer.tick(delta).is_finished() {
-            *flight = None;
-            due.push(*victim);
-        } else {
-            flying = true;
-        }
+    for (victim, arrival) in &mut deed.targets {
+        let missile = match arrival {
+            Arrival::Immediate => false,
+            Arrival::Missile(timer) => {
+                if !timer.tick(delta).is_finished() {
+                    flying = true;
+                    continue;
+                }
+                true
+            }
+            Arrival::Arrived { .. } => continue,
+        };
+        *arrival = Arrival::Arrived { missile };
+        due.push(*victim);
     }
     if due.is_empty() && flying {
         return Ok(());
