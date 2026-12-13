@@ -53,94 +53,87 @@ pub fn load_notice_art(mut commands: Commands, assets: Res<AssetServer>) {
         .insert_resource(NoticeArt { font: assets.load("retail://data/fonts/wiz_text_font.sti") });
 }
 
-/// The text box's channels, the first line each shows, and which one it
-/// shows (retail `g_message_storage`, `text_lines`, `text_line_cursor`).
+#[derive(Debug, Default)]
+struct Channel {
+    lines: Vec<String>,
+    first: usize,
+}
+
+impl Channel {
+    fn end(&self) -> usize {
+        self.lines.len().saturating_sub(SCROLL_WINDOW)
+    }
+}
+
+/// Each channel owns its own lines and cursor.
 #[derive(Resource, Debug, Default)]
 pub struct TextLog {
-    channels: [Vec<String>; 3],
-    scroll: [usize; 3],
+    channels: [Channel; 3],
     selected: usize,
 }
 
-/// The Dialog channel.
 const DIALOG: usize = 2;
 
 impl TextLog {
+    fn shown(&self) -> &Channel {
+        &self.channels[self.selected]
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }
 
-    /// Show a channel; the Dialog channel shows its last lines (retail
-    /// `TextBoxChannelTabRegionEvent`).
+    /// The Dialog channel opens at its last lines.
     pub fn select(&mut self, channel: usize) {
         self.selected = channel;
         if channel == DIALOG {
-            self.scroll_to(self.channels[channel].len().max(VISIBLE_LINES) - VISIBLE_LINES);
+            self.scroll_to(self.shown().lines.len().saturating_sub(VISIBLE_LINES));
         }
     }
 
-    /// The shown channel's lines from its first shown one.
     pub fn visible(&self) -> &[String] {
-        let lines = &self.channels[self.selected];
-        let first = self.scroll[self.selected].min(lines.len());
+        let Channel { lines, first } = self.shown();
+        let first = (*first).min(lines.len());
         &lines[first..(first + VISIBLE_LINES).min(lines.len())]
     }
 
-    /// Whether the shown channel can scroll up, and down.
     pub fn can_scroll(&self) -> (bool, bool) {
-        let count = self.channels[self.selected].len();
-        let first = self.scroll[self.selected];
-        (first > 0, first + SCROLL_WINDOW < count)
+        let channel = self.shown();
+        (channel.first > 0, channel.first < channel.end())
     }
 
-    /// Where the scroll thumb sits, 0 at the top to 1 at the end, when the
-    /// text overflows (retail: `scroll × 40 / (lines − visible)`).
+    /// Retail thumb position within the scrollable range.
     pub fn thumb(&self) -> Option<f32> {
-        let count = self.channels[self.selected].len();
-        (count > SCROLL_WINDOW)
-            .then(|| self.scroll[self.selected] as f32 / (count - SCROLL_WINDOW) as f32)
+        let channel = self.shown();
+        let end = channel.end();
+        (end > 0).then_some(channel.first as f32 / end as f32)
     }
 
-    /// Map the pointer's retail track position to the selected channel's line.
     pub fn scroll_thumb(&mut self, position: u32) {
-        let range = self.channels[self.selected].len().max(SCROLL_WINDOW) - SCROLL_WINDOW;
-        self.scroll_to(range * position.min(46) as usize / 47);
+        self.scroll_to(self.shown().end() * position.min(46) as usize / 47);
     }
 
-    /// Retail `ScrollTextBoxUp`.
     pub fn scroll_up(&mut self, lines: usize) {
-        let first = &mut self.scroll[self.selected];
-        *first -= lines.min(*first);
+        self.scroll_to(self.shown().first.saturating_sub(lines));
     }
 
-    /// Retail `ScrollTextBoxDown`: no further than the scroll window from
-    /// the end.
     pub fn scroll_down(&mut self, lines: usize) {
-        let count = self.channels[self.selected].len();
-        let first = &mut self.scroll[self.selected];
-        if *first + SCROLL_WINDOW < count {
-            *first = (*first + lines).min(count - SCROLL_WINDOW);
-        }
+        self.scroll_to(self.shown().first + lines);
     }
 
-    /// Retail `ScrollTextBoxTo`, which leaves a box that fits alone.
     pub fn scroll_to(&mut self, line: usize) {
-        let count = self.channels[self.selected].len();
-        if count > SCROLL_WINDOW {
-            self.scroll[self.selected] = line.min(count - SCROLL_WINDOW);
-        }
+        let channel = &mut self.channels[self.selected];
+        channel.first = line.min(channel.end());
     }
 
-    /// End: the last line, less the scroll window (retail
-    /// `ScrollDialogueTextBoxToLine`).
     pub fn scroll_to_end(&mut self) {
-        self.scroll_to(self.channels[self.selected].len().max(SCROLL_WINDOW) - SCROLL_WINDOW);
+        self.scroll_to(self.shown().end());
     }
 
-    /// Del empties the shown channel (retail `ResetEditorStatusLine`).
     pub fn clear(&mut self) {
-        self.channels[self.selected].clear();
-        self.scroll[self.selected] = 0;
+        let channel = &mut self.channels[self.selected];
+        channel.lines.clear();
+        channel.first = 0;
     }
 
     fn push(&mut self, channel: usize, text: &str, font: Option<&SpriteSheet>) {
@@ -149,20 +142,15 @@ impl TextLog {
             Some(font) => wrap(font, text, WRAP_WIDTH),
             None => vec![text.to_owned()],
         };
+        let Channel { lines, first } = &mut self.channels[channel];
         for line in wrapped {
-            let lines = &mut self.channels[channel];
-            let first = &mut self.scroll[channel];
             if lines.len() == MAX_LINES {
                 lines.remove(0);
-                *first -= (*first).min(1);
+                *first = first.saturating_sub(1);
             }
             lines.push(line);
-            // Each new line brings the last seven into view, unless the box
-            // is scrolled further down (retail `AdvanceNoticeLine`).
-            let shown = lines.len();
-            if shown > VISIBLE_LINES && shown - VISIBLE_LINES > *first {
-                *first = shown - VISIBLE_LINES;
-            }
+            // New text follows the last seven unless the cursor was lower.
+            *first = (*first).max(lines.len().saturating_sub(VISIBLE_LINES));
         }
     }
 }

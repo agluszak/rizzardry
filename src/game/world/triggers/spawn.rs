@@ -3,7 +3,6 @@
 
 use bevy::prelude::*;
 
-use super::walk::WalkVolume;
 use super::{
     Device, DeviceNames, DialState, DoorState, LevelState, LightActivation, Reach, Recipients,
 };
@@ -109,9 +108,8 @@ pub fn spawn_devices(
         if let Some(lock) = definition.lock {
             device.insert(Guarded::new(lock));
         }
-        if let Some(centre) = definition.place {
-            device.insert(WalkVolume { centre, range: definition.range });
-            state.walk_volumes.push(device.id());
+        if definition.place.is_some() {
+            state.walk_volumes.push((index, device.id()));
         }
     }
     commands.entity(level).insert((state, LightActivation::default(), names));

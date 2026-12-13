@@ -224,157 +224,58 @@ mod tests {
         assert_eq!(strength(0, 1, 0, &small).against, 0);
     }
 
-    fn dice(count: i32, sides: i32) -> Option<Dice> {
-        Some(Dice { base: 0, count, sides })
-    }
-
-    /// Someone an auto power is worked out for.
-    #[derive(Clone, Copy)]
-    struct Victim<'a> {
-        member: bool,
-        health: Pool,
-        stamina: Pool,
-        conditions: &'a Conditions,
-    }
-
-    /// An auto cast of a spell that costs 3 a power.
-    struct Auto<'a> {
-        affordable: u32,
-        victim: Option<Victim<'a>>,
-        dice: Option<Dice>,
-        restores: Option<Restores>,
-        outlasts: &'a [Condition],
-        failure: [u32; 7],
-        identify: Option<(u8, u32)>,
-    }
-
-    fn auto(asked: &Auto) -> u32 {
-        let spell = SpellDefinition { cost: 3, dice: asked.dice, ..Default::default() };
-        let victim = asked.victim.map(|victim| {
-            let mut vitals = Vitals::default();
-            (vitals.health, vitals.stamina) = (victim.health, victim.stamina);
-            (vitals, victim.conditions, victim.member)
-        });
-        super::auto(
-            &spell,
-            (asked.restores, asked.outlasts),
-            victim.as_ref().map(|(vitals, conditions, member)| (vitals, *conditions, *member)),
-            asked.affordable,
-            asked.failure,
-            asked.identify,
-        )
-    }
-
-    fn victim(member: bool, health: (u32, u32), stamina: (u32, u32), c: &Conditions) -> Victim<'_> {
-        Victim {
-            member,
-            health: Pool::new(health.0, health.1),
-            stamina: Pool::new(stamina.0, stamina.1),
-            conditions: c,
+    #[test]
+    fn auto_heal_uses_missing_points_average_roll_and_failure_threshold() {
+        use Restores::*;
+        let none = Conditions::default();
+        for (pool, sides, health, stamina, member, failure, expected) in [
+            // 1d4 at power 1 averages 2.5, cut to 2: that doesn't cover exactly 2 missing.
+            (Health, 4, 8, 10, true, [0; 7], 2),
+            (Health, 4, 8, 10, false, [0; 7], 1),
+            (Health, 4, 10, 10, true, [0; 7], 1),
+            // Stop before a failure chance of more than ten percent, never below power one.
+            (Health, 1, 0, 10, true, [0, 0, 20, 20, 20, 20, 20], 2),
+            (Health, 1, 0, 10, true, [0, 0, 10, 10, 10, 10, 10], 7),
+            (Health, 1, 0, 10, true, [11; 7], 1),
+            (Stamina, 1, 10, 4, true, [0; 7], 7),
+            (HealthThenStamina, 1, 8, 4, true, [0; 7], 3),
+            (HealthThenStamina, 1, 10, 4, true, [0; 7], 7),
+            (Health, 1, 10, 4, true, [0; 7], 1),
+        ] {
+            let mut vitals = Vitals::full(10, 10);
+            vitals.health.current = health;
+            vitals.stamina.current = stamina;
+            let spell = SpellDefinition {
+                cost: 3,
+                dice: Some(Dice { base: 0, count: 1, sides }),
+                ..Default::default()
+            };
+            assert_eq!(
+                auto(&spell, (Some(pool), &[]), Some((&vitals, &none, member)), 7, failure, None),
+                expected,
+                "{pool:?}: {health} HP, {stamina} stamina, failure {failure:?}"
+            );
         }
     }
 
-    fn healing<'a>(
-        dice: Option<Dice>,
-        restores: Restores,
-        victim: Victim<'a>,
-        affordable: u32,
-        failure: [u32; 7],
-    ) -> Auto<'a> {
-        Auto {
-            affordable,
-            victim: Some(victim),
-            dice,
-            restores: Some(restores),
-            outlasts: &[],
-            failure,
-            identify: None,
-        }
-    }
-
-    /// 1d4 averages (0 + 1 * p * 5) / 2 = 2 at power 1 (2.5 cut down), 5 at
-    /// power 2: a victim lacking 2 is not covered at 1 (2 < 2 is false) but is
-    /// at 2. A monster is healed at 1, and nobody lacking nothing at more.
     #[test]
-    fn a_heal_is_chosen_by_the_average_roll_cut_to_a_whole_number() {
-        let none = Conditions::default();
-        let hurt = victim(true, (8, 10), (10, 10), &none);
-        let sure = [0; 7];
-        assert_eq!(auto(&healing(dice(1, 4), Restores::Health, hurt, 7, sure)), 2);
-        let monster = victim(false, (8, 10), (10, 10), &none);
-        assert_eq!(auto(&healing(dice(1, 4), Restores::Health, monster, 7, sure)), 1);
-        let whole = victim(true, (10, 10), (10, 10), &none);
-        assert_eq!(auto(&healing(dice(1, 4), Restores::Health, whole, 7, sure)), 1);
-    }
-
-    /// A failure chance over 10 from power 3 stops the walk at 2.
-    #[test]
-    fn a_walk_up_the_powers_stops_one_short_of_a_failure_over_ten_percent() {
-        let none = Conditions::default();
-        let dead_tired = victim(true, (0, 10), (10, 10), &none);
-        let unsure = [0, 0, 20, 20, 20, 20, 20];
-        assert_eq!(auto(&healing(dice(1, 1), Restores::Health, dead_tired, 7, unsure)), 2);
-        // Exactly 10 does not stop it.
-        let borderline = [0, 0, 10, 10, 10, 10, 10];
-        assert_eq!(auto(&healing(dice(1, 1), Restores::Health, dead_tired, 7, borderline)), 7);
-        // Failing from power 1 is held to 1: (1 - 1).max(1).
-        let hopeless = [11; 7];
-        assert_eq!(auto(&healing(dice(1, 1), Restores::Health, dead_tired, 7, hopeless)), 1);
-    }
-
-    /// Stamina measures a lack of stamina; Restoration measures health, and
-    /// stamina only once health is full. 1d1 averages p: a lack of 6 wants 7, of 2 wants 3.
-    #[test]
-    fn restoring_measures_the_pool_it_mends() {
-        let none = Conditions::default();
-        let sure = [0; 7];
-        let tired = victim(true, (10, 10), (4, 10), &none);
-        assert_eq!(auto(&healing(dice(1, 1), Restores::Stamina, tired, 7, sure)), 7);
-        let hurt_and_tired = victim(true, (8, 10), (4, 10), &none);
-        // Health lacks 2: power 3; stamina is not looked at.
-        assert_eq!(
-            auto(&healing(dice(1, 1), Restores::HealthThenStamina, hurt_and_tired, 7, sure)),
-            3
-        );
-        // Health full, stamina lacks 6: power 7.
-        let rested = victim(true, (10, 10), (4, 10), &none);
-        assert_eq!(auto(&healing(dice(1, 1), Restores::HealthThenStamina, rested, 7, sure)), 7);
-        // Heal Wounds does not look at stamina: it lacks nothing.
-        assert_eq!(auto(&healing(dice(1, 1), Restores::Health, rested, 7, sure)), 1);
-    }
-
-    fn curing<'a>(
-        victim: Victim<'a>,
-        outlasts: &'a [Condition],
-        affordable: u32,
-        failure: [u32; 7],
-    ) -> Auto<'a> {
-        Auto {
-            affordable,
-            victim: Some(victim),
-            dice: None,
-            restores: None,
-            outlasts,
-            failure,
-            identify: None,
-        }
-    }
-
-    /// Cost 3, a poison of 20 rounds, no failure: power p delivers p * p a
-    /// cast, so it takes ceil(20 / p^2) casts of 3 * p points: 20 * 3 = 60,
-    /// 5 * 6 = 30, 3 * 9 = 27, 2 * 12 = 24, 1 * 15 = 15, 1 * 18 = 18, 1 * 21 =
-    /// 21 for powers 1 to 7. Power 5 is cheapest.
-    #[test]
-    fn a_cure_takes_the_cheapest_power_to_outlast_the_poison() {
+    fn auto_cure_minimizes_total_cost_with_affordability_and_failure_limits() {
+        let vitals = Vitals::full(10, 10);
         let poisoned = Conditions::from([(Condition::Poisoned, Lasting::Rounds(20))]);
-        let v = victim(true, (10, 10), (10, 10), &poisoned);
-        assert_eq!(auto(&curing(v, &[Condition::Poisoned], 7, [0; 7])), 5);
-        // Held to what the points pay for: 4 costs 24 of 60, 30, 27, 24.
-        assert_eq!(auto(&curing(v, &[Condition::Poisoned], 4, [0; 7])), 4);
-        // A failure chance of 50 percent halves what a cast delivers:
-        // p * p - 50 * p * p / 100 = 1 - 0, 4 - 2, 9 - 4, 16 - 8, 25 - 12, 36 - 18, 49 - 24
-        // = 1, 2, 5, 8, 13, 18, 25. Casts 20, 10, 4, 3, 2, 2, 1; points
-        // 60, 60, 36, 36, 30, 36, 21: power 7.
-        assert_eq!(auto(&curing(v, &[Condition::Poisoned], 7, [50; 7])), 7);
+        let spell = SpellDefinition { cost: 3, ..Default::default() };
+        // At power p, each cast costs 3p and cures p² rounds, reduced by chance to fail.
+        for (affordable, failure, expected) in [(7, 0, 5), (4, 0, 4), (7, 50, 7)] {
+            assert_eq!(
+                auto(
+                    &spell,
+                    (None, &[Condition::Poisoned]),
+                    Some((&vitals, &poisoned, true)),
+                    affordable,
+                    [failure; 7],
+                    None
+                ),
+                expected
+            );
+        }
     }
 }

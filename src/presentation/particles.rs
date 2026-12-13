@@ -54,8 +54,7 @@ pub(super) fn plugin(app: &mut App) {
             move_particles,
             // Settled before a departing level is set aside.
             emit_particles.before(crate::game::GameplaySet::LevelActivation),
-            attach_sprites,
-            animate_particles,
+            sync_sprites,
         )
             .chain(),
     );
@@ -262,70 +261,33 @@ fn emit_particles(
         }
     }
 }
-fn attach_sprites(
-    levels: Query<&LevelAppearance>,
-    geometry: Res<Assets<LevelGeometry>>,
-    emitters: Query<(&LevelOwned, &Emitter)>,
-    particles: Query<(Entity, &ChildOf, Option<&Children>), With<Particle>>,
-    sprites: Query<(), With<ParticleSprite>>,
-    mesh: Res<ParticleMesh>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut commands: Commands,
-) {
-    for (entity, parent, children) in &particles {
-        if children.is_some_and(|children| children.iter().any(|child| sprites.contains(child))) {
-            continue;
-        }
-        let Ok((owner, emitter)) = emitters.get(parent.parent()) else { continue };
-        let Some(surface) = levels
-            .get(owner.0)
-            .ok()
-            .and_then(|level| geometry.get(&level.0))
-            .and_then(|level| level.particles.get(emitter.definition()))
-        else {
-            continue;
-        };
-        let Some(mut material) = materials.get(&surface.material).cloned() else { continue };
-        material.cull_mode = None;
-        if material.alpha_mode == AlphaMode::Opaque {
-            material.alpha_mode = AlphaMode::Blend;
-        }
-        let material = materials.add(material);
-        commands.spawn((
-            ParticleSprite,
-            FaceCamera,
-            Mesh3d(mesh.0.clone()),
-            MeshMaterial3d(material),
-            Transform::default(),
-            ChildOf(entity),
-        ));
-    }
-}
-fn animate_particles(
+/// A sprite is a particle's child because billboarding, flutter and size
+/// must not change its physical path. Use the same render asset for its
+/// initialization and all later updates, without a second hierarchy scan.
+fn sync_sprites(
     time: Res<Time<Virtual>>,
     geometry: Res<Assets<LevelGeometry>>,
     levels: Query<&LevelAppearance>,
     definitions: PlayedLevel,
     emitters: Query<(&LevelOwned, &Emitter)>,
-    particles: Query<(&ChildOf, &Particle)>,
-    mut sprites: Query<
-        (&ChildOf, &MeshMaterial3d<StandardMaterial>, &mut Transform),
-        With<ParticleSprite>,
-    >,
+    particles: Query<(Entity, &ChildOf, &Particle, Option<&Children>)>,
+    mut sprites: Query<(&MeshMaterial3d<StandardMaterial>, &mut Transform), With<ParticleSprite>>,
+    mesh: Res<ParticleMesh>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
 ) {
-    for (parent, material, mut transform) in &mut sprites {
-        let Ok((emitter, particle)) = particles.get(parent.parent()) else { continue };
-        let Ok((parent, emitter)) = emitters.get(emitter.parent()) else { continue };
+    for (entity, parent, particle, children) in &particles {
+        let Ok((owner, emitter)) = emitters.get(parent.parent()) else { continue };
         let Some(visual) = levels
-            .get(parent.0)
+            .get(owner.0)
             .ok()
             .and_then(|appearance| geometry.get(&appearance.0))
             .and_then(|level| level.particles.get(emitter.definition()))
         else {
             continue;
         };
-        let Some(config) = config(&definitions, parent, emitter) else { continue };
+        let Some(config) = config(&definitions, owner, emitter) else { continue };
+        let sprite = children.into_iter().flatten().copied().find(|&child| sprites.contains(child));
         let age = time.elapsed() - particle.born;
         let fade = if age.is_zero() {
             1.0
@@ -341,16 +303,6 @@ fn animate_particles(
         let texture = visual.animation.frames.get(frame);
         let alpha =
             materials.get(&visual.material).map_or(1.0, |base| base.base_color.alpha()) * fade;
-        if let Some(current) = materials.get(&material.0)
-            && (current.base_color.alpha() != alpha
-                || texture.is_some_and(|t| current.base_color_texture.as_ref() != Some(t)))
-            && let Some(mut current) = materials.get_mut(&material.0)
-        {
-            current.base_color.set_alpha(alpha);
-            if let Some(texture) = texture {
-                current.base_color_texture = Some(texture.clone());
-            }
-        }
         let mut flutter = Vec3::ZERO;
         if let Some((amplitude, period)) = config.flutter
             && !period.is_zero()
@@ -363,9 +315,40 @@ fn animate_particles(
             flutter = Quat::from_rotation_y(particle.flutter_angle) * Vec3::new(amount, 0.0, 0.0);
         }
         let scale = Vec3::splat(config.size);
-        if transform.translation != flutter || transform.scale != scale {
-            transform.translation = flutter;
-            transform.scale = scale;
+        let paint = |material: &mut StandardMaterial| {
+            material.base_color.set_alpha(alpha);
+            if let Some(texture) = texture {
+                material.base_color_texture = Some(texture.clone());
+            }
+        };
+        if let Some(sprite) = sprite {
+            let Ok((material, mut transform)) = sprites.get_mut(sprite) else { continue };
+            if transform.translation != flutter || transform.scale != scale {
+                transform.translation = flutter;
+                transform.scale = scale;
+            }
+            if materials.get(&material.0).is_some_and(|current| {
+                current.base_color.alpha() != alpha
+                    || texture.is_some_and(|t| current.base_color_texture.as_ref() != Some(t))
+            }) && let Some(mut current) = materials.get_mut(&material.0)
+            {
+                paint(&mut current);
+            }
+        } else {
+            let Some(mut material) = materials.get(&visual.material).cloned() else { continue };
+            material.cull_mode = None;
+            if material.alpha_mode == AlphaMode::Opaque {
+                material.alpha_mode = AlphaMode::Blend;
+            }
+            paint(&mut material);
+            commands.spawn((
+                ParticleSprite,
+                FaceCamera,
+                Mesh3d(mesh.0.clone()),
+                MeshMaterial3d(materials.add(material)),
+                Transform::from_translation(flutter).with_scale(scale),
+                ChildOf(entity),
+            ));
         }
     }
 }

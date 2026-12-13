@@ -90,7 +90,7 @@ pub struct LevelState {
     variables: HashMap<VariableName, i32>,
     ambient_sounds: HashMap<String, bool>,
     previous_eye: Option<Vec3>,
-    walk_volumes: Vec<Entity>,
+    walk_volumes: Vec<(usize, Entity)>,
 }
 
 /// Current named light activation, with its own rendering change boundary.
@@ -455,7 +455,6 @@ fn perform(
         Option<&Reach>,
         Option<&Recipients>,
         Has<super::containers::Container>,
-        Has<walk::WalkVolume>,
         Option<&Gate>,
     )>,
     definitions: super::level::PlayedLevel,
@@ -469,7 +468,7 @@ fn perform(
     mut commands: Commands,
 ) -> Result {
     use TriggerAction::*;
-    let (definition, &LevelOwned(level), reach, recipients, container, volume, gate) =
+    let (definition, &LevelOwned(level), reach, recipients, container, gate) =
         devices.get(device)?;
     if gate.is_some_and(|gate| !gate.lets_through(&access.p0(), (&story, &factions), &mut commands))
     {
@@ -496,7 +495,7 @@ fn perform(
             return Ok(());
         }
         DamageZone => {
-            if volume {
+            if definition.place.is_some() {
                 commands.entity(device).insert(walk::ActiveDamageZone::new());
             }
             None

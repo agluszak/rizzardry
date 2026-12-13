@@ -25,7 +25,7 @@ use bevy_enhanced_input::prelude::*;
 
 use crate::content::level::CollisionMesh;
 use crate::content::ui::{SpriteSheet, ui_image};
-use crate::game::automap::{CommitNote, MapNote, MapNotes};
+use crate::game::automap::{CommitNote, Edit, MapNotes};
 use crate::game::party::body::PartyBody;
 use crate::game::world::level::{PlayedLevel, SetAside};
 use crate::presentation::screen_art::visible_if;
@@ -237,11 +237,7 @@ pub struct MapViewport;
 pub struct NotesLayer;
 
 #[derive(Component, Clone, Default)]
-pub struct NoteMarker;
-
-/// The note index is view identity only; gameplay validates editing separately.
-#[derive(Component)]
-pub struct NoteView(Option<usize>);
+pub struct NoteMarker(Option<usize>);
 
 /// A button drawn from four frames of a sheet starting at `base`.
 #[derive(Component)]
@@ -573,8 +569,7 @@ fn click_map(
             if let Some(index) = original {
                 commands.trigger(CommitNote {
                     level: map.level,
-                    original: Some(index),
-                    note: MapNote { text: String::new(), ..notes.notes[index].clone() },
+                    edit: Edit::Retype { index, text: String::new() },
                 });
             }
         }
@@ -596,8 +591,8 @@ pub fn draw_notes(
     map: Single<Ref<Automap>>,
     notes: Query<Ref<MapNotes>>,
     art: Res<AutomapArt>,
-    mut views: Query<(Entity, &NoteView, &mut Node, &mut Visibility, &Children)>,
-    mut labels: Query<(&mut BitmapText, &mut Visibility), Without<NoteView>>,
+    mut views: Query<(Entity, &NoteMarker, &mut Node, &mut Visibility, &Children)>,
+    mut labels: Query<(&mut BitmapText, &mut Visibility), Without<NoteMarker>>,
 ) -> Result {
     let (layer, built) = layer.into_inner();
     let notes = notes.get(map.level)?;
@@ -636,8 +631,7 @@ pub fn draw_notes(
         } else {
             let marker = commands
                 .spawn((
-                    NoteMarker,
-                    NoteView(key),
+                    NoteMarker(key),
                     ImageNode::new(art.note_marker.clone()),
                     absolute(at - MARKER / 2.0, Vec2::splat(MARKER)),
                     Pickable::IGNORE,

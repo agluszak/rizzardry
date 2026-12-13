@@ -7,22 +7,7 @@ use bevy::prelude::*;
 use super::{Activate, By, HurtParty, LevelState};
 use crate::content::items::Dice;
 use crate::game::party::body::PartyBody;
-use crate::game::world::level::InPlay;
-
-/// A device's place: the party's eye entering it, between the near and far
-/// distances from its centre, sets it going. The level authors an order,
-/// which the devices are walked into in.
-#[derive(Component, Debug)]
-pub(crate) struct WalkVolume {
-    pub centre: Vec3,
-    pub range: (f32, f32),
-}
-
-impl WalkVolume {
-    fn contains(&self, eye: Vec3) -> bool {
-        (self.range.0..self.range.1).contains(&eye.distance(self.centre))
-    }
-}
+use crate::game::world::level::{InPlay, PlayedLevel};
 
 /// How often a place that hurts hurts (retail `Trigger::Run` action 0x23's
 /// half-second pulses).
@@ -46,26 +31,31 @@ impl ActiveDamageZone {
 pub(crate) fn walk(
     time: Res<Time>,
     party: Single<&Position, With<PartyBody>>,
-    mut level: Single<&mut LevelState, With<InPlay>>,
-    mut places: Query<(&WalkVolume, Option<&mut ActiveDamageZone>)>,
+    level: Single<(Entity, &mut LevelState), With<InPlay>>,
+    levels: PlayedLevel,
+    mut zones: Query<&mut ActiveDamageZone>,
     mut commands: Commands,
 ) {
+    let (entity, mut level) = level.into_inner();
+    let Some(definition) = levels.of(entity) else { return };
     let eye = PartyBody::eye(*party);
     let previous = level.previous_eye;
     if previous != Some(eye) {
         level.previous_eye = Some(eye);
     }
-    for &device in &level.walk_volumes {
-        let Ok((place, zone)) = places.get_mut(device) else { continue };
-        let inside = place.contains(eye);
-        if let Some(mut zone) = zone {
+    for &(index, device) in &level.walk_volumes {
+        let place = &definition.triggers[index];
+        let centre = place.place.expect("a walking trigger has a place");
+        let within = |eye: Vec3| (place.range.0..place.range.1).contains(&eye.distance(centre));
+        let inside = within(eye);
+        if let Ok(mut zone) = zones.get_mut(device) {
             if !inside {
                 commands.entity(device).remove::<ActiveDamageZone>();
             } else if zone.0.tick(time.delta()).just_finished() {
                 commands.trigger(HurtParty(DAMAGE_ZONE_DICE));
             }
         }
-        if inside && previous.is_some_and(|eye| !place.contains(eye)) {
+        if inside && previous.is_some_and(|eye| !within(eye)) {
             commands.trigger(Activate { device, by: By::Walking });
         }
     }

@@ -47,7 +47,6 @@ pub fn place_ambient_sounds(
             commands.spawn((
                 Name::new(format!("Ambience {}", sound.path)),
                 AmbientEmitter { index, inside: false, wait: Timer::default() },
-                Transform::from_translation(sound.position),
                 ChildOf(root),
             ));
         }
@@ -86,7 +85,6 @@ pub fn play_ambient_sounds(
     mut emitters: Query<(
         Entity,
         &mut AmbientEmitter,
-        &Transform,
         &ChildOf,
         Has<AudioPlayer>,
         Option<&mut AudioSink>,
@@ -96,11 +94,11 @@ pub fn play_ambient_sounds(
     mut rng: ResMut<PresentationRng>,
 ) {
     let ear = listener.translation();
-    for (entity, mut emitter, at, owner, playing, sink, settings) in &mut emitters {
+    for (entity, mut emitter, owner, playing, sink, settings) in &mut emitters {
         let Ok((appearance, state)) = levels.get(owner.parent()) else { continue };
         let Some(level) = geometry.get(&appearance.0) else { continue };
         let Some(sound) = level.ambient_sounds.get(emitter.index) else { continue };
-        let distance = ear.distance(at.translation);
+        let distance = ear.distance(sound.position);
         let inside =
             distance < sound.radius && state.is_none_or(|s| s.ambient_sound_enabled(&sound.name));
         let entering = inside && !emitter.inside;

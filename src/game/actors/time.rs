@@ -416,8 +416,9 @@ mod tests {
 
     fn hurt(world: &mut World, body: Entity) {
         let mut vitals = world.get_mut::<Vitals>(body).unwrap();
-        vitals.health.current = 1;
-        vitals.stamina.current = 10;
+        // Each case starts newly hurt, without the previous case's fractional recovery.
+        vitals.health = crate::game::characters::Pool::new(1, vitals.health.max);
+        vitals.stamina = crate::game::characters::Pool::new(10, vitals.stamina.max);
     }
 
     fn left(world: &World, body: Entity) -> (u32, u32) {

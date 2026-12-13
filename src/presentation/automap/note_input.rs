@@ -125,15 +125,16 @@ pub(crate) fn finish_note_input(
         if let Some(draft) = map.editing.take()
             && *outcome == FinishNote::Accept
         {
-            commands.trigger(CommitNote {
-                level: map.level,
-                original: draft.original,
-                note: MapNote {
+            let text = input.value().to_string();
+            let edit = match draft.original {
+                Some(index) => Edit::Retype { index, text },
+                None => Edit::Pin(crate::game::automap::MapNote {
                     position: draft.at,
                     layer: map.layer,
-                    text: input.value().to_string(),
-                },
-            });
+                    text,
+                }),
+            };
+            commands.trigger(CommitNote { level: map.level, edit });
         }
         commands.entity(entity).despawn();
     }
