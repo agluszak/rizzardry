@@ -76,10 +76,7 @@ fn stock(commands: &mut Commands, merchant: Entity, definition: &ItemDefinition,
             put(units as u16);
         }
     } else {
-        let charges = match definition.quantity {
-            QuantityKind::None => 1,
-            _ => definition.initial_quantity.maximum() as u16,
-        };
+        let charges = definition.full_quantity();
         (0..units).for_each(|_| put(charges));
     }
 }

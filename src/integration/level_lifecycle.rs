@@ -527,7 +527,7 @@ fn direct_damage_settles_death_once() {
         .query::<(&Item, Option<&Count>)>()
         .iter(world)
         .filter(|(item, _)| item.0 == ItemId(0))
-        .map(|(_, count)| count.map_or(1, |count| u32::from(count.of)))
+        .map(|(_, count)| u32::from(crate::game::items::Count::units(count)))
         .sum::<u32>();
     assert_eq!(units, 2, "death preserves every drop and cannot award it twice");
 }

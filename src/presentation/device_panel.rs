@@ -239,7 +239,7 @@ fn show_panel(
     for (panel, mut visibility) in &mut panels {
         let Ok((interaction, on, casting)) = attempts.get(panel.0) else { continue };
         let settled = !matches!(interaction.work, Work::Looting)
-            || motions.get(on.0).is_ok_and(|m| m.frame == m.target);
+            || motions.get(on.0).is_ok_and(|m| !m.is_moving());
         visibility.set_if_neq(visible_if(settled && !casting));
     }
 }

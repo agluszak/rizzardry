@@ -5,8 +5,15 @@ use bevy::text::TextEdit;
 use bevy::ui_widgets::ModalDialog;
 
 #[derive(Component)]
+#[relationship(relationship_target = SplitDialog)]
+pub(super) struct SplitFrom(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = SplitFrom, linked_spawn)]
+pub(super) struct SplitDialog(Entity);
+
+#[derive(Component)]
 pub(super) struct Draft {
-    view: Entity,
     source: TradeSource,
     input: Entity,
 }
@@ -45,7 +52,7 @@ fn split_quote(
 }
 
 pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
-    if world.query::<&Draft>().iter(world).any(|d| d.view == view) {
+    if world.get::<SplitDialog>(view).is_some() {
         return;
     }
     let Some(q) = world.get::<DialogueState>(view).and_then(|s| s.quote()) else { return };
@@ -86,6 +93,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
             ModalDialog,
             crate::presentation::retail_controls::RestoreFocus(previous_focus),
             ChildOf(canvas),
+            SplitFrom(view),
         ))
         .id();
     let panel = world
@@ -155,7 +163,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
             ChildOf(panel),
         ))
         .id();
-    world.entity_mut(panel).insert(Draft { view, source: q.offer.source, input });
+    world.entity_mut(panel).insert(Draft { source: q.offer.source, input });
     for (at, first, control) in [
         (Vec2::new(217., 90.), 9, Control::Adjust(-1)),
         (Vec2::new(190., 90.), 4, Control::Adjust(1)),
@@ -220,7 +228,8 @@ fn finish(world: &mut World, panel: Entity, accept: bool) {
     let Some(d) = world.get::<Draft>(panel) else { return };
     let Some(overlay) = world.get::<ChildOf>(panel).map(ChildOf::parent) else { return };
     if accept {
-        let (view, source) = (d.view, d.source);
+        let Some(&SplitFrom(view)) = world.get::<SplitFrom>(overlay) else { return };
+        let source = d.source;
         let Some(&ConversationView(conversation)) = world.get::<ConversationView>(view) else {
             return;
         };
@@ -246,7 +255,7 @@ pub(super) fn sync(
     mut commands: Commands,
     drafts: Query<(Entity, &Draft, &ChildOf)>,
     sessions: Query<DialogueReadOnly>,
-    views: Query<&ConversationView>,
+    views: (Query<&SplitFrom>, Query<&ConversationView>),
     inputs: Query<&EditableText>,
     children: Query<&Children>,
     buttons: Query<(&Control, Has<InteractionDisabled>)>,
@@ -255,7 +264,12 @@ pub(super) fn sync(
     mut labels: Query<(&mut BitmapText, &Figure)>,
 ) {
     for (panel, d, parent) in &drafts {
-        let talk = views.get(d.view).ok().and_then(|view| sessions.get(view.0).ok());
+        let talk = views
+            .0
+            .get(parent.parent())
+            .ok()
+            .and_then(|owner| views.1.get(owner.0).ok())
+            .and_then(|view| sessions.get(view.0).ok());
         let Some(talk) = talk.filter(|talk| talk.idle()) else {
             commands.entity(parent.parent()).despawn();
             continue;

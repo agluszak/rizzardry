@@ -1,7 +1,7 @@
 //! What follows once all of a deed of magic has landed: the telling of it
 //! ([`LetGo`]), a drain's share ([`Leech`]), Boiling Blood's bursts
 //! ([`Bursts`]) and Eye for an Eye ([`TurnsBack`]), its caster's practice
-//! ([`practise`]) and an auto recast ([`recast`]). Each is put beside the
+//! and an auto recast ([`finish_cast`]). Each is put beside the
 //! deed as it is let go; a burst or a reflection is a deed of its own.
 
 use bevy::prelude::*;
@@ -145,26 +145,9 @@ pub fn drain_back(
     Ok(())
 }
 
-/// A spell turned back by this body's Eye for an Eye.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct TurnedBackBy(pub Entity);
-
-/// Move the finished report to the log. Follow-up rules read the outcome,
-/// never the report's text or effects.
-pub(super) fn tell(
-    mut landed: On<Landed>,
-    spells: Query<Option<&TurnedBackBy>, With<LetGo>>,
-    mut news: MessageWriter<MagicNews>,
-) {
-    let Ok(reflected) = spells.get(landed.deed) else { return };
-    if let Some(&TurnedBackBy(victim)) = reflected {
-        news.write(MagicNews::Landed { effects: vec![Effect::Reflected { victim }] });
-    }
-    let effects = std::mem::take(&mut landed.event_mut().effects);
-    if !effects.is_empty() {
-        news.write(MagicNews::Landed { effects });
-    }
-}
+/// A spell turned back by its deed's caster using Eye for an Eye.
+#[derive(Component)]
+pub(super) struct Reflected;
 
 /// Magic with no flight or caster follow-up reports its effects directly.
 pub(crate) fn instant(commands: &mut Commands, strike: Strike, victims: Vec<Entity>) {
@@ -181,18 +164,30 @@ pub(crate) fn report(world: &mut World, effects: Vec<Effect>) {
     }
 }
 
-/// Practice after a cast lands, then repeat when a living target still needs it.
-pub fn finish_cast(
-    landed: On<Landed>,
-    deeds: Query<(&FollowUp, &Deed)>,
+/// Report what landed, practise, then repeat when a living target still needs it.
+pub(super) fn finish_cast(
+    mut landed: On<Landed>,
+    deeds: Query<(&Deed, Has<Reflected>, Option<&FollowUp>), With<LetGo>>,
     vitals: Query<(&Vitals, Option<&SpellPoints>)>,
     learned: super::castable::SpellSources,
     mut requests: MessageWriter<MagicRequest>,
+    mut news: MessageWriter<MagicNews>,
     mut commands: Commands,
 ) {
-    let Ok((follow, deed)) = deeds.get(landed.deed) else { return };
+    let Ok((deed, reflected, follow)) = deeds.get(landed.deed) else { return };
+    let effects = std::mem::take(&mut landed.event_mut().effects);
+    let practise =
+        follow.is_some_and(|follow| follow.sure || crate::game::hits::affected(&effects));
+    if reflected {
+        let victim = deed.strike.by.expect("a reflection has a caster");
+        news.write(MagicNews::Landed { effects: vec![Effect::Reflected { victim }] });
+    }
+    if !effects.is_empty() {
+        news.write(MagicNews::Landed { effects });
+    }
+    let Some(follow) = follow else { return };
     let caster = deed.strike.by.expect("cast follow-up has an original caster");
-    if follow.sure || landed.affected {
+    if practise {
         for &(skill, usage) in &follow.skills {
             commands.trigger(Practise { member: caster, skill, usage });
         }
@@ -320,7 +315,7 @@ pub(super) fn follow_spell(
     let side = standings.get(source).ok().map(|s| s.stance(&sides));
     let bursts =
         Bursts::of(spell, strength, Some(source), figure, Against::opposing(side, false), &content);
-    let mut back = commands.spawn((LetGo, TurnedBackBy(charged)));
+    let mut back = commands.spawn((LetGo, Reflected));
     if let Some(bursts) = bursts {
         back.insert(bursts);
     }

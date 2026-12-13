@@ -320,7 +320,7 @@ fn links_moving(
     depth <= MAX_DEPTH
         && recipients.get(device).is_ok_and(|linked| {
             linked.0.iter().any(|&recipient| {
-                motions.get(recipient).is_ok_and(|m| m.frame != m.target)
+                motions.get(recipient).is_ok_and(|m| m.is_moving())
                     || links_moving(recipient, depth + 1, recipients, motions)
             })
         })
@@ -403,7 +403,7 @@ fn activate(
         return Ok(());
     }
     let running = state.awaits_animation
-        && motions.get(device).is_ok_and(|m| m.frame != m.target)
+        && motions.get(device).is_ok_and(|m| m.is_moving())
         && !matches!(named_definition.initial.action, TriggerAction::Shake { .. });
     if !state.on || (once && state.fired) || running {
         decline(&mut effects);

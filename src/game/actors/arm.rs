@@ -18,7 +18,7 @@ const FIST_SOUND: u8 = 9;
 #[derive(Component)]
 pub enum Arms {
     Hands(Box<[Arm; 2]>),
-    Natural(Box<[Arm]>),
+    Natural { attacks: Box<[Arm]>, hit_weights: EnumMap<BodyPart, u8> },
 }
 
 impl Default for Arms {
@@ -35,7 +35,14 @@ impl Arms {
     pub fn all(&self) -> &[Arm] {
         match self {
             Self::Hands(hands) => hands.as_slice(),
-            Self::Natural(attacks) => attacks,
+            Self::Natural { attacks, .. } => attacks,
+        }
+    }
+
+    pub fn hit_weights(&self) -> Option<&EnumMap<BodyPart, u8>> {
+        match self {
+            Self::Natural { hit_weights, .. } => Some(hit_weights),
+            Self::Hands(_) => None,
         }
     }
 
@@ -65,14 +72,20 @@ pub struct Arm {
     pub trains: &'static [Skill],
     pub heft: Option<u16>,
     pub modern: bool,
-    pub fatigue_pierces: bool,
     pub sword: bool,
     pub ambushes: bool,
     pub sure_throw: bool,
     /// Monster announcement and whether it is named.
     pub word: Option<(AttackWord, bool)>,
-    pub lands_on_party: Option<EnumMap<BodyPart, u8>>,
     pub sound: Option<u8>,
+}
+
+impl Arm {
+    /// Modern weapons ignore fatigue when penetrating; natural attacks use
+    /// the reversed rule from their species' attack flags.
+    pub fn fatigue_pierces(&self) -> bool {
+        self.modern == self.grip.is_none()
+    }
 }
 
 /// What a party member's hand fights with.
@@ -109,15 +122,14 @@ impl Grip {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rolls {
     pub dice: Dice,
-    pub punch: Dice,
-    pub kick: Dice,
+    pub unarmed: Option<(Dice, Dice)>,
 }
 
 impl Rolls {
     pub fn of(&self, mode: AttackMode) -> Dice {
-        match mode {
-            AttackMode::Punch => self.punch,
-            AttackMode::Kick => self.kick,
+        match (mode, self.unarmed) {
+            (AttackMode::Punch, Some((punch, _))) => punch,
+            (AttackMode::Kick, Some((_, kick))) => kick,
             _ => self.dice,
         }
     }
@@ -387,7 +399,7 @@ pub(super) fn write_hands(
             grip: Some(grip),
             reach,
             modes,
-            rolls: Rolls { dice, punch, kick },
+            rolls: Rolls { dice, unarmed: Some((punch, kick)) },
             effects,
             slays: [weapon.and_then(|w| w.slays), shot.and_then(|m| m.slays)],
             rating,
@@ -405,7 +417,6 @@ pub(super) fn write_hands(
             },
             heft: weapon.map(|item| item.weight),
             modern,
-            fatigue_pierces: !modern,
             sword: skill == Skill::Sword,
             ambushes: traits.has(Trait::Backstab)
                 && reach <= Reach::Touch
@@ -554,15 +565,15 @@ mod tests {
         let main = hand(&app, member, WeaponSlot::Primary);
         assert_eq!(main.modes, EnumSet::only(AttackMode::Punch));
         let rolls = main.rolls;
-        assert_eq!(rolls.punch, Dice { base: 0, count: 1, sides: 2 });
-        assert_eq!(rolls.kick, Dice { base: 2, count: 1, sides: 2 });
+        assert_eq!(rolls.of(AttackMode::Punch), Dice { base: 0, count: 1, sides: 2 });
+        assert_eq!(rolls.of(AttackMode::Kick), Dice { base: 2, count: 1, sides: 2 });
         let (app, member) = spawn_member(fighter, &[(EquipSlot::Secondary, &shield())], |_| {});
         let main = hand(&app, member, WeaponSlot::Primary);
-        assert_eq!(main.rolls.punch, Dice::default());
+        assert_eq!(main.rolls.of(AttackMode::Punch), Dice::default());
         let arrows = arrows();
         let (app, member) = spawn_member(fighter, &[(EquipSlot::Secondary, &arrows)], |_| {});
         let main = hand(&app, member, WeaponSlot::Primary);
-        assert_eq!(main.rolls.punch, arrows.damage);
+        assert_eq!(main.rolls.of(AttackMode::Punch), arrows.damage);
     }
 
     /// Retail `CalcAttacks`: an empty off hand beside a weapon does not

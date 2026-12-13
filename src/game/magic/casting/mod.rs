@@ -232,9 +232,8 @@ fn work(
 
 pub fn plugin(app: &mut App) {
     app.add_observer(deed::cast)
-        .add_observer(super::landed::tell)
+        .add_observer(super::landed::finish_cast)
         .add_observer(super::landed::drain_back)
         .add_observer(super::landed::follow_spell)
-        .add_observer(super::landed::finish_cast)
         .add_observer(refuse);
 }

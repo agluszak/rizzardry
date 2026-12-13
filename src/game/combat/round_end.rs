@@ -23,7 +23,7 @@ use crate::content::spells::Pulsing;
 use crate::game::actors::Laid;
 use crate::game::actors::Places;
 use crate::game::actors::spells::Aged;
-use crate::game::actors::spells::{LaidOn, Pulses};
+use crate::game::actors::spells::LaidOn;
 use crate::game::actors::time::{Elapsed, Mending, Pace};
 use crate::game::characters::Condition;
 use crate::game::characters::Vitals;
@@ -193,7 +193,7 @@ fn pulse_clouds(
     In(fight): In<Entity>,
     mut commands: Commands,
     fights: Query<Option<&Combatants>>,
-    pulsing: Query<(&LaidOn, &crate::game::actors::Enchantment, &Pulses)>,
+    laid_spells: Query<(&LaidOn, &crate::game::actors::Enchantment)>,
     content: Res<crate::game::data::Catalogs>,
     vitals: Query<&Vitals>,
     party: Single<(Entity, &Position, &PartyRoster)>,
@@ -203,9 +203,15 @@ fn pulse_clouds(
     let combatants = fights.get(fight)?.map_or(&[][..], Combatants::entities);
     let alive = |body: Entity| vitals.get(body).is_ok_and(|vitals| !vitals.is_dead());
     // The party's first, then each monster's, in the order clouds pulse.
-    let mut order: Vec<_> = pulsing.iter().collect();
-    order.sort_by_key(|(on, _, pulses)| (on.0 != party, pulses.pulse.order));
-    for (&LaidOn(bearer), laid, Pulses { pulse, strength }) in order {
+    let mut order: Vec<_> = laid_spells
+        .iter()
+        .filter_map(|(&LaidOn(bearer), laid)| {
+            let spell = content.spells.get(laid.spell)?;
+            Some((bearer, laid, spell, spell.facts.pulse?))
+        })
+        .collect();
+    order.sort_by_key(|(bearer, _, _, pulse)| (*bearer != party, pulse.order));
+    for (bearer, laid, spell, pulse) in order {
         let rows = crate::game::hits::definitions::Rows::Pulse(laid.spell);
         if rows.effects(&content).is_empty() {
             continue;
@@ -221,7 +227,14 @@ fn pulse_clouds(
         } else {
             (combatants.contains(&bearer) && alive(bearer)).then_some(bearer).into_iter().collect()
         };
-        let strike = crate::game::hits::effects::Strike::new(rows, *strength, None);
+        // Ring of Fire is as strong as three times its power. Other pulses
+        // read the enchantment's own power and boost.
+        let strength = if pulse.on == Pulsing::AroundParty {
+            crate::game::magic::Strength { power: laid.power, boost: 0, against: laid.power * 3 }
+        } else {
+            crate::game::magic::power::strength(0, laid.power, laid.boost, spell)
+        };
+        let strike = crate::game::hits::effects::Strike::new(rows, strength, None);
         commands.queue(move |world: &mut World| -> Result {
             let effects = crate::game::hits::resolve(world, strike, victims)?;
             if let Some(mut round) = world.get_mut::<Round>(fight) {

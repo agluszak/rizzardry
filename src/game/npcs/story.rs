@@ -716,7 +716,7 @@ pub(super) fn come_due(
                         && !names
                             .named(device)
                             .and_then(|id| motions.get(id).ok())
-                            .is_some_and(|motion| motion.frame != motion.target)
+                            .is_some_and(|motion| motion.is_moving())
                 }
             };
             if ready {

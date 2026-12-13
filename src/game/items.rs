@@ -101,6 +101,13 @@ pub struct Count {
     pub of: u16,
 }
 
+impl Count {
+    /// An existing entity without a stack count represents one item.
+    pub fn units(count: Option<&Self>) -> u16 {
+        count.map_or(1, |count| count.of)
+    }
+}
+
 /// Uses or shots left. Capacity comes from the item definition.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Charges {
@@ -494,9 +501,7 @@ impl Items<'_, '_> {
 
     /// How many an item stands for.
     pub fn units(&self, item: Entity) -> u32 {
-        self.items
-            .get(item)
-            .map_or(0, |(_, count, ..)| count.map_or(1, |count| u32::from(count.of)))
+        self.items.get(item).map_or(0, |(_, count, ..)| u32::from(Count::units(count)))
     }
 
     /// What an item weighs, all of it.
@@ -505,7 +510,7 @@ impl Items<'_, '_> {
         self.catalog
             .as_ref()
             .and_then(|c| c.items.get(id))
-            .map_or(0, |item| u32::from(item.weight) * count.map_or(1, |count| u32::from(count.of)))
+            .map_or(0, |item| u32::from(item.weight) * u32::from(Count::units(count)))
     }
 
     /// What an item is called, as far as the party knows it.
@@ -1027,7 +1032,7 @@ fn give(event: On<Give>, party: Single<Entity, With<Party>>, mut commands: Comma
         let name = told.then(|| {
             world.resource::<Catalogs>().items[id].known_name(known.identified).to_owned()
         });
-        let stock = world.get::<Count>(item).map_or(1, |count| count.of);
+        let stock = Count::units(world.get::<Count>(item));
         let mut left = limit.unwrap_or(stock).min(stock);
         let mut taker = None;
         let destinations =
@@ -1097,7 +1102,7 @@ fn swap(
                 // it takes a row of its own there.
                 (Some(held), _) => {
                     commands.queue(move |world: &mut World| {
-                        let amount = world.get::<Count>(held).map_or(1, |count| count.of);
+                        let amount = Count::units(world.get::<Count>(held));
                         if fill_pool(world, party, held, amount, Some(row)) == amount {
                             world.write_message(Refused(Refusal::NoRoom));
                         }
@@ -1552,7 +1557,7 @@ fn outfit(
         if let Some((slot, None)) = worn {
             put_at(world, item, Place::worn(member, slot), None, false);
         } else {
-            let amount = world.get::<Count>(item).map_or(1, |count| count.of);
+            let amount = Count::units(world.get::<Count>(item));
             let first = worn.and_then(|(_, item)| item);
             if fill_pack(world, None, item, amount, member, first) == amount {
                 warn!("no room for {id:?} in their pack");

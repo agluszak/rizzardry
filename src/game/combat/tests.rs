@@ -208,7 +208,7 @@ fn an_ordered_melee_attack_lands_and_costs_stamina() {
     let fist = &mut hands[WeaponSlot::Primary as usize];
     fist.rating = 1_000;
     fist.swings.most = 1;
-    fist.rolls.punch = Dice { count: 0, sides: 1, base: 6 };
+    fist.rolls.unarmed = Some((Dice { count: 0, sides: 1, base: 6 }, Dice::default()));
     let stamina = world.get::<Vitals>(member).unwrap().stamina.current;
     let () = world.run_system_cached_with(turn::take_turn, member).unwrap();
     world.flush();

@@ -111,8 +111,12 @@ pub struct PropMotion {
 }
 
 impl PropMotion {
+    pub fn is_moving(&self) -> bool {
+        self.frame != self.target
+    }
+
     pub fn activate(mut motion: Mut<Self>, prop: &PropModel, animation: Animation) {
-        let playing = motion.frame != motion.target;
+        let playing = motion.is_moving();
         let last = prop.last_frame() as f32;
         match animation {
             Animation::Toggle if playing => motion.target = motion.frame,
@@ -155,7 +159,7 @@ pub(super) fn animate_props(
     mut parts: Query<(&PropPart, &mut Transform)>,
 ) {
     for (prop, owner, mut motion, children) in &mut props {
-        if motion.frame == motion.target {
+        if !motion.is_moving() {
             continue;
         }
         let Some(model) = prop.model(owner, &definitions) else { continue };

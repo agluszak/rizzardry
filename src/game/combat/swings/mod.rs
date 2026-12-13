@@ -499,7 +499,8 @@ fn aim_swing(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result<Option<(Entity, Fate, Option<usize>)>> {
-    let arm = arms.get(attack.actor)?.get(attack.arm)?;
+    let arms = arms.get(attack.actor)?;
+    let arm = arms.get(attack.arm)?;
     let (aim, fate) = bodies.p0().roll(
         attack,
         surprise,
@@ -527,7 +528,7 @@ fn aim_swing(
         fate,
         aim,
         *surprise,
-        arm,
+        (arm, arms.hit_weights()),
         &laid,
         &round,
         *difficulty,
@@ -728,7 +729,7 @@ impl GuardSwing<'_, '_> {
                 && reach
                     .guard_reach()
                     .is_some_and(|reach| places.of(guard).gap(&at) <= reach.metres())
-                && made.taken < made.allowed
+                && made.0 > 0
                 && rng.below(100) < chance
             {
                 stepping.push(guard);
@@ -736,7 +737,7 @@ impl GuardSwing<'_, '_> {
         }
         if !stepping.is_empty() {
             let guard = stepping[rng.below(stepping.len() as u32) as usize];
-            self.guards.get_mut(guard)?.1.take();
+            self.guards.get_mut(guard)?.1.0 -= 1;
             let stamina = rng.below(3) + 2;
             *surprise = Surprise::default();
             news.write(CombatNews::Intercepts { guard, ward });
@@ -787,7 +788,10 @@ impl Contact<'_, '_> {
         fate: Fate,
         aim: i32,
         surprise: Surprise,
-        arm: &Arm,
+        (arm, weights): (
+            &Arm,
+            Option<&enum_map::EnumMap<crate::content::characters::BodyPart, u8>>,
+        ),
         laid: &Laid,
         round: &Round,
         difficulty: Difficulty,
@@ -820,13 +824,13 @@ impl Contact<'_, '_> {
             (places, armour, against),
             (unaware, (ailments, their_traits), their_agility, member, walking),
         ) = self.victims.get(victim)?;
-        let place = attack::lands_at(rng.below(100), places, arm.lands_on_party.as_ref());
+        let place = attack::lands_at(rng.below(100), places, weights);
         let by = attack::piercing_mode(rng, with.mode, arm.loaded);
         let in_place = moving(member, walking, round) && !ailments.unseats(their_traits.0);
         let past = if surprise.any() { caught_unaware(unaware) } else { 0 }
             + if in_place && !attack::keeps_distance(by) { 4 } else { 0 };
         let at_place = armour.at(&places.places[place.0]) + against.0[by] - 2 * past;
-        let tired = if arm.fatigue_pierces { fatigue(vitals.stamina.spent_percent()) } else { 0 };
+        let tired = if arm.fatigue_pierces() { fatigue(vitals.stamina.spent_percent()) } else { 0 };
         let penetration = difficulty.scale(
             arm.rating
                 + aim_bonus(laid.for_actor(actor).to_hit, conditions)

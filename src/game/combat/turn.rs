@@ -92,20 +92,9 @@ impl Ordered {
 #[relationship(relationship_target = Guards)]
 pub struct Guarding(pub Entity);
 
-/// How many blows a guard has taken in its ward's place this round (retail
-/// `interception_count`), and how many it may.
+/// How many more blows the guard may take in its ward's place this round.
 #[derive(Component, Debug, Default)]
-pub struct Interceptions {
-    pub taken: u32,
-    pub allowed: u32,
-}
-
-impl Interceptions {
-    /// A blow taken in its ward's place.
-    pub fn take(&mut self) {
-        self.taken += 1;
-    }
-}
+pub struct Interceptions(pub u32);
 
 /// A monster's guards this round, in the order they took it up, which also
 /// fixes the order they try to intercept.

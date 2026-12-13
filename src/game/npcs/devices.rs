@@ -386,7 +386,7 @@ pub(super) fn crush(
             commands.entity(entity).despawn();
             continue;
         };
-        let moving = motions.get(low).is_ok_and(|motion| motion.frame != motion.target);
+        let moving = motions.get(low).is_ok_and(|motion| motion.is_moving());
         if !moving {
             if crushing.moved {
                 commands.entity(entity).despawn();

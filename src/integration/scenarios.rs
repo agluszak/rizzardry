@@ -265,7 +265,7 @@ fn an_arnika_lift_goes_through_its_turn() {
     step_until(&mut app, "the gate above opening", |w| state(w) == 3);
     // The button is pressed again once it has come back up.
     step_until(&mut app, "the button coming back", |w| {
-        w.get::<crate::game::world::props::PropMotion>(call).is_none_or(|m| m.frame == m.target)
+        w.get::<crate::game::world::props::PropMotion>(call).is_none_or(|m| !m.is_moving())
     });
     app.world_mut().trigger(Activate { device: call, by: By::Level });
     step_until(&mut app, "the lift down with the gate below open", |w| state(w) == 7);

@@ -238,7 +238,9 @@ mod tests {
     /// A world that settles bodies, and a Mage in it.
     fn mage() -> (App, Entity) {
         let mut app = App::new();
-        app.add_plugins(crate::game::actors::plugin).init_resource::<crate::game::rng::GameRng>();
+        app.add_plugins(crate::game::actors::plugin)
+            .init_resource::<crate::game::rng::GameRng>()
+            .insert_resource(crate::game::actors::spells::tests::catalog());
         let mage = crate::game::characters::born("A", Race::Human, Gender::Male, Profession::Mage);
         let member = app.world_mut().spawn(mage).id();
         // Seated, so that dying happens to them.
@@ -281,11 +283,10 @@ mod tests {
         wear(&mut app, member, EquipSlot::Head, EquipClass::Head, 3);
         wear(&mut app, member, EquipSlot::Cloak, EquipClass::Cloak, 1);
         use crate::content::spells::SpellId;
-        use crate::game::actors::spells::{Bonus, Enchantment, LaidOn};
+        use crate::game::actors::spells::{Enchantment, LaidOn};
         app.world_mut().spawn((
             LaidOn(member),
             Enchantment { spell: SpellId::ARMORPLATE, power: 3, boost: 0 },
-            Bonus { penetration: 2, ..default() },
         ));
         let (parts, armour) = settled(&mut app, member);
         assert_eq!(parts.0[ArmourPart::MagicItems], 1);

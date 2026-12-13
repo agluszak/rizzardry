@@ -78,7 +78,7 @@ pub(in crate::game::world) fn move_prop(
                 return doing.decline(&mut effects);
             }
             let open = matches!(action, OpenDoor) || !door.open;
-            if motion.frame != motion.target || door.open == open {
+            if motion.is_moving() || door.open == open {
                 return doing.decline(&mut effects);
             }
             door.open = open;

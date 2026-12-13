@@ -245,29 +245,28 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     let rogue = kind.kind == MonsterKind::Rogue;
     let (attacks, swings) =
         (u32::from(kind.attacks_per_round), u32::from(kind.swings_per_round.max(1)));
-    let lands = kind.hits_on_party;
-    let arms = Arms::Natural(
-        kind.attacks
+    let arms = Arms::Natural {
+        attacks: kind
+            .attacks
             .iter()
             .map(|swung| Arm {
                 hand: WeaponSlot::Primary,
                 reach: swung.reach,
                 modes: swung.modes,
-                rolls: Rolls { dice: swung.damage, punch: swung.damage, kick: swung.damage },
+                rolls: Rolls { dice: swung.damage, unarmed: None },
                 effects: swung.effects,
                 rating: swung.score as i32,
                 attacks,
                 swings: Swings { most: swings, extra: 0 },
                 word: Some((swung.word, swung.named())),
-                lands_on_party: Some(lands),
                 sound: swung.sound_class,
                 modern: swung.tires_little(),
-                fatigue_pierces: swung.tires_little(),
                 ambushes: rogue && swung.reach <= Reach::Touch,
                 ..default()
             })
             .collect(),
-    );
+        hit_weights: kind.hits_on_party,
+    };
     (
         abilities,
         (Level(u32::from(kind.level)), crate::game::actors::Mastery(kind.level)),

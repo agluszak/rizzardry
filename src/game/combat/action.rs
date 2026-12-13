@@ -190,7 +190,7 @@ pub(super) fn act(
         Attempt::Guard(ward) => {
             let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
             super::turn::finish_and_pause(&mut commands, actor);
-            commands.entity(actor).insert((Guarding(ward), Interceptions { taken: 0, allowed }));
+            commands.entity(actor).insert((Guarding(ward), Interceptions(allowed)));
         }
         Attempt::Breathe(attack) => commands.run_system_cached_with(breathe, (actor, attack)),
         Attempt::Cast(choice) => {
