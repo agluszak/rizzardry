@@ -44,7 +44,7 @@ pub struct StoryFacts {
     /// The facts that, once seen to be so, are from then on what was last
     /// set.
     seen: BTreeSet<FactId>,
-    pub topics: Vec<(TopicCategory, String)>,
+    pub topics: Vec<NotebookTopic>,
     pub journal: Vec<JournalEntry>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,20 +59,33 @@ impl JournalEntry {
         if self.was_true { &d.alternate_description } else { &d.description }
     }
 }
+/// A remembered keyword, with the conversation in which the NPC taught it.
+#[derive(Debug)]
+pub struct NotebookTopic {
+    pub category: TopicCategory,
+    pub text: String,
+    pub taught_in: Option<Entity>,
+}
+
 impl StoryFacts {
-    pub fn remember_topic(&mut self, category: TopicCategory, text: &str) -> bool {
+    pub fn remember_topic(
+        &mut self,
+        category: TopicCategory,
+        text: &str,
+        taught_in: Option<Entity>,
+    ) {
         let text = text.trim();
-        if text.is_empty() || self.topics.iter().any(|(_, s)| s.eq_ignore_ascii_case(text)) {
-            return false;
+        if !text.is_empty()
+            && !self.topics.iter().any(|topic| topic.text.eq_ignore_ascii_case(text))
+        {
+            self.topics.push(NotebookTopic { category, text: text.to_owned(), taught_in });
         }
-        self.topics.push((category, text.to_owned()));
-        true
     }
-    pub fn forget_topic(&mut self, text: &str) -> bool {
-        let before = self.topics.len();
-        self.topics.retain(|(_, s)| !s.eq_ignore_ascii_case(text.trim()));
-        self.topics.len() != before
+
+    pub fn forget_topic(&mut self, text: &str) {
+        self.topics.retain(|topic| !topic.text.eq_ignore_ascii_case(text.trim()));
     }
+
     /// What a fact was last set to; one never set is as the game begins.
     pub fn stored(&self, fact: &FactDefinition) -> u8 {
         let begins = || u8::from(FACTS.begins.contains(&fact.symbol));

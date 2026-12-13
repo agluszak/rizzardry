@@ -276,7 +276,6 @@ pub(super) fn defenses(
             health: nature.mending.0 + worn[0],
             stamina: nature.mending.1 + worn[1],
             magic: worn[2],
-            breathes: nature.breathes,
             hale: scaled(Trait::HealthRegeneration, 16.67),
             tireless: scaled(Trait::StaminaRegeneration, 3.3),
             magic_rate,

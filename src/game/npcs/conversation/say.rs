@@ -285,9 +285,8 @@ pub(crate) fn carry_on(
             && line == 0
             && let Ok(mut npc) = npcs.get_mut(actor)
             && std::mem::take(&mut npc.greeting_pending)
-            && story.remember_topic(TopicCategory::Person, &def.source_name)
         {
-            talk.conversation.learned_topics.insert(def.source_name.to_lowercase());
+            story.remember_topic(TopicCategory::Person, &def.source_name, Some(conversation));
         }
         let text = q.text.get(line).cloned().unwrap_or_default();
         let last = line + 1 >= q.text.len();
@@ -302,9 +301,7 @@ pub(crate) fn carry_on(
                         None
                     }
                     DialogueOp::Mention { category, text } => {
-                        if story.remember_topic(*category, text) {
-                            talk.conversation.learned_topics.insert(text.trim().to_lowercase());
-                        }
+                        story.remember_topic(*category, text, Some(conversation));
                         None
                     }
                     DialogueOp::Give(gift) => {

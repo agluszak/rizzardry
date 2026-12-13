@@ -11,7 +11,7 @@ mod say;
 mod tests;
 mod topics;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy::ecs::query::QueryData;
@@ -138,7 +138,6 @@ pub struct Conversation {
     /// Who is spoken with; a quote may hand over to another.
     pub actor: Entity,
     pub transcript: Vec<TranscriptLine>,
-    pub learned_topics: BTreeSet<String>,
     /// The person is not a friend yet: the party may only charm, chat, give
     /// or leave.
     pub menu: bool,
@@ -148,7 +147,7 @@ pub struct Conversation {
 
 impl Conversation {
     fn new(actor: Entity, menu: bool) -> Self {
-        Self { actor, transcript: vec![], learned_topics: default(), menu, charms: default() }
+        Self { actor, transcript: vec![], menu, charms: default() }
     }
 
     /// The charm on the one spoken with.

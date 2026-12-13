@@ -68,11 +68,10 @@ pub(super) fn spawn_record(
     }
     person
 }
-/// The speakers a destination needs, by device and by NPC id.
+/// The speakers a destination needs, by device.
 #[derive(Debug)]
 pub struct LevelSpeakers {
     pub devices: HashMap<usize, Vec<NpcId>>,
-    ids: BTreeSet<NpcId>,
 }
 
 impl LevelSpeakers {
@@ -97,13 +96,7 @@ impl LevelSpeakers {
                 (!ids.is_empty()).then_some((index, ids))
             })
             .collect();
-        let ids = geometry
-            .monsters
-            .iter()
-            .filter_map(|p| content.species[p.species].npc)
-            .chain(devices.values().flatten().copied())
-            .collect();
-        Self { devices, ids }
+        Self { devices }
     }
 }
 
@@ -147,7 +140,13 @@ impl NpcPopulation<'_, '_> {
             self.scripts.contains(handle)
         };
         let mut ready = true;
-        for &id in &prepared.ids {
+        let scripts: BTreeSet<_> = geometry
+            .monsters
+            .iter()
+            .filter_map(|placement| content.species[placement.species].npc)
+            .chain(prepared.devices.values().flatten().copied())
+            .collect();
+        for id in scripts {
             let definition = &content.npcs[id];
             let load =
                 |name| server.load(crate::content::paths::retail(&definition.script_path(name)));

@@ -151,7 +151,7 @@ pub(super) fn ask(
         (None, _) => talk.script.say(0x23 + rng.below(2) as u16),
         (Some(0x59), _) | (_, Some(0x59)) => talk.script.say(0x59),
         (Some(first), second) => {
-            story.remember_topic(TopicCategory::Misc, cleaned);
+            story.remember_topic(TopicCategory::Misc, cleaned, None);
             talk.script.say(first);
             if let Some(second) = second {
                 talk.script.say(0x21);

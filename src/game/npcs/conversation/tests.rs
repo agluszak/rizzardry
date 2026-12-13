@@ -165,6 +165,22 @@ fn friend() -> NpcDefinition {
 }
 
 #[test]
+fn a_newly_taught_topic_stays_in_the_notebook_but_is_not_new_next_time() {
+    let mut scene = scene(friend());
+    scene.begin();
+    let first = scene.conversation().unwrap();
+    scene.act(|conversation| Leave { conversation });
+    scene.hear();
+    assert!(scene.conversation().is_none());
+    scene.begin();
+    let later = scene.conversation().unwrap();
+    let facts = scene.world().resource::<crate::game::npcs::story::StoryFacts>();
+    let names: Vec<_> = facts.topics.iter().filter(|topic| topic.text == "Rosa").collect();
+    assert!(matches!(names.as_slice(), [topic] if topic.taught_in == Some(first)));
+    assert_ne!(first, later);
+}
+
+#[test]
 fn buying_a_stack_moves_and_charges_only_the_confirmed_quantity() {
     use crate::content::items::{EquipClass, ItemCatalog, ItemDefinition, ItemId, QuantityKind};
     use crate::game::items::{Count, Item, Known, POOL_LIMIT, Pooled, Stowed};

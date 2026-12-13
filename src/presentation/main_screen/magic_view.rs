@@ -106,10 +106,16 @@ fn close_by_key(event: On<Start<CloseMagic>>, mut commands: Commands) {
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct MagicView {
     pub caster: Entity,
-    pub items: bool,
-    pool: bool,
+    source_list: SourceList,
     realm: Option<Realm>,
     choice: Option<DraftCast>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceList {
+    Learned,
+    Carried,
+    Pool,
 }
 
 /// A power and a target only exist once there is a source to cast.
@@ -121,6 +127,10 @@ struct DraftCast {
 }
 
 impl MagicView {
+    fn items(&self) -> bool {
+        self.source_list != SourceList::Learned
+    }
+
     /// Whether a portrait click now aims the spell rather than selects, for
     /// a view not casting at a device: a source is chosen whose spell is
     /// cast at one party member, and none is chosen yet.
@@ -308,7 +318,12 @@ fn spawn_view(
         .insert((
             RestoreFocus(restore),
             TabGroup::modal(),
-            MagicView { caster, items, pool: false, realm: None, choice: None },
+            MagicView {
+                caster,
+                source_list: if items { SourceList::Carried } else { SourceList::Learned },
+                realm: None,
+                choice: None,
+            },
             absolute(Vec2::ZERO, crate::presentation::screen_art::SCREEN),
             GlobalZIndex(25),
             Pickable::IGNORE,
@@ -530,8 +545,9 @@ pub(super) struct Sources<'w, 's> {
 impl Sources<'_, '_> {
     fn candidates(&self, view: &MagicView) -> impl Iterator<Item = Source> + '_ {
         let member = view.caster;
-        let (carried, pooled, learned) =
-            (view.items && !view.pool, view.items && view.pool, !view.items);
+        let carried = view.source_list == SourceList::Carried;
+        let pooled = view.source_list == SourceList::Pool;
+        let learned = !view.items();
         carried
             .then(|| self.held.carried(member))
             .into_iter()
@@ -557,8 +573,8 @@ impl Sources<'_, '_> {
         let restricted =
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
         let (available, silenced) = match source {
-            Source::Item(item) if view.items => {
-                let there = if view.pool {
+            Source::Item(item) if view.items() => {
+                let there = if view.source_list == SourceList::Pool {
                     self.held.pool(*self.party).contains(&item)
                 } else {
                     self.held.bearer(item) == Some(view.caster)
@@ -576,7 +592,7 @@ impl Sources<'_, '_> {
                 (available, silenced)
             }
             Source::Learned(id)
-                if !view.items
+                if !view.items()
                     && known.0.contains(&id)
                     && view.realm.is_some()
                     && view.realm == spell.realm
@@ -640,13 +656,8 @@ pub(super) fn follow_caster(
             use crate::game::world::interaction::{Action, DeviceAction};
             commands.trigger(DeviceAction { attempt, action: Action::ReleasePins(member) });
         }
-        *view = MagicView {
-            caster: member,
-            items: view.items,
-            pool: view.pool,
-            realm: None,
-            choice: None,
-        };
+        *view =
+            MagicView { caster: member, source_list: view.source_list, realm: None, choice: None };
     }
     let unable = attempt.is_some() && !able.contains(view.caster);
     if unable || !fits(target, &occasion) {
@@ -691,7 +702,7 @@ pub(super) fn draw_magic_view(
     let (_, _, _, _, points, _) = sources.members.get(view.caster)?;
     // Realms: their points, the chosen one latched; the first with points
     // chosen when none is.
-    if !view.items {
+    if !view.items() {
         if view.realm.is_none() {
             view.realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
         }
@@ -727,7 +738,7 @@ pub(super) fn draw_magic_view(
         .candidates(&view)
         .filter_map(|source| sources.offer(&view, source, context))
         .collect();
-    if !view.items {
+    if !view.items() {
         // Castable first, then the rest (retail's two passes).
         offers.sort_by_key(|offer| !offer.available);
     }
@@ -772,9 +783,15 @@ pub(super) fn draw_magic_view(
                 },
                 None,
             ),
-            Caption::ItemSource => {
-                ((if view.pool { "Party pool" } else { strings.get(0x77a) }).to_owned(), None)
-            }
+            Caption::ItemSource => (
+                (if view.source_list == SourceList::Pool {
+                    "Party pool"
+                } else {
+                    strings.get(0x77a)
+                })
+                .to_owned(),
+                None,
+            ),
             Caption::Row { cost } => rows
                 .get(parent.parent())
                 .ok()
@@ -782,7 +799,7 @@ pub(super) fn draw_magic_view(
                 .map_or_else(
                     || (String::new(), None),
                     |(offer, hovered)| {
-                        let value = match (cost, view.items) {
+                        let value = match (cost, view.items()) {
                             (false, _) => sources.label(offer),
                             (true, false) => offer.spell.cost.to_string(),
                             (true, true) => String::new(),
@@ -796,7 +813,7 @@ pub(super) fn draw_magic_view(
     }
     // Pips: as many lit as the chosen power, rated by failure chance;
     // auto pips only where retail offers them.
-    if !view.items {
+    if !view.items() {
         let trained = figures.get(view.caster).ok();
         let affordable = spell.map_or(0, |spell| affordable(spell, points));
         for (pip, hovered, mut picture, mut visibility) in &mut pips {
@@ -872,7 +889,7 @@ pub(super) fn commit_magic_choice(
     let (root, view, target) = *view;
     let Some(DraftCast { source, power, member }) = view.choice else { return Ok(()) };
     let Some(spell) = learned.spell(source) else { return Ok(()) };
-    let power = match (view.items, power, spell.power) {
+    let power = match (view.items(), power, spell.power) {
         (true, ..) | (false, None, PowerChoice::Fixed) => 1,
         (false, None, PowerChoice::Maximum) => AUTO_POWER,
         (false, Some(power), _) => power,
@@ -918,7 +935,11 @@ pub(super) fn commit_magic_choice(
 }
 
 fn toggle_pool(_: On<Activate>, mut view: Single<&mut MagicView>) {
-    view.pool = !view.pool;
+    view.source_list = match view.source_list {
+        SourceList::Carried => SourceList::Pool,
+        SourceList::Pool => SourceList::Carried,
+        SourceList::Learned => return,
+    };
     view.choice = None;
 }
 

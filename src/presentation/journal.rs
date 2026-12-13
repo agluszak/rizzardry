@@ -278,8 +278,8 @@ fn refresh(
             }
         }
         JournalMode::Topics => {
-            for (category, text) in &facts.topics {
-                entries.push((format!("{category:?}"), text.clone(), false));
+            for topic in &facts.topics {
+                entries.push((format!("{:?}", topic.category), topic.text.clone(), false));
             }
         }
         JournalMode::Factions => {

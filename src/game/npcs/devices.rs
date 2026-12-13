@@ -150,8 +150,8 @@ pub(super) fn befalls_at_a_device(
     In(row): In<DeviceAct>,
     party: Single<(Entity, &PartyRoster)>,
     mut members: Query<(&mut Experience, &Vitals)>,
-    mut played: Option<Single<(&Level, &mut MonsterBodies), With<InPlay>>>,
-    mut generators: Query<(&Name, &mut EncounterGenerator, &LevelOwned)>,
+    mut played: Option<Single<(Entity, &Level, &mut MonsterBodies), With<InPlay>>>,
+    mut generators: Query<(&mut EncounterGenerator, &LevelOwned)>,
     (definitions, server): (Res<Assets<LevelDefinition>>, Res<AssetServer>),
     held: Items,
     (content, mut rng): (Res<Catalogs>, ResMut<GameRng>),
@@ -168,7 +168,7 @@ pub(super) fn befalls_at_a_device(
             told.write(StoryTold { string: *string });
         }
         DeviceAct::Message(id) => {
-            if let Some((level, ..)) = played.as_deref() {
+            if let Some((_, level, ..)) = played.as_deref() {
                 effects.write(TriggerEffect::Message { source: level.messages.clone(), id: *id });
             }
         }
@@ -184,7 +184,7 @@ pub(super) fn befalls_at_a_device(
         // The generators that draw from one table draw from another from
         // now on (retail `SetEncounterTable`); what it holds is made ready.
         DeviceAct::Breeds { from, to } => {
-            if let Some((level, bodies)) = played.as_deref_mut()
+            if let Some((root, level, bodies)) = played.as_deref_mut()
                 && let Some(definition) = definitions.get(&level.definition)
                 && let Some((to, other)) = definition
                     .encounters
@@ -201,8 +201,11 @@ pub(super) fn befalls_at_a_device(
                         bodies.request(species, &content.species[species], &server);
                     }
                 }
-                for (_, mut generator, _) in &mut generators {
-                    if definition.encounters.tables[generator.table].name.eq_ignore_ascii_case(from)
+                for (mut generator, owner) in &mut generators {
+                    if owner.0 == *root
+                        && definition.encounters.tables[generator.table]
+                            .name
+                            .eq_ignore_ascii_case(from)
                     {
                         generator.table = to;
                     }
@@ -210,9 +213,15 @@ pub(super) fn befalls_at_a_device(
             }
         }
         DeviceAct::Generator(name, on) => {
-            for (named, mut generator, _) in &mut generators {
-                if named.as_str().eq_ignore_ascii_case(name) {
-                    generator.enabled = *on;
+            if let Some((root, level, ..)) = played.as_deref()
+                && let Some(level) = definitions.get(&level.definition)
+            {
+                for (mut generator, owner) in &mut generators {
+                    if owner.0 == *root
+                        && generator.authored(&level.encounters).name.eq_ignore_ascii_case(name)
+                    {
+                        generator.enabled = *on;
+                    }
                 }
             }
         }

@@ -743,7 +743,7 @@ pub(super) fn attack(attack: On<Attack>, talks: Query<DialogueReadOnly>, mut com
 /// The player notes a topic down, or strikes it out.
 pub(super) fn edit_notebook(edit: On<EditNotebook>, mut story: ResMut<StoryFacts>) {
     match edit.edit {
-        NotebookEdit::Remember => story.remember_topic(TopicCategory::Misc, &edit.text),
+        NotebookEdit::Remember => story.remember_topic(TopicCategory::Misc, &edit.text, None),
         NotebookEdit::Forget => story.forget_topic(&edit.text),
     };
 }

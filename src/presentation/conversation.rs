@@ -512,20 +512,20 @@ fn paint_topic_text(
     views: ViewScope,
     assets: Res<AssetServer>,
     rows: Query<(&TopicRow, &bevy::picking::hover::Hovered, &Children)>,
-    sessions: Query<&Conversation>,
-    inputs: Query<(Entity, &EditableText), With<TopicInput>>,
+    facts: Res<StoryFacts>,
+    inputs: Query<&EditableText, With<TopicInput>>,
     mut texts: Query<&mut BitmapText>,
 ) {
     for (row, hovered, children) in &rows {
         let session = views.session();
-        let selected = inputs
-            .iter()
-            .any(|(_input, text)| text.value().to_string().eq_ignore_ascii_case(&row.0));
+        let selected =
+            inputs.iter().any(|text| text.value().to_string().eq_ignore_ascii_case(&row.0));
         let name = if hovered.0 {
             "paletteyellow"
-        } else if sessions
-            .get(session)
-            .is_ok_and(|c| c.learned_topics.contains(&row.0.to_ascii_lowercase()))
+        } else if facts
+            .topics
+            .iter()
+            .any(|topic| topic.taught_in == Some(session) && topic.text == row.0)
         {
             "palettegreen"
         } else if selected {
@@ -755,8 +755,8 @@ fn sync_topic_rows(
         let mut topics: Vec<_> = facts
             .topics
             .iter()
-            .filter(|(c, _)| state.category.is_none_or(|wanted| wanted == *c))
-            .map(|(_, t)| t.as_str())
+            .filter(|topic| state.category.is_none_or(|wanted| wanted == topic.category))
+            .map(|topic| topic.text.as_str())
             .collect();
         if state.alphabetical {
             topics.sort_by_key(|t| t.to_lowercase());

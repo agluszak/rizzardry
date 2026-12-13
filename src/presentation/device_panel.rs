@@ -354,7 +354,7 @@ fn draw_device_panel(
     difficulty: Res<crate::game::difficulty::Difficulty>,
     mut commands: Commands,
     attempts: Query<(&DeviceInteraction, &AttemptOn)>,
-    guards: Query<&interaction::Guarded>,
+    (guards, locks): (Query<&interaction::Guarded>, interaction::Locks),
     panel: Single<(&PanelOf, &DevicePanel)>,
     selected: Res<SelectedMember>,
     roster: Single<&PartyRoster>,
@@ -396,7 +396,8 @@ fn draw_device_panel(
         let name = strings.get(crate::content::ui::TRAP_NAMES + trap);
         if name.is_empty() { "Trap" } else { name }.to_owned()
     };
-    let grade = guards.get(on.0).ok().and_then(interaction::Guarded::trap).map(|(_, grade)| grade);
+    let grade =
+        guards.get(on.0).ok().and_then(|guard| locks.trap(on.0, guard)).map(|(_, grade)| grade);
     let percent = |value: Option<u32>| value.map_or("-".to_owned(), |v| format!("{v}%"));
 
     let text = |role: Caption, parent: Entity| -> String {

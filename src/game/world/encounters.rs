@@ -64,6 +64,15 @@ pub struct EncounterGenerator {
     pub(crate) table: usize,
 }
 
+impl EncounterGenerator {
+    pub(crate) fn authored<'a>(
+        &self,
+        encounters: &'a Encounters,
+    ) -> &'a crate::content::level::Generator {
+        &encounters.generators[self.definition]
+    }
+}
+
 fn clamp(budget: i32, limits: &EncounterLimits) -> i32 {
     budget.max(limits.smallest_budget).min(limits.largest_budget)
 }
@@ -397,8 +406,7 @@ fn poll_generators(
     } else {
         for (entity, mut generator, owner) in &mut generators {
             if owner.0 == root && generator.timer.tick(time.delta()).is_finished() {
-                let duration =
-                    interval(&level.encounters, &level.encounters.generators[generator.definition]);
+                let duration = interval(&level.encounters, generator.authored(&level.encounters));
                 generator.timer =
                     Timer::from_seconds(jittered(duration, &mut rng), TimerMode::Once);
                 commands.run_system_cached_with(admit_and_retire, (entity, false));
@@ -465,7 +473,7 @@ fn admit_and_retire(
     let Some(level) = level_data.of(owner.0) else { return Ok(()) };
     let encounters = &level.encounters;
     let limits = &encounters.limits;
-    let at = encounters.generators[generator.definition].position;
+    let at = generator.authored(encounters).position;
     let budget = budgets.get(owner.0)?;
     if battle.is_some() || !talking.is_empty() || !generator.enabled {
         return Ok(());
@@ -524,7 +532,7 @@ fn spawn_encounter(
     let (budget, navigation, bodies) = levels.get(root)?;
     let Some(level) = level_data.of(root) else { return Ok(()) };
     let encounters = &level.encounters;
-    let definition = &encounters.generators[generator.definition];
+    let definition = generator.authored(encounters);
     let at = definition.position;
     let chance = if definition.uses_defaults {
         i32::from(encounters.default_chance)

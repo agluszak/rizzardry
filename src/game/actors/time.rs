@@ -83,9 +83,6 @@ pub struct Mending {
     pub health: i32,
     pub stamina: i32,
     pub magic: i32,
-    /// Its stamina comes back by the breath, every 1.4 seconds (retail
-    /// `UpdatePartyStamina`), not by the minute.
-    pub breathes: bool,
     /// One who heals fast (Health Regeneration): what its mending is
     /// multiplied by, and it mends at half of that at a pace that gives
     /// none.
@@ -100,15 +97,7 @@ pub struct Mending {
 
 impl Default for Mending {
     fn default() -> Self {
-        Self {
-            health: 0,
-            stamina: 0,
-            magic: 0,
-            breathes: false,
-            hale: None,
-            tireless: None,
-            magic_rate: 1.0,
-        }
+        Self { health: 0, stamina: 0, magic: 0, hale: None, tireless: None, magic_rate: 1.0 }
     }
 }
 
@@ -304,7 +293,14 @@ fn sicken(
 fn mend(
     In(span): In<Span>,
     mut bodies: Query<
-        (&mut Vitals, &Conditions, &Mending, Timed, Option<&mut SpellPoints>),
+        (
+            &mut Vitals,
+            &Conditions,
+            Option<&super::Nature>,
+            &Mending,
+            Timed,
+            Option<&mut SpellPoints>,
+        ),
         InTime,
     >,
     roster: Option<Single<&PartyRoster, With<Party>>>,
@@ -320,14 +316,15 @@ fn mend(
                 })
         })
     });
-    for (mut vitals, conditions, mending, timed, pool) in &mut bodies {
+    for (mut vitals, conditions, nature, mending, timed, pool) in &mut bodies {
         let Some(pace) = timed.pace(&span, &vitals, conditions) else { continue };
         let whole = !vitals.health.recovering() && !vitals.stamina.recovering();
         let boost = if timed.member.is_some() && tended { TENDED } else { 1.0 };
         let ill = if conditions.has(Condition::Diseased) { DISEASED } else { 1.0 };
         if !whole || mending.stamina < 0 {
+            let breathes = nature.is_some_and(|nature| nature.breathes);
             let fighting = pace == Pace::Fighting;
-            let beats = if mending.breathes && !fighting { breaths + minutes } else { minutes };
+            let beats = if breathes && !fighting { breaths + minutes } else { minutes };
             if mending.health > 0 {
                 vitals.heal(mending.health as u32 * minutes);
             }
@@ -338,7 +335,7 @@ fn mend(
             }
             let (winds, wind) = if fighting {
                 (minutes, mending.tireless.unwrap_or(0.0))
-            } else if mending.breathes {
+            } else if breathes {
                 let quick = if mending.tireless.is_some() { 1.5 } else { 1.0 };
                 (breaths, pace.wind() * ill * quick)
             } else {
@@ -433,6 +430,7 @@ mod tests {
         let resting = world
             .spawn((
                 Vitals::full(100, 100),
+                super::super::Nature { breathes: false, ..default() },
                 crate::game::actors::Frame { health: 100, stamina: 100 },
                 level,
             ))
@@ -441,6 +439,7 @@ mod tests {
         let fighting = world
             .spawn((
                 Vitals::full(100, 100),
+                super::super::Nature { breathes: false, ..default() },
                 crate::game::actors::Frame { health: 100, stamina: 100 },
                 Combatant(fight),
                 level,
@@ -450,6 +449,7 @@ mod tests {
         let regenerating = world
             .spawn((
                 Vitals::full(100, 100),
+                super::super::Nature { breathes: false, ..default() },
                 crate::game::actors::Frame { health: 100, stamina: 100 },
                 troll,
                 Combatant(fight),
@@ -483,7 +483,7 @@ mod tests {
         let mut world = world();
         let party = world.spawn(Party).id();
         let member = |world: &mut World, profession| {
-            let body = (Vitals::full(100, 100), Mending { breathes: true, ..default() });
+            let body = (Vitals::full(100, 100), Mending::default());
             let sheet = born("M", Race::Human, Gender::Male, profession);
             world.spawn(sheet).insert((body, PartyMember(party))).id()
         };
@@ -514,7 +514,7 @@ mod tests {
         let mut world = world();
         let party = world.spawn_empty().id();
         let sheet = || born("M", Race::Human, Gender::Male, Profession::Fighter);
-        let ring = Mending { health: 2, stamina: -1, breathes: true, ..default() };
+        let ring = Mending { health: 2, stamina: -1, ..default() };
         let wearer =
             world.spawn(sheet()).insert((Vitals::full(100, 100), ring, PartyMember(party))).id();
         hurt(&mut world, wearer);
@@ -522,7 +522,7 @@ mod tests {
         let ticks = Ticks { stamina: 20, aging: 5 };
         pass_time(&mut world, Elapsed { ticks, pace: Pace::Running });
         assert_eq!(left(&world, wearer), (11, 75));
-        let tireless = Mending { breathes: true, tireless: Some(3.3), ..default() };
+        let tireless = Mending { tireless: Some(3.3), ..default() };
         let fighter = world
             .spawn(sheet())
             .insert((Vitals::full(100, 100), tireless, PartyMember(party)))
@@ -543,7 +543,7 @@ mod tests {
         let mut world = world();
         let party = world.spawn_empty().id();
         let missing = |world: &mut World| {
-            let body = (Vitals::full(100, 100), Mending { breathes: true, ..default() });
+            let body = (Vitals::full(100, 100), Mending::default());
             let sheet = born("M", Race::Human, Gender::Male, Profession::Fighter);
             let member = world.spawn(sheet).insert((body, PartyMember(party))).id();
             let mut conditions = world.get_mut::<Conditions>(member).unwrap();

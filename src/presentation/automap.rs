@@ -130,7 +130,6 @@ pub struct Automap {
     span: f32,
     bounds_min: Vec2,
     bounds_max: Vec2,
-    full_span: f32,
     pub layer: usize,
 }
 
@@ -149,17 +148,14 @@ impl Automap {
                 }
             }
         }
-        let size = max - min;
-        let full_span = size.x.max(size.y * VIEWPORT.x / VIEWPORT.y).max(MIN_SPAN);
         Self {
             level: Entity::PLACEHOLDER,
             tool: None,
             editing: None,
             centre: (min + max) / 2.0,
-            span: full_span,
+            span: full_span(min, max),
             bounds_min: min,
             bounds_max: max,
-            full_span,
             layer: layer_at_height(layers, feet.y),
         }
     }
@@ -182,20 +178,18 @@ impl Automap {
 
     fn zoom_in(&mut self, point: Vec2) {
         if self.span > MIN_SPAN {
-            self.span = if self.span == self.full_span {
-                (self.full_span / 2.0).max(MIN_SPAN)
-            } else {
-                MIN_SPAN
-            };
+            let full = full_span(self.bounds_min, self.bounds_max);
+            self.span = if self.span == full { (full / 2.0).max(MIN_SPAN) } else { MIN_SPAN };
             self.centre_on(point);
         }
     }
 
     fn zoom_out(&mut self) {
-        if self.span >= self.full_span {
+        let full = full_span(self.bounds_min, self.bounds_max);
+        if self.span >= full {
             return;
         }
-        let halfway = (self.full_span / 2.0).max(MIN_SPAN);
+        let halfway = (full / 2.0).max(MIN_SPAN);
         if self.span < halfway {
             self.span = halfway;
         } else {
@@ -204,9 +198,14 @@ impl Automap {
     }
 
     fn reset(&mut self) {
-        self.span = self.full_span;
+        self.span = full_span(self.bounds_min, self.bounds_max);
         self.centre = (self.bounds_min + self.bounds_max) / 2.0;
     }
+}
+
+fn full_span(min: Vec2, max: Vec2) -> f32 {
+    let size = max - min;
+    size.x.max(size.y * VIEWPORT.x / VIEWPORT.y).max(MIN_SPAN)
 }
 
 // Both references assign markers to the band above the first lower cut.
@@ -466,7 +465,7 @@ fn action_enabled(action: ButtonAction, map: &Automap, layers: Option<usize>) ->
         ButtonAction::LayerPrevious => map.layer > 0,
         ButtonAction::LayerNext => layers.is_some_and(|count| map.layer < count),
         ButtonAction::ZoomIn => map.span > MIN_SPAN,
-        ButtonAction::ZoomOut => map.span < map.full_span,
+        ButtonAction::ZoomOut => map.span < full_span(map.bounds_min, map.bounds_max),
         _ => true,
     }
 }
