@@ -17,8 +17,8 @@ use crate::content::characters::{Attribute, Skill, Trait};
 use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arm, Arms, Grip};
 use crate::game::actors::{
-    Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, CanGuard, HitPlaces,
-    Laid, Laying, Level, Mastery, Nature, Places, Reduction, Skills, Traits, Unseated,
+    Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, HitPlaces, Laid,
+    Laying, Level, Mastery, Nature, Places, Reduction, Skills, Traits, Unseated,
     VulnerableFromBehind, fatigue, reaches,
 };
 use crate::game::characters::{
@@ -692,7 +692,7 @@ struct GuardSwing<'w, 's> {
         (&'static Attributes, &'static Conditions, &'static Vitals, Option<&'static Arms>),
     >,
     wards: Query<'w, 's, &'static Guards>,
-    guards: Query<'w, 's, (Has<CanGuard>, &'static Arms, &'static mut Interceptions)>,
+    guards: Query<'w, 's, (&'static Arms, &'static mut Interceptions)>,
 }
 
 impl GuardSwing<'_, '_> {
@@ -713,25 +713,33 @@ impl GuardSwing<'_, '_> {
             Fate::Reached { .. } => target,
             Fate::Astray { victim, .. } => victim,
         };
-        let pressure = |body| -> Result<i32> {
-            let (attributes, conditions, vitals, own) = self.presses.get(body)?;
+        let pressure = |body,
+                        (attributes, conditions, vitals, own): (
+            &Attributes,
+            &Conditions,
+            &Vitals,
+            Option<&Arms>,
+        )| {
             let (rating, modern) = own
                 .and_then(|arms| arms.all().first())
                 .map_or((0, false), |arm| (arm.rating, arm.modern));
             let tired = fatigue(vitals.stamina.spent_percent()) / if modern { 2 } else { 1 };
-            Ok(attributes[Attribute::Speed] as i32
+            attributes[Attribute::Speed] as i32
                 + rating
                 + aim_bonus(laid.for_actor(body).to_hit, conditions)
-                - tired)
+                - tired
         };
-        let pressed =
-            pressure(actor)? + 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
+        let pressed = pressure(actor, self.presses.get(actor)?)
+            + 10 * i32::from(surprise.unaware)
+            + 10 * i32::from(surprise.natural);
         let at = places.of(ward);
         let mut stepping = Vec::new();
         for &guard in self.wards.get(ward).map_or(&[][..], |ward| ward.entities()) {
-            let (able, reach, made) = self.guards.get(guard)?;
-            let chance = (pressure(guard)? - pressed + 50).clamp(5, 95) as u32;
-            if able
+            let (reach, made) = self.guards.get(guard)?;
+            let input @ (_, conditions, vitals, _) = self.presses.get(guard)?;
+            let chance = (pressure(guard, input) - pressed + 50).clamp(5, 95) as u32;
+            if !vitals.is_dead()
+                && conditions.below(Condition::Blind)
                 && reach
                     .guard_reach()
                     .is_some_and(|reach| places.of(guard).gap(&at) <= reach.metres())
@@ -743,7 +751,7 @@ impl GuardSwing<'_, '_> {
         }
         if !stepping.is_empty() {
             let guard = stepping[rng.below(stepping.len() as u32) as usize];
-            self.guards.get_mut(guard)?.2.take();
+            self.guards.get_mut(guard)?.1.take();
             let stamina = rng.below(3) + 2;
             *surprise = Surprise::default();
             news.write(CombatNews::Intercepts { guard, ward });

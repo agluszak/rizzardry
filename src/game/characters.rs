@@ -690,7 +690,6 @@ impl Pool {
     Recovering,
     // A body is made fit for everything; what ails it takes that away.
     crate::game::actors::Lucid,
-    crate::game::actors::CanGuard,
     crate::game::actors::CanAct,
     crate::game::actors::CanFight,
     crate::game::actors::fitness::Present,

@@ -8,7 +8,7 @@ use super::aim::Views;
 use super::conduct::Conduct;
 use crate::content::characters::{Attribute, Trait};
 use crate::game::actors::arm::Arms;
-use crate::game::actors::{Attributes, CanGuard, Level, Traits};
+use crate::game::actors::{Attributes, Level, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Attempt, Fights};
 use crate::game::rng::GameRng;
@@ -30,7 +30,7 @@ pub(super) struct Guards<'w, 's> {
         's,
         (
             (&'static Temper, &'static Attributes, &'static Conditions, &'static Level),
-            (&'static Arms, &'static Traits, Has<CanGuard>),
+            (&'static Arms, &'static Traits, &'static Vitals),
         ),
     >,
     fellows: Query<'w, 's, (&'static Vitals, &'static Level)>,
@@ -45,7 +45,7 @@ impl Guards<'_, '_> {
         viewed: &Views,
         rng: &mut GameRng,
     ) -> Result<Attempt> {
-        let ((temper, a, conditions, level), (reach, traits, can_guard)) =
+        let ((temper, a, conditions, level), (reach, traits, vitals)) =
             self.monsters.get(monster)?;
         let blind = conditions.has(Condition::Blind) && !traits.has(Trait::EffectiveWhileBlind);
         if reach.longest().is_none() || (blind && !reach.reaches(gap)) {
@@ -58,7 +58,12 @@ impl Guards<'_, '_> {
         let temper = &temper.0;
         let intelligence = a[Attribute::Intelligence];
         let wards: Vec<Entity> = match reach.guard_reach() {
-            Some(guards) if temper.bodyguard && can_guard && rng.below(100) < intelligence => {
+            Some(guards)
+                if temper.bodyguard
+                    && !vitals.is_dead()
+                    && conditions.below(Condition::Blind)
+                    && rng.below(100) < intelligence =>
+            {
                 viewed
                     .iter()
                     .filter(|view| view.body != monster && view.stance == Stance::Friendly)

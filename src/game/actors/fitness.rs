@@ -27,10 +27,6 @@ pub struct Placed {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Lucid;
 
-/// Able to guard a fellow (retail bodyguards, `highest_condition < BLIND`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct CanGuard;
-
 /// Able to act outside a combat round, such as to search, trade or rest
 /// (retail `highest_condition < TURNCOAT`).
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -143,21 +139,15 @@ fn settle_vitals(
 #[allow(clippy::type_complexity)]
 fn judge(
     bodies: Query<
-        (
-            Entity,
-            &Vitals,
-            &Conditions,
-            (Has<Lucid>, Has<CanGuard>, Has<CanAct>, Has<CanFight>, Has<Present>),
-        ),
+        (Entity, &Vitals, &Conditions, (Has<Lucid>, Has<CanAct>, Has<CanFight>, Has<Present>)),
         (Or<(Changed<Vitals>, Changed<Conditions>)>, Placed),
     >,
     mut commands: Commands,
 ) {
-    for (body, vitals, conditions, (lucid, guards, acts, fights, present)) in &bodies {
+    for (body, vitals, conditions, (lucid, acts, fights, present)) in &bodies {
         let fit = |below| !vitals.is_dead() && conditions.below(below);
         let mut body = commands.entity(body);
         mark::<Lucid>(&mut body, lucid, fit(Condition::Insane));
-        mark::<CanGuard>(&mut body, guards, fit(Condition::Blind));
         mark::<CanAct>(&mut body, acts, fit(Condition::Turncoat));
         mark::<CanFight>(&mut body, fights, fit(Condition::Asleep));
         mark::<Present>(&mut body, present, fit(Condition::Missing));
