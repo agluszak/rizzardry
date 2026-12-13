@@ -80,24 +80,14 @@ pub struct Report {
     pub effect: Option<Effect>,
 }
 
-/// A cast's practice, owed once its deed has landed: its caster practises
-/// these skills if the cast affected anyone (retail `SpellAffectedTarget`),
-/// or whatever came of it once a missile is on its way.
+/// Follow-up for a cast, owned by its deed until it lands.
 #[derive(Component, Clone, Debug)]
-pub struct Practice {
+pub struct FollowUp {
     pub caster: Entity,
     pub skills: Vec<(crate::content::characters::Skill, u32)>,
     pub sure: bool,
-}
-
-/// An auto recast (retail's "repeat" power): once it has landed, its caster
-/// casts again while its victims are not whole and stamina and points last.
-#[derive(Component, Clone, Debug)]
-pub struct Recast {
-    pub caster: Entity,
-    pub choice: MagicChoice,
-    /// It goes on while a victim is short of stamina rather than of health.
-    pub watches_stamina: bool,
+    /// Repeat this choice while a victim needs it; true watches stamina.
+    pub repeat: Option<(MagicChoice, bool)>,
 }
 
 /// An accepted cast: the spell, and what the caster chose. [`cast`] carries it
@@ -245,8 +235,7 @@ pub fn plugin(app: &mut App) {
     app.add_observer(deed::cast)
         .add_observer(super::landed::tell)
         .add_observer(super::landed::drain_back)
-        .add_observer(super::landed::practise)
         .add_observer(super::landed::follow_spell)
-        .add_observer(super::landed::recast)
+        .add_observer(super::landed::finish_cast)
         .add_observer(refuse);
 }

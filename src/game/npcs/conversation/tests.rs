@@ -190,7 +190,13 @@ fn buying_a_stack_moves_and_charges_only_the_confirmed_quantity() {
         (1..POOL_LIMIT).map(|_| world.spawn((Item(ItemId(1)), Pooled(party))).id()).collect();
     let (offer, ..) = world
         .run_system_once(move |market: Pricing| {
-            market.quote_split(merchant, TradeSource::Stock(shelf), 4).unwrap()
+            let terms = market.terms(merchant, TradeSource::Stock(shelf)).unwrap();
+            (
+                terms.quote(4).unwrap(),
+                terms.item.id,
+                terms.units,
+                terms.quote(terms.units - 4).unwrap().gold,
+            )
         })
         .unwrap();
 

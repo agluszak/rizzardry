@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use super::Strength;
 use super::aim::{Against, Area, Reaching};
-use super::casting::{MagicNews, Practice, Recast};
+use super::casting::{FollowUp, MagicNews};
 use super::reach::{self, Aim, flight};
 use super::{MagicRequest, SpellPoints};
 use crate::content::spells::{Returns, SpellDefinition};
@@ -181,47 +181,38 @@ pub(crate) fn report(world: &mut World, effects: Vec<Effect>) {
     }
 }
 
-/// A cast's caster practises once its deed has landed, if it affected
-/// anyone (retail `SpellAffectedTarget`) or a missile was on its way: set on
-/// the deed beside its [`Practice`].
-pub fn practise(landed: On<Landed>, deeds: Query<&Practice>, mut commands: Commands) {
-    let Ok(practice) = deeds.get(landed.deed) else { return };
-    if practice.sure || landed.affected {
-        for &(skill, usage) in &practice.skills {
-            commands.trigger(Practise { member: practice.caster, skill, usage });
-        }
-    }
-}
-
-/// An auto recast goes on once its deed has landed, while a living victim
-/// is not yet whole in what the spell restores, and its caster's stamina and
-/// points last: set on the deed beside its [`Recast`].
-pub fn recast(
+/// Practice after a cast lands, then repeat when a living target still needs it.
+pub fn finish_cast(
     landed: On<Landed>,
-    deeds: Query<(&Recast, &Deed)>,
-    vitals: Query<&Vitals>,
-    casters: Query<(&Vitals, &SpellPoints)>,
+    deeds: Query<(&FollowUp, &Deed)>,
+    vitals: Query<(&Vitals, Option<&SpellPoints>)>,
     learned: super::castable::SpellSources,
     mut requests: MessageWriter<MagicRequest>,
+    mut commands: Commands,
 ) {
-    let Ok((recast, deed)) = deeds.get(landed.deed) else { return };
-    let Some(spell) = learned.spell(recast.choice.castable) else {
-        return;
-    };
+    let Ok((follow, deed)) = deeds.get(landed.deed) else { return };
+    let caster = follow.caster;
+    if follow.sure || landed.affected {
+        for &(skill, usage) in &follow.skills {
+            commands.trigger(Practise { member: caster, skill, usage });
+        }
+    }
+    let Some((choice, stamina)) = follow.repeat else { return };
+    let Some(spell) = learned.spell(choice.castable) else { return };
     let short = |victim: Entity| {
-        vitals.get(victim).is_ok_and(|vitals| {
-            let pool = match recast.watches_stamina {
-                true => vitals.stamina,
-                false => vitals.health,
-            };
+        vitals.get(victim).is_ok_and(|(vitals, _)| {
+            let pool = if stamina { vitals.stamina } else { vitals.health };
             !vitals.is_dead() && pool.current < pool.max
         })
     };
-    let goes_again = casters.get(recast.caster).is_ok_and(|(vitals, pool)| {
-        super::casting::goes_again((vitals.stamina.current, pool), spell)
-    });
-    if deed.aimed_at().any(short) && goes_again {
-        requests.write(MagicRequest { caster: recast.caster, choice: recast.choice });
+    if deed.aimed_at().any(short)
+        && vitals.get(caster).is_ok_and(|(vitals, pool)| {
+            pool.is_some_and(|pool| {
+                super::casting::goes_again((vitals.stamina.current, pool), spell)
+            })
+        })
+    {
+        requests.write(MagicRequest { caster, choice });
     }
 }
 

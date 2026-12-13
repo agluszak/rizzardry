@@ -4,12 +4,9 @@
 
 use std::collections::HashMap;
 
-use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages, io::Reader};
+use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::camera::primitives::Aabb;
-use bevy::mesh::{
-    Indices, PrimitiveTopology,
-    morph::{MAX_MORPH_WEIGHTS, MorphAttributes},
-};
+use bevy::mesh::morph::{MAX_MORPH_WEIGHTS, MorphAttributes};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
@@ -17,6 +14,7 @@ use super::LoadError;
 use super::level_loader::{LoadedTextures, load_material, sibling};
 use super::mesh_record::FACE_TWO_SIDED;
 use super::monster::{MonsterCycle, read_body, read_cycle, read_cycles};
+use super::prop_loader::LitMesh;
 use super::space::retail_position;
 use crate::content::monster::{MonsterBody, MonsterCycleModel, MonsterModel, MonsterPart};
 
@@ -27,48 +25,53 @@ pub struct MlsLoader;
 /// with retail winding reversed for the Z mirror. Faces textured `blank*`
 /// are hidden, as retail does.
 fn cycle_meshes(cycle: &MonsterCycle, frame0: &[Vec3]) -> Vec<(usize, Mesh, Vec<u32>)> {
-    let mut by_material: Vec<usize> =
-        cycle.mesh.faces.iter().map(|f| f.material as usize).collect();
-    by_material.sort_unstable();
-    by_material.dedup();
-    let mut meshes = Vec::new();
-    for material in by_material {
-        let texture = cycle.mesh.materials[material].texture().map(|(_, n)| n.to_lowercase());
-        if texture.as_deref().is_some_and(|t| t.starts_with("blank")) {
+    #[derive(Default)]
+    struct Part {
+        mesh: LitMesh,
+        corners: HashMap<(u32, [u32; 2]), u32>,
+        source: Vec<u32>,
+    }
+    let hidden: Vec<_> = cycle
+        .mesh
+        .materials
+        .iter()
+        .map(|m| m.texture().is_some_and(|(_, name)| name.to_lowercase().starts_with("blank")))
+        .collect();
+    let mut parts = std::collections::BTreeMap::<usize, Part>::new();
+    for face in &cycle.mesh.faces {
+        let material = face.material as usize;
+        if hidden[material] {
             continue;
         }
-        let mut corners: HashMap<(u32, [u32; 2]), u32> = HashMap::new();
-        let (mut positions, mut uvs, mut source, mut indices) = (vec![], vec![], vec![], vec![]);
-        let mut emit = |vertices: [u32; 3], face_uvs: [[f32; 2]; 3], order: [usize; 3]| {
+        let Part { mesh, corners, source } = parts.entry(material).or_default();
+        let mut emit = |order: [usize; 3]| {
             for corner in order {
-                let (vertex, uv) = (vertices[corner], face_uvs[corner]);
-                let key = (vertex, uv.map(f32::to_bits));
-                let index = *corners.entry(key).or_insert_with(|| {
-                    positions.push(frame0[vertex as usize].to_array());
-                    uvs.push(uv);
-                    source.push(vertex);
-                    positions.len() as u32 - 1
-                });
-                indices.push(index);
+                let (vertex, uv) = (face.vertices[corner], face.uvs[corner]);
+                mesh.indices.push(*corners.entry((vertex, uv.map(f32::to_bits))).or_insert_with(
+                    || {
+                        let index = mesh.positions.len() as u32;
+                        mesh.positions.push(frame0[vertex as usize].to_array());
+                        mesh.uvs.push(uv);
+                        source.push(vertex);
+                        index
+                    },
+                ));
             }
         };
-        for face in cycle.mesh.faces.iter().filter(|f| f.material as usize == material) {
-            emit(face.vertices, face.uvs, [0, 2, 1]);
-            if face.flags & FACE_TWO_SIDED != 0 {
-                emit(face.vertices, face.uvs, [0, 1, 2]);
-            }
+        emit([0, 2, 1]);
+        if face.flags & FACE_TWO_SIDED != 0 {
+            emit([0, 1, 2]);
         }
-        let count = positions.len();
-        // Shared by all instances; CPU access is retained for morph-aware picking.
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-        mesh.insert_indices(Indices::U32(indices));
-        mesh.compute_smooth_normals();
-        meshes.push((material, mesh, source));
     }
-    meshes
+    parts
+        .into_iter()
+        .map(|(material, mut part)| {
+            part.mesh.normals = vec![[0.0, 1.0, 0.0]; part.mesh.positions.len()];
+            let (mut mesh, _) = part.mesh.finish(None);
+            mesh.compute_smooth_normals();
+            (material, mesh, part.source)
+        })
+        .collect()
 }
 
 /// Expand the source mapping once, in target-major render-vertex order.

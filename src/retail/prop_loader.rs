@@ -66,6 +66,30 @@ pub fn parts(prop: &Prop) -> impl Iterator<Item = (&MeshRecord, &[PathKey], Tran
     })
 }
 
+// A material's mesh and the inputs needed to relight it.
+#[derive(Default)]
+pub(super) struct LitMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub light: VertexLighting,
+    pub indices: Vec<u32>,
+}
+
+impl LitMesh {
+    pub fn finish(self, ambient: Option<Vec3>) -> (Mesh, VertexLighting) {
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
+        if let Some(ambient) = ambient {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.light.colours(ambient));
+        }
+        mesh.insert_indices(Indices::U32(self.indices));
+        (mesh, self.light)
+    }
+}
+
 /// One mesh per material, in part-local space. Dynamic lights are never baked.
 pub fn record_meshes(
     record: &MeshRecord,
@@ -84,47 +108,37 @@ pub fn record_meshes(
         }
     }
     let normals: Vec<Vec3> = normals.into_iter().map(|n| n.normalize_or(Vec3::Y)).collect();
-    let mut materials: Vec<usize> = record.faces.iter().map(|f| f.material as usize).collect();
-    materials.sort_unstable();
-    materials.dedup();
-    let mut meshes = Vec::new();
-    for material in materials {
-        let glow = emission(material);
-        let (mut p, mut n, mut uv) = (vec![], vec![], vec![]);
-        // Props take the sky light in full.
-        let mut vertex_lighting = VertexLighting { reflectance: Vec3::ONE, ..default() };
-        let mut corners = |face_vertices: [u32; 3], face_uvs: [[f32; 2]; 3], order: [usize; 3]| {
+    let mut meshes = std::collections::BTreeMap::<usize, LitMesh>::new();
+    for face in &record.faces {
+        let material = face.material as usize;
+        let mesh = meshes.entry(material).or_default();
+        mesh.light.reflectance = Vec3::ONE;
+        let mut corners = |order: [usize; 3]| {
             for corner in order {
-                let v = face_vertices[corner] as usize;
-                p.push(positions[v].to_array());
-                n.push(normals[v].to_array());
-                uv.push(face_uvs[corner]);
+                let v = face.vertices[corner] as usize;
+                mesh.indices.push(mesh.positions.len() as u32);
+                mesh.positions.push(positions[v].to_array());
+                mesh.normals.push(normals[v].to_array());
+                mesh.uvs.push(face.uvs[corner]);
                 if let Some(lighting) = lighting {
-                    vertex_lighting.fixed.push(lighting.offset + glow);
-                    vertex_lighting.sun.push(1.0);
+                    mesh.light.fixed.push(lighting.offset + emission(material));
+                    mesh.light.sun.push(1.0);
                 }
             }
         };
-        for face in record.faces.iter().filter(|f| f.material as usize == material) {
-            // Reversed winding keeps retail front faces in front.
-            corners(face.vertices, face.uvs, [0, 2, 1]);
-            if face.flags & FACE_TWO_SIDED != 0 {
-                corners(face.vertices, face.uvs, [0, 1, 2]);
-            }
+        // Reversed winding keeps retail front faces in front.
+        corners([0, 2, 1]);
+        if face.flags & FACE_TWO_SIDED != 0 {
+            corners([0, 1, 2]);
         }
-        let count = p.len() as u32;
-        // Kept in the main world too, so the colours can be redone.
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, p);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, n);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        if let Some(lighting) = lighting {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vertex_lighting.colours(lighting.ambient));
-        }
-        mesh.insert_indices(Indices::U32((0..count).collect()));
-        meshes.push((material, mesh, vertex_lighting));
     }
     meshes
+        .into_iter()
+        .map(|(material, mesh)| {
+            let (mesh, light) = mesh.finish(lighting.map(|l| l.ambient));
+            (material, mesh, light)
+        })
+        .collect()
 }
 
 /// A record's faces as part-local collision triangles.

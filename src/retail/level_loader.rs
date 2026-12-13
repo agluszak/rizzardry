@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use crate::content::surface::{Playback, Surface, TextureFrames};
 
-use bevy::asset::{AssetLoader, AssetPath, LoadContext, RenderAssetUsages, io::Reader};
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::{AssetLoader, AssetPath, LoadContext, io::Reader};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
@@ -15,7 +14,7 @@ use super::oct::read_collision;
 use super::population::{LockKind, LockRecord, Population, read_state};
 use super::prop::{PROP_COLLIDABLE, Prop};
 use super::prop_loader::{
-    PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
+    LitMesh, PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
     record_meshes,
 };
 use super::pvl::{CompiledMesh, MaterialRecord, compiled_level_end, read_compiled_level};
@@ -32,7 +31,7 @@ use crate::content::level::{
     AmbientSoundModel, Animation, CameraPathModel, DoorLock, Fountain, LevelDefinition,
     LevelEnvironment, LevelGeometry, LevelPart, Lock, PropModel, PropModelPart, PropVisual,
     PropVisualPart, Restores, Spot, StateChange, TriggerAction, TriggerDefinition, TriggerSound,
-    TriggerUse, VertexLighting,
+    TriggerUse,
 };
 
 /// Time-of-day phase used for baked lighting until the game clock exists:
@@ -486,46 +485,34 @@ fn decode_action(
 /// with retail's baked lighting: static vertex light, the environment
 /// offset and the material's emission, plus sky light scaled by the
 /// material's ambient reflectance and the vertex's sun exposure.
-fn build_part(
+fn build_parts(
     source: &CompiledMesh,
-    material: u32,
-    emission: f32,
-    reflectance: Vec3,
+    materials: &[Surface],
     offset: Vec3,
-    sky: Vec3,
-) -> Option<(Mesh, VertexLighting)> {
-    let mut corners: HashMap<(u32, u32), u32> = HashMap::new();
-    let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
-    let mut lighting = VertexLighting { reflectance, ..default() };
-    let mut indices = vec![];
-    for polygon in source.polygons.iter().filter(|p| p.material == material) {
-        // Mirroring Z also mirrors winding; emit corners reversed so retail
-        // front faces stay front faces.
+) -> impl Iterator<Item = (u32, LitMesh)> {
+    let mut parts = std::collections::BTreeMap::<_, (LitMesh, HashMap<(u32, u32), u32>)>::new();
+    for polygon in &source.polygons {
+        let loaded = &materials[polygon.material as usize];
+        let (part, corners) = parts.entry(polygon.material).or_default();
+        part.light.reflectance = loaded.ambient;
+        // Mirroring Z reverses winding.
         for corner in [0, 2, 1] {
             let (vertex, uv) = (polygon.vertices[corner], polygon.uvs[corner]);
-            let index = *corners.entry((vertex, uv)).or_insert_with(|| {
+            part.indices.push(*corners.entry((vertex, uv)).or_insert_with(|| {
                 let v = vertex as usize;
-                positions.push(retail_position(source.positions[v]).to_array());
-                normals.push(retail_direction(source.normals[v]).to_array());
-                uvs.push(source.uvs[uv as usize]);
-                lighting.sun.push(source.sunlight.as_ref().map_or(1.0, |sun| sun[v]));
-                lighting.fixed.push(Vec3::from(source.vertex_light[v]) + offset + emission);
-                positions.len() as u32 - 1
-            });
-            indices.push(index);
+                let index = part.positions.len() as u32;
+                part.positions.push(retail_position(source.positions[v]).to_array());
+                part.normals.push(retail_direction(source.normals[v]).to_array());
+                part.uvs.push(source.uvs[uv as usize]);
+                part.light.sun.push(source.sunlight.as_ref().map_or(1.0, |sun| sun[v]));
+                part.light
+                    .fixed
+                    .push(Vec3::from(source.vertex_light[v]) + offset + loaded.emission);
+                index
+            }));
         }
     }
-    if indices.is_empty() {
-        return None;
-    }
-    // Kept in the main world too, so the colours can be redone.
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, lighting.colours(sky));
-    mesh.insert_indices(Indices::U32(indices));
-    Some((mesh, lighting))
+    parts.into_iter().map(|(material, (part, _))| (material, part))
 }
 
 /// A retail mesh record becomes one labeled mesh per used material.
@@ -608,18 +595,15 @@ impl AssetLoader for PvlLoader {
 
         let mut parts = Vec::new();
         for (mesh_index, mesh) in geometry.meshes.iter().enumerate() {
-            let mut used: Vec<u32> = mesh.polygons.iter().map(|p| p.material).collect();
-            used.sort_unstable();
-            used.dedup();
-            for material in used {
-                let loaded = &materials[material as usize];
-                if let Some((part, lighting)) =
-                    build_part(mesh, material, loaded.emission, loaded.ambient, offset, ambient)
-                {
-                    let handle =
-                        context.add_labeled_asset(format!("mesh/{mesh_index}/{material}"), part);
-                    parts.push(LevelPart { mesh: handle, surface: loaded.clone(), lighting });
-                }
+            for (material, part) in build_parts(mesh, &materials, offset) {
+                let (part, lighting) = part.finish(Some(ambient));
+                let handle =
+                    context.add_labeled_asset(format!("mesh/{mesh_index}/{material}"), part);
+                parts.push(LevelPart {
+                    mesh: handle,
+                    surface: materials[material as usize].clone(),
+                    lighting,
+                });
             }
         }
         let level_lighting = level_lighting(&sections.lights, sections.environment_offset);

@@ -41,9 +41,12 @@ fn split_quote(
     if !talk.idle() {
         return None;
     }
-    let (offer, item, maximum, _) =
-        market.quote_split(talk.conversation.actor, source, quantity).ok()?;
-    Some((TradeQuote { conversation, offer }, item, maximum))
+    let terms = market.terms(talk.conversation.actor, source).ok()?;
+    Some((
+        TradeQuote { conversation, offer: terms.quote(quantity).ok()? },
+        terms.item.id,
+        terms.units,
+    ))
 }
 
 pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
@@ -273,7 +276,6 @@ pub(super) fn sync(
     buttons: Query<(&Control, Has<InteractionDisabled>)>,
     purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
     market: trade::Pricing,
-    content: Res<crate::game::data::Catalogs>,
     mut labels: Query<(&mut BitmapText, &Figure)>,
 ) {
     for (panel, d, parent) in &drafts {
@@ -283,27 +285,29 @@ pub(super) fn sync(
         };
         let Ok(children) = children.get(panel) else { continue };
         let entered = children.iter().find_map(|e| inputs.get(e).ok()).and_then(count);
-        let result = |n| market.quote_split(talk.conversation.actor, d.source, n).ok();
-        let split = entered.and_then(result);
-        let shown = split.or_else(|| result(1));
+        let terms = market.terms(talk.conversation.actor, d.source).ok();
+        let split = entered.and_then(|n| terms.as_ref()?.quote(n).ok());
+        let shown = split.or_else(|| terms.as_ref()?.quote(1).ok());
         for &button in children {
             let Ok((kind, disabled)) = buttons.get(button) else { continue };
             let enabled = match kind {
-                Control::Accept => split.is_some_and(|(offer, ..)| {
+                Control::Accept => split.is_some_and(|offer| {
                     !matches!(d.source, TradeSource::Stock(_))
                         || purse.as_ref().is_some_and(|p| p.gold >= offer.gold)
                 }),
                 Control::Adjust(delta) if *delta < 0 => entered.is_some_and(|n| n > 1),
                 Control::Adjust(_) => {
-                    shown.is_some_and(|(_, _, maximum, _)| entered.unwrap_or(0) < maximum)
+                    shown.is_some()
+                        && terms.as_ref().is_some_and(|t| entered.unwrap_or(0) < t.units)
                 }
             };
             set_enabled(&mut commands, button, enabled, disabled);
         }
-        let Some((offer, item, maximum, remaining_price)) = shown else { continue };
+        let (Some(offer), Some(terms)) = (shown, terms) else { continue };
         let quantity = offer.quantity;
-        let remaining = maximum - quantity;
-        let unit_weight = f64::from(content.items[item].weight) / 10.;
+        let remaining = terms.units - quantity;
+        let remaining_price = terms.quote(remaining).map_or(0, |quote| quote.gold);
+        let unit_weight = f64::from(terms.item.weight) / 10.;
         for &child in children {
             let Ok((mut text, figure)) = labels.get_mut(child) else { continue };
             let value = match *figure {

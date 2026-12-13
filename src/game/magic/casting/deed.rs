@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use super::means::Means;
-use super::{Cast, MagicNews, Practice, Recast, Refused};
+use super::{Cast, FollowUp, MagicNews, Refused};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
 use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
@@ -242,7 +242,15 @@ pub fn cast(
     let against = Against::opposing(owner_side, backfired);
     let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
     let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { from, aim });
-    let mut deed = commands.spawn((LetGo, Practice { caster, skills: practice, sure: flies }));
+    let mut deed = commands.spawn((
+        LetGo,
+        FollowUp {
+            caster,
+            skills: practice,
+            sure: flies,
+            repeat: recasts.then_some((choice, row.watches_stamina)),
+        },
+    ));
     if let Some(bursts) = bursts {
         deed.insert(bursts);
     }
@@ -251,9 +259,6 @@ pub fn cast(
     }
     if let Some(gives) = leeches {
         deed.insert(Leech { caster: owner, gives });
-    }
-    if recasts {
-        deed.insert(Recast { caster, choice, watches_stamina: row.watches_stamina });
     }
     // It lands as it is made: what follows it is beside it first. The item is
     // spent after it is let go, so that the last use is told by name.

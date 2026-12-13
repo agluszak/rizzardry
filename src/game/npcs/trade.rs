@@ -54,11 +54,11 @@ fn stock_for<'a>(
     first: Entity,
     item: &ItemDefinition,
 ) -> impl Iterator<Item = Entity> + 'a {
-    let (bundled, id) = (item.class == EquipClass::Ammunition, item.id);
+    let id = (item.class != EquipClass::Ammunition).then_some(item.id);
     held.stowed(merchant)
         .iter()
         .copied()
-        .filter(move |&e| if bundled { e == first } else { held.id(e) == Some(id) })
+        .filter(move |&e| id.map_or(e == first, |id| held.id(e) == Some(id)))
 }
 
 /// Put `units` of an item on a merchant's shelves: ammunition come from the
@@ -243,24 +243,10 @@ pub struct Pricing<'w, 's> {
 impl Pricing<'_, '_> {
     pub fn select(&self, merchant: Entity, source: TradeSource) -> Result<Quote, TradeError> {
         let terms = self.terms(merchant, source)?;
-        let units = if terms.item.class == EquipClass::Ammunition { terms.units } else { 1 };
-        terms.quote(merchant, source, units)
+        terms.quote(if terms.item.class == EquipClass::Ammunition { terms.units } else { 1 })
     }
 
-    pub fn quote_split(
-        &self,
-        merchant: Entity,
-        source: TradeSource,
-        units: u32,
-    ) -> Result<(Quote, ItemId, u32, u32), TradeError> {
-        let terms = self.terms(merchant, source)?;
-        let quote = terms.quote(merchant, source, units)?;
-        let remaining = terms.units - units;
-        let price = if remaining == 0 { 0 } else { terms.quote(merchant, source, remaining)?.gold };
-        Ok((quote, terms.item.id, terms.units, price))
-    }
-
-    fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
+    pub fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
         let roster = *self.roster;
         let members = roster.iter().map(|m| self.members.get(m).expect("a member"));
@@ -269,7 +255,7 @@ impl Pricing<'_, '_> {
             .map(|(skills, _)| skills[crate::content::characters::Skill::Communication])
             .max()
             .unwrap_or(0);
-        let d = &self.content.npcs[id.0];
+        let keeper = &self.content.npcs[id.0];
         let (item, units, identified) = match source {
             TradeSource::Stock(of) => {
                 let id = self
@@ -296,14 +282,14 @@ impl Pricing<'_, '_> {
                 let item = &self.content.items[id];
                 if item.crucial
                     || !item.class.merchant_class()
-                    || !d.accepted_classes.contains(item.class)
+                    || !keeper.accepted_classes.contains(item.class)
                 {
                     return Err(TradeError::Rejected);
                 }
                 (item, self.held.units(source), known.identified)
             }
         };
-        Ok(Terms { merchant: d, item, units, identified, skill })
+        Ok(Terms { merchant, source, keeper, item, units, identified, skill })
     }
 }
 
@@ -335,7 +321,7 @@ enum Transfer {
 
 fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> {
     let terms = pricing.terms(q.merchant, q.source)?;
-    if terms.quote(q.merchant, q.source, q.quantity)?.gold != q.gold {
+    if terms.quote(q.quantity)?.gold != q.gold {
         return Err(TradeError::PriceChanged);
     }
     let item = terms.item;
@@ -355,21 +341,18 @@ fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> 
     Ok(Transfer::Buy { id: item.id, limit, sources })
 }
 
-struct Terms<'a> {
-    merchant: &'a NpcDefinition,
-    item: &'a ItemDefinition,
-    units: u32,
+pub struct Terms<'a> {
+    merchant: Entity,
+    source: TradeSource,
+    keeper: &'a NpcDefinition,
+    pub item: &'a ItemDefinition,
+    pub units: u32,
     identified: bool,
     skill: u32,
 }
 
 impl Terms<'_> {
-    fn quote(
-        &self,
-        merchant: Entity,
-        source: TradeSource,
-        units: u32,
-    ) -> Result<Quote, TradeError> {
+    pub fn quote(&self, units: u32) -> Result<Quote, TradeError> {
         if units == 0
             || units > self.units
             || (self.item.class == EquipClass::Ammunition && units != self.units)
@@ -377,14 +360,14 @@ impl Terms<'_> {
             return Err(TradeError::InvalidQuantity);
         }
         let gold = price(
-            self.merchant,
+            self.keeper,
             self.item,
             units,
             self.identified,
-            matches!(source, TradeSource::Stock(_)),
+            matches!(self.source, TradeSource::Stock(_)),
             self.skill,
         );
-        Ok(Quote { merchant, source, quantity: units, gold })
+        Ok(Quote { merchant: self.merchant, source: self.source, quantity: units, gold })
     }
 }
 
