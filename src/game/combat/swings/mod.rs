@@ -18,8 +18,8 @@ use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arm, Arms, Grip};
 use crate::game::actors::{
     Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, HitPlaces, Laid,
-    Laying, Level, Mastery, Nature, Places, Reduction, Skills, Traits, Unseated,
-    VulnerableFromBehind, fatigue, reaches,
+    Laying, Level, Mastery, Nature, Places, Reduction, Skills, Traits, VulnerableFromBehind,
+    fatigue, reaches,
 };
 use crate::game::characters::{
     Calling, Condition, Conditions, Practise, Vitals, scale_by_level, skill_available,
@@ -582,7 +582,7 @@ struct AimSwing<'w, 's> {
         (
             &'static Armour,
             (&'static ArmourParts, Has<VulnerableFromBehind>),
-            Has<Unseated>,
+            (&'static Conditions, &'static Traits),
             &'static Attributes,
             Has<PartyMember>,
             Has<CombatMove>,
@@ -611,7 +611,7 @@ impl AimSwing<'_, '_> {
         let (caster_vitals, agility, standing, (traits, calling, mastery), conditions) =
             self.attackers.get(actor)?;
         let blind = conditions.has(Condition::Blind);
-        let (armour, unaware, unseated, their_agility, member, walking) =
+        let (armour, unaware, (ailments, their_traits), their_agility, member, walking) =
             self.targets.get(target)?;
         let tired = fatigue(caster_vitals.stamina.spent_percent()) / if arm.modern { 2 } else { 1 };
         let surprised = 10 * i32::from(surprise.unaware) + 10 * i32::from(surprise.natural);
@@ -620,7 +620,7 @@ impl AimSwing<'_, '_> {
             + attack::mode_to_hit(with.mode)
             + surprised
             - tired;
-        let in_place = moving(member, walking, round) && !unseated;
+        let in_place = moving(member, walking, round) && !ailments.unseats(their_traits.0);
         let past = if surprise.any() { caught_unaware(unaware) } else { 0 }
             + if in_place && !attack::keeps_distance(with.mode) { 4 } else { 0 };
         let agility = attack::agility_difference(agility.agility(), their_agility.agility());
@@ -784,7 +784,7 @@ struct Contact<'w, 's> {
             (&'static HitPlaces, &'static Armour, &'static Against),
             (
                 (&'static ArmourParts, Has<VulnerableFromBehind>),
-                Has<Unseated>,
+                (&'static Conditions, &'static Traits),
                 &'static Attributes,
                 Has<PartyMember>,
                 Has<CombatMove>,
@@ -831,11 +831,13 @@ impl Contact<'_, '_> {
             Fate::Missed => return Ok(None),
         };
         let (conditions, vitals, agility, standing) = self.attackers.get(actor)?;
-        let ((places, armour, against), (unaware, unseated, their_agility, member, walking)) =
-            self.victims.get(victim)?;
+        let (
+            (places, armour, against),
+            (unaware, (ailments, their_traits), their_agility, member, walking),
+        ) = self.victims.get(victim)?;
         let place = attack::lands_at(rng.below(100), places, arm.lands_on_party.as_ref());
         let by = attack::piercing_mode(rng, with.mode, arm.loaded);
-        let in_place = moving(member, walking, round) && !unseated;
+        let in_place = moving(member, walking, round) && !ailments.unseats(their_traits.0);
         let past = if surprise.any() { caught_unaware(unaware) } else { 0 }
             + if in_place && !attack::keeps_distance(by) { 4 } else { 0 };
         let at_place = armour.at(&places.places[place.0]) + against.0[by] - 2 * past;

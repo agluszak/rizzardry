@@ -68,11 +68,6 @@ pub struct HitPlaces {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Against(pub EnumMap<AttackMode, i32>);
 
-/// Something it suffers unseats it: it does not keep its place, so a blow at
-/// it on the move gets nothing more past, and its armour is at most -5.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Unseated;
-
 /// A monster caught unaware is 2 worse guarded, and it blocks what misses
 /// it by 10 or less (retail monster flag 0x02).
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -164,18 +159,17 @@ fn protection(
         Entity,
         (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, Option<&Burden>),
         (&Vitals, &Conditions, &Traits),
-        (Has<Waited>, Has<Unseated>),
+        Has<Waited>,
         (&mut ArmourParts, &mut HitPlaces, &mut Armour),
     )>,
     items: Items,
     laid: Laid,
-    mut commands: Commands,
 ) {
     for (
         actor,
         (attributes, skills, trained, nature, burden),
         (vitals, conditions, traits),
-        (waited, was_unseated),
+        waited,
         (mut parts, mut places, mut armour),
     ) in &mut actors
     {
@@ -239,13 +233,6 @@ fn protection(
         }
         let average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
         armour.set_if_neq(Armour { total, pierced, average });
-        if unseated != was_unseated {
-            if unseated {
-                commands.entity(actor).insert(Unseated);
-            } else {
-                commands.entity(actor).remove::<Unseated>();
-            }
-        }
         parts.set_if_neq(now);
     }
 }

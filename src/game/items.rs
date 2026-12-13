@@ -641,25 +641,11 @@ fn space(capacity: u16, held: u16) -> u16 {
     capacity.max(held) - held
 }
 
-fn stack(
-    event: On<Stack>,
-    mut stacks: Query<(&Item, &mut Count, &Known)>,
-    content: Res<Catalogs>,
-    mut commands: Commands,
-) -> Result {
-    let [(item, mut onto, known), (other, mut from, theirs)] =
-        stacks.get_many_mut([event.onto, event.from])?;
-    if item != other || known.identified != theirs.identified {
-        return Ok(());
-    }
-    let moved =
-        space(u16::from(content.items[item.0].stack_limit), onto.of).min(from.of).min(event.limit);
-    onto.of += moved;
-    from.of -= moved;
-    if from.of == 0 {
-        commands.entity(event.from).despawn();
-    }
-    Ok(())
+fn stack(event: On<Stack>, mut commands: Commands) {
+    let Stack { onto, from, limit } = *event;
+    commands.queue(move |world: &mut World| {
+        receive(world, None, from, limit, [onto], None);
+    });
 }
 
 /// An item goes to a place, leaving wherever it was. Whoever asks has
@@ -776,8 +762,8 @@ fn split_at(
     piece
 }
 
-/// Buy from these exact stacks or bundles. Plan the placement once, then
-/// apply it: a full pool cannot leave a partially settled purchase.
+/// Buy from these exact stacks or bundles. Capacity is checked before any
+/// stock moves; each source remainder takes one row, even if overfull.
 pub(crate) fn buy(
     world: &mut World,
     party: Entity,
@@ -785,67 +771,30 @@ pub(crate) fn buy(
     id: ItemId,
     limit: u16,
 ) -> bool {
-    let rows = world.get::<Pool>(party).map_or(&[][..], |pool| pool.0.as_slice());
+    let rows = world.get::<Pool>(party).map_or(&[][..], |pool| &pool.0);
     let mut free = POOL_LIMIT.saturating_sub(rows.len());
-    let (mut rows, mut room): (Vec<_>, std::collections::VecDeque<_>) = rows
+    let mut room: u32 = rows
         .iter()
-        .filter(|_| limit > 0)
         .filter_map(|&row| {
             let count = world.get::<Count>(row)?;
             (world.get::<Item>(row)?.0 == id && world.get::<Known>(row)?.identified)
-                .then_some((row, space(limit, count.of)))
+                .then_some(space(limit, count.of) as u32)
         })
-        .unzip();
-    let mut plan = Vec::new();
-    for &(source, amount) in sources {
-        let mut left = amount;
-        let mut merges = Vec::new();
-        // New rows enter at the top, like any delivery to the pool.
-        for (index, open) in room.iter_mut().enumerate() {
-            if left == 0 {
-                break;
-            }
-            let into = left.min(*open);
-            if into != 0 {
-                merges.push((index, into));
-                left -= into;
-                *open -= into;
-            }
-        }
-        if left > 0 {
+        .sum();
+    for &(_, amount) in sources {
+        let into = room.min(amount as u32);
+        room -= into;
+        if into < amount as u32 {
             if free == 0 {
                 return false;
             }
             free -= 1;
-            room.push_front(space(limit, left));
+            room += space(limit, amount - into as u16) as u32;
         }
-        plan.push((source, merges, left));
     }
-    for (source, merges, left) in plan {
-        let mut moved = 0;
-        for (target, units) in merges {
-            world.get_mut::<Count>(rows[target]).expect("a stack").of += units;
-            moved += units;
-        }
-        let mut item = world.entity_mut(source);
-        let remaining = if let Some(mut count) = item.get_mut::<Count>() {
-            count.of -= moved;
-            count.of
-        } else {
-            1
-        };
-        if remaining == 0 {
-            item.despawn();
-        } else if left != 0 {
-            let at = Place::Pool { row: 0 };
-            let row = if left < remaining {
-                split_at(world, source, left, at, Some(party))
-            } else {
-                put_at(world, source, at, Some(party), false);
-                source
-            };
-            rows.insert(0, row);
-        }
+    for &(source, amount) in sources {
+        let left = fill_pool(world, party, source, amount, None);
+        debug_assert_eq!(left, 0);
     }
     true
 }
@@ -987,127 +936,145 @@ impl Give {
     }
 }
 
-/// Fill matching stacks in order, then move the remainder if there is a slot.
+/// Fill matching stacks in order, then put the remainder in a free slot.
 fn receive(
-    items: &Items,
-    commands: &mut Commands,
+    world: &mut World,
+    party: Option<Entity>,
     item: Entity,
+    amount: u16,
     onto: impl IntoIterator<Item = Entity>,
     vacant: Option<Place>,
-    left: &mut u16,
-    leave: u16,
-) -> bool {
-    let before = *left;
-    for onto in onto {
-        let moved = items.room(onto, item).min(*left);
-        if moved > 0 {
-            commands.trigger(Stack { onto, from: item, limit: moved });
-            *left -= moved;
-            if *left == 0 {
+) -> u16 {
+    let Some((&id, &known)) = world.get::<Item>(item).zip(world.get::<Known>(item)) else {
+        return amount;
+    };
+    let stock = world.get::<Count>(item).map(|count| count.of);
+    let mut left = amount.min(stock.unwrap_or(1));
+    if let Some(stock) = stock {
+        let limit = world.resource::<Catalogs>().items[id.0].stack_limit as u16;
+        for target in onto {
+            if left == 0 {
                 break;
             }
+            if target == item
+                || world.get::<Item>(target) != Some(&id)
+                || !world.get::<Known>(target).is_some_and(|k| k.identified == known.identified)
+            {
+                continue;
+            }
+            if let Some(mut count) = world.get_mut::<Count>(target) {
+                let moved = left.min(space(limit, count.of));
+                if moved > 0 {
+                    count.of += moved;
+                    left -= moved;
+                }
+            }
+        }
+        let merged = amount.min(stock) - left;
+        if merged == stock {
+            world.despawn(item);
+            return 0;
+        }
+        if merged > 0 {
+            world.get_mut::<Count>(item).unwrap().of -= merged;
+        }
+        if let Some(at) = vacant
+            && left > 0
+            && left < stock - merged
+        {
+            split_at(world, item, left, at, party);
+            return 0;
         }
     }
-    if *left > 0
+    if left > 0
         && let Some(at) = vacant
     {
-        let amount = *left;
-        if leave > 0 {
-            commands.queue(move |world: &mut World| {
-                let party = if matches!(at, Place::Pool { .. }) {
-                    Some(
-                        world
-                            .query_filtered::<Entity, With<Party>>()
-                            .single(world)
-                            .expect("the party"),
-                    )
-                } else {
-                    None
-                };
-                split_at(world, item, amount, at, party);
-            });
-        } else {
-            commands.trigger(Put { item, at });
-        }
-        *left = 0;
+        put_at(world, item, at, party, false);
+        return 0;
     }
-    *left < before
+    left
 }
 
-fn give(
-    event: On<Give>,
-    party: Single<Entity, With<Party>>,
-    items: Items,
-    shown: Query<(&Item, &Known)>,
-    names: Query<&Identity>,
-    content: Res<Catalogs>,
-    mut news: MessageWriter<ItemNews>,
-    mut commands: Commands,
-) -> Result {
+fn fill_pool(
+    world: &mut World,
+    party: Entity,
+    item: Entity,
+    amount: u16,
+    row: Option<usize>,
+) -> u16 {
+    let rows = world.get::<Pool>(party).map_or_else(Vec::new, |pool| pool.0.clone());
+    let first = row.and_then(|row| rows.get(row).copied());
+    let row = row.unwrap_or(0).min(rows.len());
+    let onto = first.into_iter().chain(rows.iter().copied().filter(|&e| Some(e) != first));
+    let vacant = (rows.len() < POOL_LIMIT).then_some(Place::Pool { row });
+    receive(world, Some(party), item, amount, onto, vacant)
+}
+
+fn fill_pack(
+    world: &mut World,
+    party: Option<Entity>,
+    item: Entity,
+    amount: u16,
+    member: Entity,
+) -> u16 {
+    let mut packed = [None; PACK_SLOTS];
+    let mut worn = Vec::new();
+    for carried in world.get::<Carries>(member).into_iter().flat_map(Carries::iter) {
+        match world.get::<CarriedBy>(carried).unwrap().at {
+            CarriedAt::Packed(slot) => packed[slot] = Some(carried),
+            CarriedAt::Worn(_) => worn.push(carried),
+        }
+    }
+    let vacant = packed.iter().position(Option::is_none).map(|slot| Place::packed(member, slot));
+    receive(
+        world,
+        party,
+        item,
+        amount,
+        worn.into_iter().chain(packed.into_iter().flatten()),
+        vacant,
+    )
+}
+
+fn give(event: On<Give>, party: Single<Entity, With<Party>>, mut commands: Commands) {
     let Give { item, to, pool_first, told, limit } = *event;
     let party = *party;
-    let (&Item(id), known) = shown.get(item)?;
-    let stock = items.units(item) as u16;
-    let mut left = limit.unwrap_or(stock).min(stock);
-    let leave = stock - left;
-    let mut taker = None;
-    let destinations =
-        if pool_first { [Some(None), to.map(Some)] } else { [to.map(Some), Some(None)] };
-    for member in destinations.into_iter().flatten() {
-        if left == 0 {
-            break;
-        }
-        let took = if let Some(member) = member {
-            receive_in_pack(&items, &mut commands, item, member, &mut left, leave)
-        } else {
-            let rows = items.pool(party);
-            receive(
-                &items,
-                &mut commands,
-                item,
-                rows.iter().copied(),
-                (rows.len() < POOL_LIMIT).then_some(Place::Pool { row: 0 }),
-                &mut left,
-                leave,
-            )
+    commands.queue(move |world: &mut World| {
+        let Some((&Item(id), known)) = world.get::<Item>(item).zip(world.get::<Known>(item)) else {
+            return;
         };
-        if took {
-            taker = Some(member);
+        let name = told.then(|| {
+            world.resource::<Catalogs>().items[id].known_name(known.identified).to_owned()
+        });
+        let stock = world.get::<Count>(item).map_or(1, |count| count.of);
+        let mut left = limit.unwrap_or(stock).min(stock);
+        let mut taker = None;
+        let destinations =
+            if pool_first { [Some(None), to.map(Some)] } else { [to.map(Some), Some(None)] };
+        for member in destinations.into_iter().flatten() {
+            if left == 0 {
+                break;
+            }
+            let remaining = if let Some(member) = member {
+                fill_pack(world, Some(party), item, left, member)
+            } else {
+                fill_pool(world, party, item, left, None)
+            };
+            if remaining < left {
+                taker = Some(member);
+            }
+            left = remaining;
         }
-    }
-    if !told {
-        return Ok(());
-    }
-    let name = content.items[id].known_name(known.identified).to_owned();
-    if let Some(member) = taker {
-        let member = member.map(|member| names.get(member)).transpose()?;
-        news.write(ItemNews::Takes { member: member.map(|c| c.name.clone()), item: name });
-    }
-    // What nobody had room for stays where it was, and the party is told.
-    if left > 0 {
-        news.write(ItemNews::NoRoom);
-    }
-    Ok(())
-}
-
-fn receive_in_pack(
-    items: &Items,
-    commands: &mut Commands,
-    item: Entity,
-    member: Entity,
-    left: &mut u16,
-    leave: u16,
-) -> bool {
-    let free = items.pack(member).iter().position(Option::is_none);
-    receive(
-        items,
-        commands,
-        item,
-        items.carried(member),
-        free.map(|slot| Place::packed(member, slot)),
-        left,
-        leave,
-    )
+        if let Some(name) = name {
+            if let Some(member) = taker {
+                let member = member.and_then(|m| world.get::<Identity>(m)).map(|c| c.name.clone());
+                world.write_message(ItemNews::Takes { member, item: name });
+            }
+            if left > 0 {
+                world.write_message(ItemNews::NoRoom);
+            }
+        }
+    });
 }
 
 /// The party's hand meets a place: what is held goes there and what was
@@ -1148,23 +1115,14 @@ fn swap(
                 }
                 // The row it is dropped on fills first, then the rest, then
                 // it takes a row of its own there.
-                (Some(held), there) => {
-                    let others = rows.iter().copied().filter(|&other| Some(other) != there);
-                    let mut left = items.units(held) as u16;
-                    if receive(
-                        &items,
-                        &mut commands,
-                        held,
-                        there.into_iter().chain(others),
-                        (rows.len() < POOL_LIMIT)
-                            .then_some(Place::Pool { row: row.min(rows.len()) }),
-                        &mut left,
-                        0,
-                    ) {
-                        Ok(())
-                    } else {
-                        Err(Refusal::NoRoom)
-                    }
+                (Some(held), _) => {
+                    commands.queue(move |world: &mut World| {
+                        let amount = world.get::<Count>(held).map_or(1, |count| count.of);
+                        if fill_pool(world, party, held, amount, Some(row)) == amount {
+                            world.write_message(Refused(Refusal::NoRoom));
+                        }
+                    });
+                    Ok(())
                 }
             }
         }
@@ -1618,24 +1576,22 @@ fn outfit(
     let slot = creation_slot(coming, &worn, training).filter(|slot| {
         coming.admits(character, attributes, skills) && fits(coming, *slot, worn, &[])
     });
-    let mut left = items.units(item) as u16;
-    if let Some(slot) = slot {
-        match items.worn(member, slot) {
-            None => {
-                commands.trigger(Put { item, at: Place::worn(member, slot) });
-                return Ok(());
+    let worn = slot.map(|slot| (slot, items.worn(member, slot)));
+    let id = coming.id;
+    commands.queue(move |world: &mut World| {
+        let amount = world.get::<Count>(item).map_or(1, |count| count.of);
+        let left = match worn {
+            Some((slot, None)) => {
+                put_at(world, item, Place::worn(member, slot), None, false);
+                return;
             }
-            Some(there) => {
-                receive(&items, &mut commands, item, [there], None, &mut left, 0);
-                if left == 0 {
-                    return Ok(());
-                }
-            }
+            Some((_, Some(there))) => receive(world, None, item, amount, [there], None),
+            None => amount,
+        };
+        if left > 0 && fill_pack(world, None, item, left, member) == left {
+            warn!("no room for {id:?} in their pack");
         }
-    }
-    if !receive_in_pack(&items, &mut commands, item, member, &mut left, 0) {
-        warn!("no room for {:?} in their pack", coming.id);
-    }
+    });
     Ok(())
 }
 
@@ -1905,6 +1861,35 @@ mod tests {
         assert_eq!(told.last(), Some(&takes(None, "Longbow")));
     }
 
+    #[test]
+    fn buying_never_spends_stock_that_cannot_fit() {
+        let (mut world, _, party) = party();
+        let merchant = world.spawn_empty().id();
+        let (quiver, first, second) =
+            (new(&mut world, ARROWS, 99), new(&mut world, ARROWS, 95), new(&mut world, ARROWS, 15));
+        fill_test_pool(&mut world);
+        let last = world.get::<Pool>(party).unwrap().0[POOL_LIMIT - 1];
+        world.despawn(last);
+        put_at(&mut world, quiver, Place::Pool { row: 0 }, Some(party), false);
+        for item in [first, second] {
+            put_at(&mut world, item, Place::Container(merchant), None, false);
+        }
+        let count = |world: &World, item| world.get::<Count>(item).unwrap().of;
+        assert!(!buy(&mut world, party, &[(first, 95), (second, 15)], ARROWS, 100));
+        assert_eq!(
+            (count(&world, quiver), count(&world, first), count(&world, second)),
+            (99, 95, 15)
+        );
+        world.despawn(world.get::<Pool>(party).unwrap().0[POOL_LIMIT - 1]);
+        assert!(!buy(&mut world, party, &[(first, 95), (second, 15)], ARROWS, 100));
+        assert!(buy(&mut world, party, &[(first, 95), (second, 6)], ARROWS, 100));
+        assert_eq!(
+            (count(&world, quiver), count(&world, first), count(&world, second)),
+            (100, 100, 9)
+        );
+        assert_eq!(world.get::<Pool>(party).unwrap().0[0], first);
+    }
+
     /// The hand and a slot change places; a bow sends a shield from the
     /// other hand to the pack, where its arrows may then go; a cursed ring
     /// in use will not come off.
@@ -2042,7 +2027,7 @@ mod tests {
     }
 
     /// Fill every row of the party's pool, so that it takes nothing more.
-    fn fill_pool(world: &mut World) {
+    fn fill_test_pool(world: &mut World) {
         for _ in 0..POOL_LIMIT {
             let bow = new(world, BOW, 1);
             world.trigger(Put { item: bow, at: Place::Pool { row: 0 } });
@@ -2076,7 +2061,7 @@ mod tests {
     fn a_stack_on_the_ground_is_taken_as_far_as_it_fits() {
         let (mut world, member, _) = party();
         let quiver = full_pack(&mut world, member, 90);
-        fill_pool(&mut world);
+        fill_test_pool(&mut world);
         let lying = new(&mut world, ARROWS, 30);
         let level = lay_down(&mut world, lying);
         world.trigger(Give { told: true, ..Give::to_member(lying, member) });
@@ -2160,7 +2145,7 @@ mod tests {
             let spare = new(&mut world, BOW, 1);
             world.trigger(Put { item: spare, at: Place::packed(member, slot) });
         }
-        fill_pool(&mut world);
+        fill_test_pool(&mut world);
         take(&mut world, vec![(arrows, 5)]);
         assert_eq!(world.get::<Count>(part).unwrap().of, 100);
         assert_eq!(
