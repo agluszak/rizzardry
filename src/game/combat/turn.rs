@@ -73,13 +73,17 @@ pub struct Berserk;
 /// What a member was ordered to do this round, accepted as the round
 /// began: later edits to their order wait for the next round.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Ordered(pub Order);
+pub struct Ordered {
+    pub action: Order,
+    /// Attempts to spot an attacker this round.
+    pub spotting: u32,
+}
 
 impl Ordered {
     /// The accepted action stands until the next round: spending or losing
     /// a turn does not end defending; a refused spell starts it.
     pub fn defends(&self) -> bool {
-        self.0 == Order::Defend
+        self.action == Order::Defend
     }
 }
 
@@ -115,10 +119,6 @@ impl Guards {
     }
 }
 
-/// How often a member has tried to spot an attacker this round.
-#[derive(Component, Debug, Default)]
-pub struct Spotted(pub u32);
-
 /// A monster running for its life (retail `pCombat->advancing`), for the
 /// rest of the fight.
 #[derive(Component, Debug)]
@@ -148,7 +148,6 @@ pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
     commands.entity(left.entity).try_remove::<RoundsFacts>().try_remove::<(
         super::other_set::OtherSet,
         Ordered,
-        Spotted,
         Fleeing,
         SpecialCooldown,
         super::approach::CombatMove,
@@ -159,11 +158,7 @@ pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
 /// says it began, settles the party's pace (none when surprised), has each
 /// combatant take up its turn in order, and places the party's move.
 /// Pacing delays only its execution.
-#[derive(Event, Clone, Copy, Debug)]
-pub struct Accepts;
-
-fn accept(
-    _: On<Accepts>,
+pub(super) fn accept(
     fight: Single<(&mut Battle, &mut Round, &mut PartyMove, Option<&super::Combatants>)>,
     actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Arms)>,
     orders: Query<(&Order, &crate::game::actors::Traits, &Calling, &Conditions)>,
@@ -254,7 +249,7 @@ fn member_takes_up(
         Order::Berserk if !(traits.has(Trait::Berserk) && striking && close) => Order::Attack,
         other => other,
     };
-    member.insert((Ordered(action), Spotted(0)));
+    member.insert(Ordered { action, spotting: 0 });
     if !surprised
         && *order == Order::Attack
         && traits.has(Trait::LightningStrike)
@@ -327,7 +322,7 @@ pub(super) fn take_turn(
         finish(&mut commands, actor);
         return Ok(());
     }
-    let choice = match orders.get(actor).map(|order| order.0) {
+    let choice = match orders.get(actor).map(|order| order.action) {
         Ok(Order::Attack) => Attempt::Strike(Fights { waits: false, berserk: false }),
         Ok(Order::Berserk) => Attempt::Strike(Fights { waits: false, berserk: true }),
         Ok(Order::Magic(choice)) => {
@@ -382,7 +377,7 @@ fn breathe_as_ordered(
         && !living.get(target)?.is_dead()
         && spell_reaches(&places.of(actor), &places.of(target), cone, &obstacles);
     if !(aimed && super::breath::ready(traits, laid.for_actor(actor).breath, vitals)) {
-        order.0 = Order::Defend;
+        order.action = Order::Defend;
         finish(&mut commands, actor);
         return Ok(());
     }
@@ -409,5 +404,5 @@ pub(super) fn pause(mut pause: Single<&mut Pause, With<Battle>>) {
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(accept).add_observer(clear_fight);
+    app.add_observer(clear_fight);
 }

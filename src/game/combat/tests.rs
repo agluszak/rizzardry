@@ -189,7 +189,10 @@ fn an_ordered_melee_attack_lands_and_costs_stamina() {
     let foe = monster(world, fight, 0.3);
     refresh(world);
     play(world, fight, 10);
-    world.entity_mut(member).insert((Ordered(crate::game::party::Order::Attack), Combatant(fight)));
+    world.entity_mut(member).insert((
+        Ordered { action: crate::game::party::Order::Attack, spotting: 0 },
+        Combatant(fight),
+    ));
     let mut arms = world.get_mut::<Arms>(member).unwrap();
     let Arms::Hands(hands) = &mut *arms else { panic!("the member has hands") };
     let fist = &mut hands[WeaponSlot::Primary as usize];

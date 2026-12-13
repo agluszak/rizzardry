@@ -9,8 +9,7 @@ use super::attack::{self, Surprise};
 use super::effort::{Effort, Exerted, Tires};
 use super::monster::close;
 use super::turn::{
-    AttacksLeft, Berserk, Guards, Interceptions, Lightning, Moved, NextMoment, Ordered, Spotted,
-    Waited,
+    AttacksLeft, Berserk, Guards, Interceptions, Lightning, Moved, NextMoment, Ordered, Waited,
 };
 use super::{Announcement, Battle, CombatNews, Combatants, Round};
 use crate::content::characters::{Attribute, Skill, Trait};
@@ -394,7 +393,7 @@ fn open(
     mut commands: Commands,
     arms: Query<&Arms>,
     attackers: Query<(&Conditions, Has<Ordered>, Option<&Lightning>)>,
-    mut targets: Query<(Option<&mut Spotted>, Option<&Ordered>, &Vitals, &Conditions, &Attributes)>,
+    mut targets: Query<(Option<&mut Ordered>, &Vitals, &Conditions, &Attributes)>,
     places: Places,
     mut formation: Single<&mut Formation>,
     mut round: Single<&mut Round, With<Battle>>,
@@ -404,7 +403,6 @@ fn open(
     let Attack { actor, target, .. } = with;
     let arm = arms.get(with.actor)?.get(with.arm)?;
     let (conditions, ordered, lightning) = attackers.get(actor)?;
-    // An attack at friends is a berserk one.
     if ordered && stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
         commands.trigger(Provocation { monster: target });
     }
@@ -413,22 +411,19 @@ fn open(
     let facing = formation.facing(target).unwrap_or(crate::game::party::formation::Row::Front);
     let mut surprise = Surprise { unaware: false, natural: arm.ambushes };
     if arm.reach <= crate::content::species::Reach::Short && facing != attacker_on {
-        let (spotted, orders, their, ailing, a) = targets.get_mut(target)?;
-        let watching = orders.is_some_and(Ordered::defends)
-            && !their.is_dead()
-            && their.stamina.current > 0
-            && ailing.below(Condition::Webbed)
-            && !ailing.has(Condition::Blind);
-        let tries = spotted.as_ref().map(|spotted| spotted.0);
-        let noticed = match (tries, watching) {
-            (Some(tries), true) => {
-                if let Some(mut spotted) = spotted {
-                    spotted.0 = tries + 1;
-                }
-                attack::notices(&mut rng, a[Attribute::Senses], tries)
+        let (orders, their, ailing, a) = targets.get_mut(target)?;
+        let noticed = orders.filter(|order| order.defends()).is_some_and(|mut order| {
+            if their.is_dead()
+                || their.stamina.current == 0
+                || !ailing.below(Condition::Webbed)
+                || ailing.has(Condition::Blind)
+            {
+                return false;
             }
-            _ => false,
-        };
+            let tries = order.spotting;
+            order.spotting += 1;
+            attack::notices(&mut rng, a[Attribute::Senses], tries)
+        });
         if noticed {
             formation.turn(target, attacker_on);
         } else {

@@ -502,22 +502,13 @@ pub fn begin_round(
     }
     // Between rounds a phased fight waits for the player; a continuous one
     // goes on.
-    let accepted = (start || battle.opening.is_some()) && !round.executing();
-    if accepted {
-        commands.trigger(turn::Accepts);
-    }
-    // A finished pause is not ticked again: a fight waiting for the player
-    // stays unchanged.
-    if !pause.0.is_finished() && !pause.0.tick(time.delta()).is_finished() {
-        return;
-    }
-    // The next actor waits until the last one's missiles have landed
-    // (retail `UpdateCombat`).
-    if !in_flight.is_empty() || !moving.is_empty() {
-        return;
-    }
-    if !accepted && !round.executing() && settings.continuous {
-        commands.trigger(turn::Accepts);
+    let ready = pause.0.is_finished() || pause.0.tick(time.delta()).is_finished();
+    if !round.executing()
+        && (start
+            || battle.opening.is_some()
+            || (settings.continuous && ready && in_flight.is_empty() && moving.is_empty()))
+    {
+        commands.run_system_cached(turn::accept);
     }
 }
 

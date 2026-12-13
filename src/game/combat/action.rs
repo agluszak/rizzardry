@@ -411,9 +411,9 @@ pub(super) fn defend_instead(
     mut orders: Query<Option<&mut Ordered>>,
 ) -> Result {
     if let Some(mut ordered) = orders.get_mut(refused.caster)?
-        && matches!(ordered.0, crate::game::party::Order::Magic(_))
+        && matches!(ordered.action, crate::game::party::Order::Magic(_))
     {
-        ordered.0 = crate::game::party::Order::Defend;
+        ordered.action = crate::game::party::Order::Defend;
     }
     Ok(())
 }

@@ -199,10 +199,6 @@ fn replenish(
         stock(commands, merchant, &items[r.item], n);
     }
 }
-/// The best Communication among those who can act.
-pub fn communication<'a>(able: impl Iterator<Item = &'a crate::game::actors::Skills>) -> u32 {
-    able.map(|skills| skills[crate::content::characters::Skill::Communication]).max().unwrap_or(0)
-}
 fn price(
     d: &NpcDefinition,
     item: &ItemDefinition,
@@ -228,24 +224,11 @@ fn price(
 }
 /// Whether the party has the item to sell or give: in its pool, or in a
 /// pack of one of its members (worn items are not for sale).
-pub fn for_sale(item: Entity, roster: &PartyRoster, held: &Items) -> Result<(), TradeError> {
-    if held.pooled(item)
+pub fn for_sale(item: Entity, roster: &PartyRoster, held: &Items) -> bool {
+    held.pooled(item)
         || held.carried_at(item).is_some_and(|(member, at)| {
             matches!(at, crate::game::items::CarriedAt::Packed(_)) && roster.contains(&member)
         })
-    {
-        Ok(())
-    } else {
-        Err(TradeError::StaleSelection)
-    }
-}
-fn quantity(d: &ItemDefinition, asked: u32, available: u32) -> Result<(), TradeError> {
-    if asked == 0 || asked > available || (d.class == EquipClass::Ammunition && asked != available)
-    {
-        Err(TradeError::InvalidQuantity)
-    } else {
-        Ok(())
-    }
 }
 /// Read-only economic inputs. Pricing does not reserve stock or mutate inventories.
 #[derive(SystemParam)]
@@ -281,8 +264,11 @@ impl Pricing<'_, '_> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
         let roster = *self.roster;
         let members = roster.iter().map(|m| self.members.get(m).expect("a member"));
-        let skill =
-            communication(members.filter(|(_, can_act)| *can_act).map(|(skills, _)| skills));
+        let skill = members
+            .filter(|(_, can_act)| *can_act)
+            .map(|(skills, _)| skills[crate::content::characters::Skill::Communication])
+            .max()
+            .unwrap_or(0);
         let d = &self.content.npcs[id.0];
         let (item, units, identified) = match source {
             TradeSource::Stock(of) => {
@@ -300,7 +286,9 @@ impl Pricing<'_, '_> {
                 (item, units, true)
             }
             TradeSource::Party(source) => {
-                for_sale(source, roster, &self.held)?;
+                if !for_sale(source, roster, &self.held) {
+                    return Err(TradeError::StaleSelection);
+                }
                 let (Some(id), Some(known)) = (self.held.id(source), self.held.known(source))
                 else {
                     return Err(TradeError::StaleSelection);
@@ -320,19 +308,19 @@ impl Pricing<'_, '_> {
 }
 
 pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(), TradeError> {
-    let (id, capacity, sources) =
-        world.run_system_cached_with(purchase, quote).map_err(|_| TradeError::Unavailable)??;
-    match quote.source {
-        TradeSource::Stock(_) => {
+    let transfer =
+        world.run_system_cached_with(transfer, quote).map_err(|_| TradeError::Unavailable)??;
+    match transfer {
+        Transfer::Buy { id, limit, sources } => {
             if world.get::<PartyInventory>(party).expect("the party").gold < quote.gold {
                 return Err(TradeError::Funds);
             }
-            if !items::buy(world, party, &sources, id, capacity) {
+            if !items::buy(world, party, &sources, id, limit) {
                 return Err(TradeError::Capacity);
             }
             world.get_mut::<PartyInventory>(party).expect("the party").gold -= quote.gold;
         }
-        TradeSource::Party(source) => {
+        Transfer::Sell { source, capacity } => {
             items::sell(world, source, quote.quantity as u16, quote.merchant, capacity);
             world.get_mut::<PartyInventory>(party).expect("the party").gold += quote.gold;
         }
@@ -340,32 +328,31 @@ pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(
     Ok(())
 }
 
-fn purchase(
-    In(q): In<Quote>,
-    pricing: Pricing,
-) -> Result<(ItemId, u16, Vec<(Entity, u16)>), TradeError> {
+enum Transfer {
+    Buy { id: ItemId, limit: u16, sources: Vec<(Entity, u16)> },
+    Sell { source: Entity, capacity: u16 },
+}
+
+fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> {
     let terms = pricing.terms(q.merchant, q.source)?;
     if terms.quote(q.merchant, q.source, q.quantity)?.gold != q.gold {
         return Err(TradeError::PriceChanged);
     }
     let item = terms.item;
-    let (capacity, sources) = match q.source {
-        TradeSource::Stock(first) => {
-            let mut left = q.quantity;
-            let sources = stock_for(&pricing.held, q.merchant, first, item)
-                .map_while(|source| {
-                    let amount = left.min(pricing.held.units(source));
-                    left -= amount;
-                    (amount > 0).then_some((source, amount as u16))
-                })
-                .collect();
-            let limit =
-                if item.quantity == QuantityKind::Stack { item.stack_limit.into() } else { 0 };
-            (limit, sources)
-        }
-        TradeSource::Party(_) => (item.initial_quantity.maximum() as u16, Vec::new()),
+    let TradeSource::Stock(first) = q.source else {
+        let TradeSource::Party(source) = q.source else { unreachable!() };
+        return Ok(Transfer::Sell { source, capacity: item.initial_quantity.maximum() as u16 });
     };
-    Ok((item.id, capacity, sources))
+    let mut left = q.quantity;
+    let sources = stock_for(&pricing.held, q.merchant, first, item)
+        .map_while(|source| {
+            let amount = left.min(pricing.held.units(source));
+            left -= amount;
+            (amount > 0).then_some((source, amount as u16))
+        })
+        .collect();
+    let limit = if item.quantity == QuantityKind::Stack { item.stack_limit.into() } else { 0 };
+    Ok(Transfer::Buy { id: item.id, limit, sources })
 }
 
 struct Terms<'a> {
@@ -383,7 +370,12 @@ impl Terms<'_> {
         source: TradeSource,
         units: u32,
     ) -> Result<Quote, TradeError> {
-        quantity(self.item, units, self.units)?;
+        if units == 0
+            || units > self.units
+            || (self.item.class == EquipClass::Ammunition && units != self.units)
+        {
+            return Err(TradeError::InvalidQuantity);
+        }
         let gold = price(
             self.merchant,
             self.item,
