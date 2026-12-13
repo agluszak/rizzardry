@@ -127,10 +127,9 @@ pub(crate) fn take(
     if take.to.is_some_and(|member| !able.contains(member)) {
         return Ok(());
     }
-    let inside = held.stowed(device);
     for &(item, amount) in &take.picks {
         let units = held.units(item);
-        if !inside.contains(&item) || amount == 0 || u32::from(amount) > units {
+        if held.stowed_at(item) != Some(device) || amount == 0 || u32::from(amount) > units {
             continue;
         }
         commands.trigger(Give {

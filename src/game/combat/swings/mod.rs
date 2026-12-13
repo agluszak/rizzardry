@@ -374,7 +374,7 @@ fn close_in(
     );
     commands.entity(actor).insert((
         Moved,
-        NextMoment((round.moment * 2).min(100)),
+        NextMoment((round.moment() * 2).min(100)),
         CombatMove { budget, moved: 0.0, goal },
     ));
     news.write(CombatNews::Moves { monster: actor, charge: charges });
@@ -1066,7 +1066,7 @@ fn finish_attack(
     }
     let (mut left, arms) = turns.get_mut(actor)?;
     if let Some(next) =
-        attack::next_attack(left.left, arms.tempo().initiative, left.due, round.moment)
+        attack::next_attack(left.left, arms.tempo().initiative, left.due, round.moment())
     {
         left.due = next.slot;
         commands.entity(actor).insert(NextMoment(next.moment));

@@ -173,11 +173,9 @@ pub struct Battle {
 /// The round being played, on the fight.
 #[derive(Component, Debug, Default)]
 pub struct Round {
-    /// A round is accepted or being played.
-    playing: bool,
     /// The moment the round has come to, 1 to 100: 0 while it is accepted
     /// and not begun, past 100 once no moment is left.
-    moment: u32,
+    moment: Option<u32>,
     /// How the party moves this round.
     pub pace: Option<PartyPace>,
     /// Someone has attacked this round.
@@ -187,12 +185,12 @@ pub struct Round {
 impl Round {
     /// A round is accepted or running, including its pacing delay.
     pub fn executing(&self) -> bool {
-        self.playing
+        self.moment.is_some()
     }
 
     /// The moment the round has come to, 1 to 100; 0 before it begins.
     pub fn moment(&self) -> u32 {
-        self.moment.min(LAST_MOMENT)
+        self.moment.unwrap_or_default().min(LAST_MOMENT)
     }
 
     /// Something in this round counts as an attack, keeping the fight going.
@@ -203,7 +201,7 @@ impl Round {
     /// How far through the round its play is, 0 to 1, while a round is
     /// being played.
     pub fn progress(&self) -> Option<f32> {
-        self.playing.then(|| self.moment.min(100) as f32 / 100.0)
+        self.moment.map(|moment| moment.min(LAST_MOMENT) as f32 / 100.0)
     }
 }
 
@@ -532,7 +530,7 @@ fn next_moment(
     if let PartyMove::Pending { pace, phase } = *party_move
         && next.is_none_or(|(_, when)| phase <= when)
     {
-        round.moment = round.moment.max(phase);
+        round.moment = round.moment.max(Some(phase));
         // The party moves further only when every member is hasted: by
         // a fifth of the Speed Haste adds them, averaged.
         let haste = roster
@@ -550,11 +548,11 @@ fn next_moment(
     }
     match next {
         Some((actor, when)) => {
-            round.moment = round.moment.max(when);
+            round.moment = round.moment.max(Some(when));
             commands.run_system_cached_with(turn::take_turn, actor);
         }
         None => {
-            round.moment = LAST_MOMENT + 1;
+            round.moment = Some(LAST_MOMENT + 1);
             commands.queue(move |world: &mut World| round_end::end_the_round(world, fight));
         }
     }

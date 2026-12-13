@@ -42,13 +42,9 @@ const LINGER_SCALE: f32 = 12.0;
 /// How far below a spot the ground may lie (retail's 2500 units).
 const GROUND_BELOW: f32 = 5.0;
 
-/// What is left of a level's encounter budget, and its bounds: how many
-/// encounters it may have about at once follows from them.
+/// What is left of the level's encounter budget. Its bounds are authored.
 #[derive(Component, Debug)]
-pub struct EncounterBudget {
-    pub remaining: i32,
-    limits: EncounterLimits,
-}
+pub struct EncounterBudget(i32);
 
 /// A level's arrival, settled once its ground is in place.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,16 +64,12 @@ pub struct EncounterGenerator {
     pub(crate) table: usize,
 }
 
-impl EncounterBudget {
-    /// Budget and capacity have separate bounds in the level definition.
-    fn clamp(&mut self) {
-        self.remaining =
-            self.remaining.max(self.limits.smallest_budget).min(self.limits.largest_budget);
-    }
+fn clamp(budget: i32, limits: &EncounterLimits) -> i32 {
+    budget.max(limits.smallest_budget).min(limits.largest_budget)
+}
 
-    fn capacity(&self) -> i32 {
-        self.remaining.max(self.limits.fewest).min(self.limits.most)
-    }
+fn capacity(budget: i32, limits: &EncounterLimits) -> i32 {
+    budget.max(limits.fewest).min(limits.most)
 }
 
 /// A level's generators, as authored, made with the level and kept with
@@ -89,8 +81,7 @@ pub fn spawn_generators(
     encounters: &Encounters,
     rng: &mut GameRng,
 ) {
-    let mut budget = EncounterBudget { remaining: encounters.budget, limits: encounters.limits };
-    budget.clamp();
+    let budget = EncounterBudget(clamp(encounters.budget, &encounters.limits));
     commands.entity(level).insert((budget, Arrival::First));
     let generators = if encounters.held { &[][..] } else { &encounters.generators[..] };
     for (index, definition) in generators.iter().enumerate() {
@@ -108,7 +99,6 @@ pub fn spawn_generators(
                 definition: index,
                 table,
             },
-            Transform::from_translation(definition.position),
             LevelOwned(level),
         ));
     }
@@ -358,24 +348,25 @@ fn poll_generators(
 ) {
     let (root, mut budget, arrival) = budgets.into_inner();
     let Some(level) = level_data.of(root) else { return };
+    let limits = &level.encounters.limits;
     let mut forced = false;
     if let Some(arrival) = arrival {
         let elapsed = match *arrival {
             Arrival::First => {
-                budget.remaining = budget.limits.largest_budget;
+                budget.0 = limits.largest_budget;
                 STALE_SECONDS + 1
             }
             Arrival::Returned { away } => {
-                if budget.limits.period > 0 {
-                    budget.remaining += (away / budget.limits.period as u64) as i32;
+                if limits.period > 0 {
+                    budget.0 += (away / limits.period as u64) as i32;
                 }
                 away
             }
         };
-        budget.clamp();
+        budget.0 = clamp(budget.0, limits);
         commands.entity(root).remove::<Arrival>();
         forced = elapsed > STALE_SECONDS;
-        debug!(level = ?root, budget = budget.remaining, forced, "settled encounter arrival");
+        debug!(level = ?root, budget = budget.0, forced, "settled encounter arrival");
         for (entity, mut encounter, owner) in &mut encounters {
             if owner.0 != root {
                 continue;
@@ -460,8 +451,9 @@ impl Population<'_, '_> {
 fn admit_and_retire(
     In((entity, forced)): In<(Entity, bool)>,
     mut commands: Commands,
-    generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
+    generators: Query<(&EncounterGenerator, &LevelOwned)>,
     budgets: Query<&EncounterBudget>,
+    level_data: super::level::PlayedLevel,
     position: Single<&Position, With<PartyBody>>,
     talking: Query<(), With<crate::game::npcs::conversation::Conversation>>,
     battle: Option<Res<crate::game::combat::Battle>>,
@@ -469,21 +461,25 @@ fn admit_and_retire(
     obstacles: WorldObstacles,
     clock: Res<GameClock>,
 ) -> Result {
-    let (generator, at, owner) = generators.get(entity)?;
+    let (generator, owner) = generators.get(entity)?;
+    let Some(level) = level_data.of(owner.0) else { return Ok(()) };
+    let encounters = &level.encounters;
+    let limits = &encounters.limits;
+    let at = encounters.generators[generator.definition].position;
     let budget = budgets.get(owner.0)?;
     if battle.is_some() || !talking.is_empty() || !generator.enabled {
         return Ok(());
     }
     let eye = PartyBody::eye(*position);
     if !forced
-        && (!(NEAREST..=FARTHEST).contains(&eye.distance(at.translation))
-            || obstacles.clear(eye, at.translation + Vec3::Y * STEP_HEIGHT))
+        && (!(NEAREST..=FARTHEST).contains(&eye.distance(at))
+            || obstacles.clear(eye, at + Vec3::Y * STEP_HEIGHT))
     {
         return Ok(());
     }
-    if population.count(owner.0) >= budget.capacity() {
+    if population.count(owner.0) >= capacity(budget.0, limits) {
         let now_s = clock.ms / 1000;
-        let lingers = budget.limits.lingers as f32 * LINGER_SCALE;
+        let lingers = limits.lingers as f32 * LINGER_SCALE;
         for (entity, encounter, group_owner, members) in &population.encounters {
             if group_owner.0 != owner.0 || (now_s - encounter.spawned) as f32 <= lingers {
                 continue;
@@ -509,7 +505,7 @@ fn admit_and_retire(
 /// on are not kept yet.
 fn spawn_encounter(
     In((entity, forced)): In<(Entity, bool)>,
-    generators: Query<(&EncounterGenerator, &Transform, &LevelOwned)>,
+    generators: Query<(&EncounterGenerator, &LevelOwned)>,
     mut commands: Commands,
     levels: Query<(&EncounterBudget, &LevelNavigation, &MonsterBodies)>,
     population: Population,
@@ -524,12 +520,12 @@ fn spawn_encounter(
     mut rng: ResMut<GameRng>,
     content: Res<crate::game::data::Catalogs>,
 ) -> Result {
-    let (generator, at, &LevelOwned(root)) = generators.get(entity)?;
-    let at = at.translation;
+    let (generator, &LevelOwned(root)) = generators.get(entity)?;
     let (budget, navigation, bodies) = levels.get(root)?;
     let Some(level) = level_data.of(root) else { return Ok(()) };
     let encounters = &level.encounters;
     let definition = &encounters.generators[generator.definition];
+    let at = definition.position;
     let chance = if definition.uses_defaults {
         i32::from(encounters.default_chance)
     } else {
@@ -537,7 +533,7 @@ fn spawn_encounter(
     };
 
     let (party_at, roster) = *party;
-    if population.count(root) >= budget.capacity()
+    if population.count(root) >= capacity(budget.0, &encounters.limits)
         || (!forced && (population.occupied(root, at) || (rng.below(100) as i32) >= chance))
     {
         return Ok(());
@@ -601,12 +597,15 @@ fn spawn_encounter(
 /// budget one (retail `UnregisterActiveEncounterGroup`).
 pub fn write_off_wiped_out(
     mut commands: Commands,
+    definitions: super::level::PlayedLevel,
     levels: Single<(Entity, &mut EncounterBudget), With<InPlay>>,
     groups: Query<(Entity, &LevelOwned, Option<&GroupMembers>), With<Encounter>>,
     monsters: Query<&crate::game::characters::Vitals, With<Monster>>,
     battle: Option<Res<crate::game::combat::Battle>>,
 ) {
     let (root, mut budget) = levels.into_inner();
+    let Some(level) = definitions.of(root) else { return };
+    let limits = &level.encounters.limits;
     for (entity, owner, members) in &groups {
         if owner.0 != root {
             continue;
@@ -617,8 +616,8 @@ pub fn write_off_wiped_out(
         if gone {
             commands.entity(entity).remove::<Encounter>();
             if battle.is_some() {
-                budget.remaining -= 1;
-                budget.clamp();
+                budget.0 -= 1;
+                budget.0 = clamp(budget.0, limits);
             }
         }
     }

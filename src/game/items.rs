@@ -338,6 +338,7 @@ pub struct Items<'w, 's> {
     pools: Query<'w, 's, &'static Pool>,
     hands: Query<'w, 's, &'static Hand>,
     stows: Query<'w, 's, &'static Stows>,
+    stowed: Query<'w, 's, &'static Stowed>,
     hidden: Query<'w, 's, (), With<Hidden>>,
 }
 
@@ -391,6 +392,10 @@ impl Items<'_, '_> {
     /// What a container, or a bag lying in the world, holds.
     pub fn stowed(&self, container: Entity) -> &[Entity] {
         self.stows.get(container).map_or(&[], |stows| stows.0.as_slice())
+    }
+
+    pub fn stowed_at(&self, item: Entity) -> Option<Entity> {
+        self.stowed.get(item).ok().map(|owner| owner.0)
     }
 
     /// Whether a lying item has not been found yet.
@@ -618,23 +623,13 @@ pub fn hold_together(a: &ItemDefinition, b: &ItemDefinition) -> bool {
 
 /// Put some of one stack onto another alike: as many as it has room for.
 /// The source emptied is gone. How many moved.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Stack {
-    pub limit: u16,
-    /// The stack that grows.
-    #[event_target]
-    pub onto: Entity,
-    pub from: Entity,
-}
-
 fn space(capacity: u16, held: u16) -> u16 {
-    capacity.max(held) - held
+    capacity.saturating_sub(held)
 }
 
-fn stack(event: On<Stack>, mut commands: Commands) {
-    let Stack { onto, from, limit } = *event;
+fn stack(commands: &mut Commands, onto: Entity, from: Entity) {
     commands.queue(move |world: &mut World| {
-        receive(world, None, from, limit, [onto], None);
+        receive(world, None, from, u16::MAX, [onto], None);
     });
 }
 
@@ -1157,7 +1152,7 @@ fn carry(
         && items.alike(there, held)
     {
         return if usable(held) && items.room(there, held) > 0 {
-            commands.trigger(Stack { onto: there, from: held, limit: u16::MAX });
+            stack(commands, there, held);
             Ok(())
         } else {
             Err(Refusal::DoesNotFit)
@@ -1415,7 +1410,7 @@ fn merge(
     let Some((product, recipe)) = made.filter(|_| skilled) else {
         if held_id == onto_id {
             if items.room(onto, held) > 0 {
-                commands.trigger(Stack { onto, from: held, limit: u16::MAX });
+                stack(&mut commands, onto, held);
                 news.write(ItemNews::Merged);
             }
         } else if made.is_some() {
@@ -1688,7 +1683,6 @@ pub fn plugin(app: &mut App) {
         .add_observer(joined_party)
         .add_message::<Refused>()
         .add_message::<ItemNews>()
-        .add_observer(stack)
         .add_observer(put)
         .add_observer(load)
         .add_observer(spend)

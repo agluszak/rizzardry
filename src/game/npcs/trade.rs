@@ -261,7 +261,7 @@ impl Pricing<'_, '_> {
                 let id = self
                     .held
                     .id(of)
-                    .filter(|_| self.held.stowed(merchant).contains(&of))
+                    .filter(|_| self.held.stowed_at(of) == Some(merchant))
                     .ok_or(TradeError::StaleSelection)?;
                 let item = &self.content.items[id];
                 if item.merchant_cannot_sell {

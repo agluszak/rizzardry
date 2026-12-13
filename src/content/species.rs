@@ -525,6 +525,14 @@ impl MonsterCatalog {
     pub fn kind(&self, species: u32) -> Option<&Species> {
         self.0.get(species as usize)
     }
+
+    /// The first authored species for a named person.
+    pub fn for_npc(&self, id: crate::content::npcs::NpcId) -> Option<(u32, &Species)> {
+        self.0
+            .iter()
+            .enumerate()
+            .find_map(|(i, kind)| (kind.npc == Some(id)).then_some((i as u32, kind)))
+    }
 }
 
 /// The species of a monster that exists: every one is spawned from one.

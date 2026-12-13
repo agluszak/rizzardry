@@ -58,8 +58,7 @@ pub(super) fn end_the_round(world: &mut World, fight: Entity) -> Result {
     let over = world.run_system_cached_with(judge_victory, (fight, leaving.as_slice()))?;
     let () = world.run_system_cached_with(look_again, fight)?;
     if let Some(mut round) = world.get_mut::<Round>(fight) {
-        round.playing = false;
-        round.moment = 0;
+        round.moment = None;
     }
     for monster in leaving {
         if let Ok(mut monster) = world.get_entity_mut(monster) {

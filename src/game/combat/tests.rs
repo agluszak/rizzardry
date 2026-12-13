@@ -167,8 +167,7 @@ fn refresh(world: &mut World) {
 /// The fight's round is being played, at this moment.
 fn play(world: &mut World, fight: Entity, moment: u32) {
     let mut round = world.get_mut::<Round>(fight).unwrap();
-    round.playing = true;
-    round.moment = moment;
+    round.moment = Some(moment);
 }
 
 #[test]

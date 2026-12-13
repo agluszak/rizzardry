@@ -84,16 +84,13 @@ impl Recruit {
         let draft = commands.spawn((newborn_bundle(&self.name), Newborn)).id();
         let (race, gender, profession) = (self.race, self.gender, self.profession);
         commands.trigger(Conceive { draft, race, gender, profession });
-        let (_, personality, voice) =
-            crate::game::characters::creation::identity::defaults(race, gender, profession);
-        let identity = crate::game::characters::Identity {
-            name: self.name.clone(),
-            full_name: self.name.clone(),
-            personality,
-            voice,
-            portrait: self.portrait.clone(),
-        };
-        commands.entity(draft).insert(identity);
+        let portrait = self.portrait.clone();
+        let mut draft_commands = commands.entity(draft);
+        draft_commands.entry::<crate::game::characters::Identity>().and_modify(
+            move |mut identity| {
+                identity.portrait = portrait;
+            },
+        );
         draft
     }
 }

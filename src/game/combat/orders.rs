@@ -195,7 +195,7 @@ pub(super) fn end_party_move(
         // One with a moment still to come this round keeps it or loses it.
         if let Some(mut next) = next {
             if rng.below(100) < keep {
-                next.0 = next.0.max(round.moment);
+                next.0 = next.0.max(round.moment());
             } else {
                 super::turn::finish(&mut commands, member);
             }

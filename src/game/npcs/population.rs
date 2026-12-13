@@ -58,12 +58,8 @@ pub(super) fn spawn_record(
     rng: &mut GameRng,
 ) -> Entity {
     let def = &content.npcs[id];
-    let mut person =
-        commands.spawn((ActorId(id), Npc::from_definition(def), Whereabouts::AsPlaced));
-    if let Some(species) = content.species.0.iter().position(|kind| kind.npc == Some(id)) {
-        person.insert(Shape(species as u32));
-    }
-    let person = person.id();
+    let person =
+        commands.spawn((ActorId(id), Npc::from_definition(def), Whereabouts::AsPlaced)).id();
     if let Some(template) = &def.character {
         recruit::companion(commands, person, template, content, rng);
     }
@@ -216,10 +212,7 @@ pub struct GreetsOnArrival;
 /// place there (retail `RestoreNpcMonster`): a body of the species that is
 /// theirs, at the spot named, once that body is loaded.
 pub(super) fn station(
-    posted: Query<
-        (Entity, &Whereabouts, &Shape, Has<GreetsOnArrival>),
-        (With<ActorId>, Without<Embodied>),
-    >,
+    posted: Query<(Entity, &ActorId, &Whereabouts, Has<GreetsOnArrival>), Without<Embodied>>,
     people: People,
     level: Single<(
         Entity,
@@ -236,13 +229,13 @@ pub(super) fn station(
 ) {
     let (root, played, navigation, mut handles) = level.into_inner();
     let Some(definition) = definitions.get(&played.definition) else { return };
-    for (person, whereabouts, &Shape(species), greets) in &posted {
+    for (person, &ActorId(id), whereabouts, greets) in &posted {
         let Whereabouts::Posted { map, spot } = whereabouts else { continue };
         if *map != played.path || people.member(person).is_some() {
             continue;
         }
         let Some(feet) = definition.spot(spot) else { continue };
-        let kind = &content.species.0[species as usize];
+        let Some((species, kind)) = content.species.for_npc(id) else { continue };
         handles
             .0
             .entry(species)

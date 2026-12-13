@@ -1,7 +1,7 @@
 //! People who join the party and leave it. One who can join is, in the
 //! party, a character like any other: their companion self, made with them
 //! and set aside until they take a seat.
-use super::{ActorId, CompanionOf, Npc, People, Shape, Whereabouts};
+use super::{ActorId, CompanionOf, Npc, People, Whereabouts};
 use crate::game::world::level::InPlay;
 use crate::{
     content::{items::ItemId, npcs::NpcCharacter},
@@ -178,7 +178,7 @@ impl Recruiter<'_, '_> {
 pub fn dismiss(
     In((person, stands)): In<(Entity, bool)>,
     party: Single<(&PartyRoster, &Position, &PartyBody), With<Party>>,
-    persons: Query<(&ActorId, Option<&Shape>), With<Npc>>,
+    persons: Query<&ActorId, With<Npc>>,
     people: People,
     companions: Query<(&Vitals, &Conditions)>,
     (held, cursed): (Items, Query<&Cursed>),
@@ -196,15 +196,15 @@ pub fn dismiss(
     let Some(companion) = people.companion(person).filter(|member| roster.contains(member)) else {
         return false;
     };
-    let (id, shape) = persons.get(person).expect("a person");
+    let &ActorId(id) = persons.get(person).expect("a person");
     // One with no body of a species has none to walk away in.
-    let Some(&Shape(species)) = shape else { return false };
+    let Some((species, kind)) = content.species.for_npc(id) else { return false };
     let (v, conditions) = companions.get(companion).expect("a companion has a body");
     let (root, navigation, handles) = *level;
     let Some(shape) = handles.get(species, &body_assets) else { return false };
     let feet = PartyBody::feet(at)
         + Quat::from_rotation_y(facing.yaw + std::f32::consts::FRAC_PI_4) * Vec3::NEG_Z * 2.0;
-    let wanted = content.npcs[id.0].character.as_ref().map(|t| &t.wanted);
+    let wanted = content.npcs[id].character.as_ref().map(|t| &t.wanted);
     // They want what is on their list; an omnigun on it is any omnigun.
     let omnigun = |id| content.items[id].kind == crate::content::items::ItemKind::OMNIGUN;
     let wants = |item: crate::content::items::ItemId| {
@@ -224,7 +224,6 @@ pub fn dismiss(
     // Their seat is given up, and their companion self is set aside.
     commands.entity(companion).remove::<PartyMember>().insert(Disabled);
     if stands && !v.is_dead() {
-        let kind = &content.species[species];
         let mut kept = Newborn::rolled(species, (feet, facing.yaw), (kind, shape), &mut rng);
         kept.conditions = conditions.clone();
         // One out cold with spent stamina stands as spent as they were.

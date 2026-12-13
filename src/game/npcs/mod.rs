@@ -73,10 +73,6 @@ pub enum Whereabouts {
     Killed,
 }
 
-/// The species a person's body is of.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shape(pub u32);
-
 /// A person whose body dies is dead for good; one summoned was never
 /// theirs.
 fn body_killed(

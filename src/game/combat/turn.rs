@@ -172,8 +172,7 @@ pub(super) fn accept(
     let surprised = battle.opening.take().is_some();
     round.pace = if surprised { None } else { battle.party_pace };
     round.attacked = false;
-    round.playing = true;
-    round.moment = 0;
+    round.moment = Some(0);
     for &actor in combatants.map_or(&[][..], super::Combatants::entities) {
         let mut actor_commands = commands.entity(actor);
         actor_commands.remove::<RoundsFacts>();
