@@ -27,7 +27,7 @@ use bevy::prelude::*;
 pub fn plugin(app: &mut App) {
     // The spells laid on a body are set aside with it.
     crate::game::world::aside::follows::<spells::LaidOn>(app);
-    app.add_plugins((fitness::plugin, time::plugin, armour::plugin, arm::plugin))
+    app.add_plugins((fitness::plugin, time::plugin, arm::plugin))
         .add_observer(spells::age)
         .add_observer(spells::age_the_woken)
         .add_message::<crate::game::characters::Improved>()

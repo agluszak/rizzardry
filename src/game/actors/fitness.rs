@@ -63,7 +63,7 @@ pub(super) fn plugin(app: &mut App) {
             figures::skills,
             figures::spell_points,
             figures::maxima,
-            (figures::resistances, figures::reduction, figures::mending),
+            figures::defenses,
             figures::initiative,
             (judge, super::time::let_go),
         )

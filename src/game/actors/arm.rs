@@ -495,7 +495,7 @@ pub fn plugin(app: &mut App) {
         write_hands
             .in_set(super::Written)
             .after(super::figures::skills)
-            .before(super::figures::mending),
+            .before(super::figures::defenses),
     );
 }
 

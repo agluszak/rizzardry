@@ -14,14 +14,12 @@ use enum_map::{Enum, EnumMap};
 use serde::Deserialize;
 
 use super::sources::{Abilities, Nature, Traits};
-use super::spells::Laid;
 use super::{Attributes, Skills, fatigue};
 use crate::content::characters::{Attribute, BodyPart, Race, Skill};
 use crate::content::items::AttackMode;
 use crate::game::characters::{Calling, Condition, Conditions, Vitals, skill_available};
-use crate::game::combat::turn::Waited;
 use crate::game::inventory::EquipSlot;
-use crate::game::items::{Burden, Items};
+use crate::game::items::Burden;
 
 /// A part of an actor's armour, as the character screen lists them.
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,99 +151,79 @@ fn about(vitals: &Vitals, conditions: &Conditions) -> bool {
 const WORN: [ArmourPart; 2] = [ArmourPart::Shield, ArmourPart::MagicItems];
 
 /// Build the sheet breakdown and the combat totals from the same inputs.
-fn protection(
-    mut actors: Query<(
-        Entity,
-        (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, Option<&Burden>),
-        (&Vitals, &Conditions, &Traits),
-        Has<Waited>,
-        (&mut ArmourParts, &mut HitPlaces, &mut Armour),
-    )>,
-    items: Items,
-    laid: Laid,
+pub(super) fn protection<'a>(
+    (attributes, skills, trained, nature, burden): (
+        &Attributes,
+        &Skills,
+        Option<(&Calling, &Abilities)>,
+        &Nature,
+        Option<&Burden>,
+    ),
+    (vitals, conditions, traits, waited): (&Vitals, &Conditions, &Traits, bool),
+    (mut parts, mut places, mut armour): (Mut<ArmourParts>, Mut<HitPlaces>, Mut<Armour>),
+    worn: impl Fn(EquipSlot) -> Option<&'a crate::content::items::ItemDefinition>,
+    spells: &super::spells::Bonus,
 ) {
-    for (
-        actor,
-        (attributes, skills, trained, nature, burden),
-        (vitals, conditions, traits),
-        waited,
-        (mut parts, mut places, mut armour),
-    ) in &mut actors
-    {
-        let spells = laid.for_actor(actor);
-        let mut now = ArmourParts::default();
-        now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
-        if let Some((calling, abilities)) = trained {
-            let speed = attributes[Attribute::Speed];
-            now.0[ArmourPart::Speed] = i32::from(speed >= 80) + i32::from(speed >= 90)
-                - i32::from(speed < 20)
-                - i32::from(speed < 10);
-            now.0[ArmourPart::Stealth] = skills[Skill::Stealth] as i32 / 10;
-            if skill_available(calling, abilities, Skill::Reflextion) {
-                now.0[ArmourPart::Reflextion] = skills[Skill::Reflextion] as i32 / 20 + 1;
-            }
+    let mut now = ArmourParts::default();
+    now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
+    if let Some((calling, abilities)) = trained {
+        let speed = attributes[Attribute::Speed];
+        now.0[ArmourPart::Speed] = i32::from(speed >= 80) + i32::from(speed >= 90)
+            - i32::from(speed < 20)
+            - i32::from(speed < 10);
+        now.0[ArmourPart::Stealth] = skills[Skill::Stealth] as i32 / 10;
+        if skill_available(calling, abilities, Skill::Reflextion) {
+            now.0[ArmourPart::Reflextion] = skills[Skill::Reflextion] as i32 / 20 + 1;
         }
-        let about = about(vitals, conditions);
-        let mut shield = 0;
-        for protection in GUARDING.into_iter().filter_map(|slot| items.worn_definition(actor, slot))
-        {
-            if protection.class == crate::content::items::EquipClass::Shield {
-                shield += protection.armor_class_bonus;
-            } else {
-                now.0[ArmourPart::MagicItems] += protection.armor_class_bonus;
-            }
-        }
-        if shield > 0 && about {
-            let skill = skills[Skill::Shield] as i32;
-            let limit = if waited { shield * 3 / 2 } else { shield };
-            shield += (skill / if waited { 15 } else { 25 }).min(limit);
-        }
-        now.0[ArmourPart::Shield] = shield;
-        now.0[ArmourPart::MagicSpells] = spells.armour;
-        now.0[ArmourPart::VsPenetration] = spells.penetration;
-        now.0[ArmourPart::Conditions] = conditions.armour();
-        now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
-        let tired = fatigue(vitals.stamina.spent_percent()) / 10;
-        now.0[ArmourPart::Fatigue] = if nature.fatigue_guards { tired } else { -tired };
-        now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
-
-        let counts = |part| part != ArmourPart::VsPenetration && (about || WORN.contains(&part));
-        let sum: i32 = now.0.iter().filter(|&(part, _)| counts(part)).map(|(_, value)| value).sum();
-        let unseated = conditions.unseats(traits.0);
-        let total = if unseated { sum.min(-5) } else { sum };
-        let pierced = if about { spells.penetration } else { 0 };
-        let mut weighed = 0;
-        for i in 0..places.places.len() {
-            let place = places.places[i];
-            let cover = if let Some(part) = place.part {
-                BODY.iter()
-                    .find(|row| row.part == part)
-                    .and_then(|row| items.worn_definition(actor, row.slot))
-                    .map_or(0, |protection| protection.armor_class_bonus)
-            } else {
-                place.cover
-            };
-            if cover != place.cover {
-                places.places[i].cover = cover;
-            }
-            weighed += place.chance as i32 * (total + pierced + cover);
-        }
-        let average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
-        armour.set_if_neq(Armour { total, pierced, average });
-        parts.set_if_neq(now);
     }
-}
+    let about = about(vitals, conditions);
+    let mut shield = 0;
+    for protection in GUARDING.into_iter().filter_map(&worn) {
+        if protection.class == crate::content::items::EquipClass::Shield {
+            shield += protection.armor_class_bonus;
+        } else {
+            now.0[ArmourPart::MagicItems] += protection.armor_class_bonus;
+        }
+    }
+    if shield > 0 && about {
+        let skill = skills[Skill::Shield] as i32;
+        let limit = if waited { shield * 3 / 2 } else { shield };
+        shield += (skill / if waited { 15 } else { 25 }).min(limit);
+    }
+    now.0[ArmourPart::Shield] = shield;
+    now.0[ArmourPart::MagicSpells] = spells.armour;
+    now.0[ArmourPart::VsPenetration] = spells.penetration;
+    now.0[ArmourPart::Conditions] = conditions.armour();
+    now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
+    let tired = fatigue(vitals.stamina.spent_percent()) / 10;
+    now.0[ArmourPart::Fatigue] = if nature.fatigue_guards { tired } else { -tired };
+    now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
 
-pub(super) fn plugin(app: &mut App) {
-    app.add_systems(
-        super::Settle,
-        protection
-            .in_set(super::Written)
-            .after(super::figures::skills)
-            .before(super::figures::mending),
-    );
+    let counts = |part| part != ArmourPart::VsPenetration && (about || WORN.contains(&part));
+    let sum: i32 = now.0.iter().filter(|&(part, _)| counts(part)).map(|(_, value)| value).sum();
+    let unseated = conditions.unseats(traits.0);
+    let total = if unseated { sum.min(-5) } else { sum };
+    let pierced = if about { spells.penetration } else { 0 };
+    let mut weighed = 0;
+    for i in 0..places.places.len() {
+        let place = places.places[i];
+        let cover = if let Some(part) = place.part {
+            BODY.iter()
+                .find(|row| row.part == part)
+                .and_then(|row| worn(row.slot))
+                .map_or(0, |protection| protection.armor_class_bonus)
+        } else {
+            place.cover
+        };
+        if cover != place.cover {
+            places.places[i].cover = cover;
+        }
+        weighed += place.chance as i32 * (total + pierced + cover);
+    }
+    let average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
+    armour.set_if_neq(Armour { total, pierced, average });
+    parts.set_if_neq(now);
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
