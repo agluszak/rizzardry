@@ -8,6 +8,7 @@
 //! from has changed, and the markers below come and go. Rules filter on the markers, and react to their coming
 //! and going.
 
+use super::mark;
 use bevy::prelude::*;
 
 use super::figures;
@@ -138,19 +139,6 @@ fn judge(
         let mut body = commands.entity(body);
         mark::<CanAct>(&mut body, acts, fit(Condition::Turncoat));
         mark::<CanFight>(&mut body, fights, fit(Condition::Asleep));
-    }
-}
-
-/// The marker is on the body exactly while it should be.
-pub(super) fn mark<M: Component + Default>(body: &mut EntityCommands, has: bool, should: bool) {
-    match (has, should) {
-        (false, true) => {
-            body.insert(M::default());
-        }
-        (true, false) => {
-            body.remove::<M>();
-        }
-        _ => {}
     }
 }
 

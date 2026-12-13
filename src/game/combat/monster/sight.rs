@@ -109,19 +109,6 @@ pub struct InPartyView;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Reinforces;
 
-/// Puts a marker on or takes it off, as it now holds or not.
-fn mark<M: Component + Default>(commands: &mut Commands, body: Entity, (now, was): (bool, bool)) {
-    match (now, was) {
-        (true, false) => {
-            commands.entity(body).insert(M::default());
-        }
-        (false, true) => {
-            commands.entity(body).remove::<M>();
-        }
-        _ => {}
-    }
-}
-
 /// What each living monster makes out of the party, and whether the party
 /// has it in view, follow where they stand.
 pub fn look(
@@ -133,9 +120,13 @@ pub fn look(
     for (monster, vitals, made_out, in_view) in &monsters {
         let alive = !vitals.is_dead();
         let now = alive && eyesight.sees_hidden(monster, eyesight.party.0, hidden);
-        mark::<MakesOutParty>(&mut commands, monster, (now, made_out));
-        let now = alive && eyesight.in_party_view(monster);
-        mark::<InPartyView>(&mut commands, monster, (now, in_view));
+        let mut actor = commands.entity(monster);
+        crate::game::actors::mark::<MakesOutParty>(&mut actor, made_out, now);
+        crate::game::actors::mark::<InPartyView>(
+            &mut actor,
+            in_view,
+            alive && eyesight.in_party_view(monster),
+        );
     }
 }
 
@@ -170,6 +161,6 @@ pub fn reinforce(
                 let between = feet.distance(places.of(hostile).feet);
                 between + gap < theirs * REINFORCEMENT_SLACK && (gap < theirs || between < theirs)
             });
-        mark::<Reinforces>(&mut commands, monster, (now, was));
+        crate::game::actors::mark::<Reinforces>(&mut commands.entity(monster), was, now);
     }
 }

@@ -38,3 +38,16 @@ pub fn plugin(app: &mut App) {
         .add_observer(spells::lift_from_the_dead)
         .add_observer(spells::end_fight);
 }
+
+/// The marker is on the body exactly while it should be.
+pub(crate) fn mark<M: Component + Default>(body: &mut EntityCommands, has: bool, should: bool) {
+    match (has, should) {
+        (false, true) => {
+            body.insert(M::default());
+        }
+        (true, false) => {
+            body.remove::<M>();
+        }
+        _ => {}
+    }
+}

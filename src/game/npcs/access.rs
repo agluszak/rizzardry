@@ -118,7 +118,7 @@ pub struct Scripts<'w, 's> {
 impl Scripts<'_, '_> {
     pub fn get(&self, actor: Entity) -> Option<&DialogueScript> {
         let (id, alias) = self.names.get(actor).ok()?;
-        self.scripts
-            .get(alias.map(|alias| &alias.script).or_else(|| self.assets.scripts.get(&id.0))?)
+        let handles = if alias.is_some() { &self.assets.renamed } else { &self.assets.scripts };
+        self.scripts.get(handles.get(&id.0)?)
     }
 }

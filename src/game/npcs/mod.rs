@@ -163,10 +163,7 @@ pub struct NpcAssets {
 /// The name the story has given someone in place of their own; their lines
 /// and voice are that name's.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Alias {
-    pub name: &'static str,
-    pub script: Handle<DialogueScript>,
-}
+pub struct Alias(pub &'static str);
 /// The NPCs with names of their own have been made, as the first level is
 /// entered.
 #[derive(Resource)]

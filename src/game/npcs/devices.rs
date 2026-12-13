@@ -27,7 +27,6 @@ use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
 use crate::game::items::{Items, Lose, Place, Put, make};
 use crate::game::magic::power;
-use crate::game::party::damage_member;
 use crate::game::party::roster::PartyMember;
 use crate::game::party::roster::PartyRoster;
 use crate::game::rng::GameRng;
@@ -325,7 +324,13 @@ pub(super) fn shoots(
         }
         let rolled = rng.roll(dice);
         if rolled > 0 {
-            damage_member(struck, &mut vitals, rolled, &mut magic.p1(), &mut damage);
+            crate::game::hits::hurt(
+                struck,
+                &mut vitals,
+                rolled,
+                None,
+                (&mut magic.p1(), &mut damage),
+            );
         }
     }
 }

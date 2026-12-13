@@ -1118,9 +1118,9 @@ pub(super) fn befalls_someone(
         PersonAct::Renamed(kind) => {
             if let Some((actor, _)) = of_kind(kind, &people)
                 && let Some(name) = alias_of(i32::from(*kind))
-                && let Some(script) = assets.renamed.get(&people.get(actor)?.id.0)
+                && assets.renamed.contains_key(&people.get(actor)?.id.0)
             {
-                commands.entity(actor).insert(Alias { name, script: script.clone() });
+                commands.entity(actor).insert(Alias(name));
             }
         }
         // Whatever the one spoken with was saying, they say this instead.

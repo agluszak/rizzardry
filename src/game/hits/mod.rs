@@ -91,6 +91,26 @@ pub struct Damaged {
     pub died: bool,
 }
 
+/// Direct damage from a blow, hazard or poison: the same shield and actual
+/// loss are used for gameplay and the damage notification.
+pub(crate) fn hurt(
+    body: Entity,
+    vitals: &mut crate::game::characters::Vitals,
+    amount: u32,
+    by: Option<Entity>,
+    (laying, damage): (&mut crate::game::actors::Laying, &mut MessageWriter<Damaged>),
+) -> u32 {
+    let lost = vitals.hurt(laying.absorb(body, amount), by);
+    tell_damage(damage, body, lost, vitals.is_dead());
+    lost
+}
+
+fn tell_damage(damage: &mut MessageWriter<Damaged>, body: Entity, amount: u32, died: bool) {
+    if amount > 0 {
+        damage.write(Damaged { body, amount, died });
+    }
+}
+
 /// Something done to others, on its way to them: what lands on each, who
 /// it has yet to reach, and what it has done so far.
 #[derive(Component, Clone, Debug)]

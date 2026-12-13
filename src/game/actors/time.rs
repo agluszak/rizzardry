@@ -259,10 +259,7 @@ fn bite(
         if amount == 0 {
             continue;
         }
-        let lost = vitals.hurt(laying.absorb(entity, amount), None);
-        if lost > 0 {
-            damaged.write(Damaged { body: entity, amount: lost, died: vitals.is_dead() });
-        }
+        crate::game::hits::hurt(entity, &mut vitals, amount, None, (&mut laying, &mut damaged));
     }
 }
 

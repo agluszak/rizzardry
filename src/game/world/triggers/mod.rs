@@ -751,13 +751,7 @@ fn hurt_party(
         }
         let rolled = rng.roll(hurt.0);
         if rolled > 0 {
-            crate::game::party::damage_member(
-                entity,
-                &mut member,
-                rolled,
-                &mut laying,
-                &mut damage,
-            );
+            crate::game::hits::hurt(entity, &mut member, rolled, None, (&mut laying, &mut damage));
         }
     }
 }

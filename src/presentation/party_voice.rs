@@ -5,10 +5,9 @@ use super::{
 };
 use crate::game::world::level::InPlay;
 use crate::{
-    content::{npcs::DialogueScript, ui::TextTable},
+    content::ui::TextTable,
     game::{
         characters::{Condition, Gender, Vitals},
-        npcs::NpcAssets,
         party::roster::PartyRoster,
         world::{interaction::LockNews, level::Destination},
     },
@@ -379,7 +378,7 @@ pub(super) fn play_device_remarks(
     assets: Res<AssetServer>,
     audio: Res<Assets<AudioSource>>,
     tables: Res<Assets<TextTable>>,
-    scripts: Res<Assets<DialogueScript>>,
+    scripts: crate::game::npcs::access::Scripts,
     mut pending: Query<(Entity, &mut PendingRemark)>,
     roster: Option<Single<&PartyRoster>>,
     members: Query<
@@ -390,12 +389,8 @@ pub(super) fn play_device_remarks(
         ),
         With<crate::game::actors::CanFight>,
     >,
-    (people, catalogs, npc_scripts, aliases): (
-        crate::game::npcs::People,
-        Res<crate::game::data::Catalogs>,
-        Res<NpcAssets>,
-        Query<&crate::game::npcs::Alias>,
-    ),
+    people: crate::game::npcs::People,
+    catalogs: Res<crate::game::data::Catalogs>,
     speaking: Query<(), With<PlayingRemark>>,
     #[cfg(feature = "dev")] clips: Query<(), With<crate::dev::TestSpeech>>,
     conversations: Query<
@@ -456,14 +451,10 @@ pub(super) fn play_device_remarks(
         if !audio.contains(sound) {
             continue;
         }
-        let quote = if let Some(npc) = npc {
-            people
-                .person(actor)
-                .and_then(|person| aliases.get(person).ok())
-                .map(|alias| &alias.script)
-                .or_else(|| npc_scripts.scripts.get(&npc))
-                .and_then(|script| scripts.get(script))
-                .and_then(|script| script.quotes.get(usize::from(event)))
+        let quote = if let Some(person) = people.person(actor) {
+            scripts
+                .get(person)
+                .and_then(|script| script.quotes.get(event as usize))
                 .and_then(|quote| quote.text.first().map(AsRef::as_ref))
         } else if let Some(quotes) = &remark.quotes {
             let table = tables.get(quotes);

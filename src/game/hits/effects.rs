@@ -146,25 +146,24 @@ fn land_row(
     let kind = spec.kind;
     let nothing = Effect::Nothing { victim };
     let effect = match kind {
-        K::Harm | K::Sap | K::Slay => {
-            let by = strike.by;
-            let lost = match kind {
-                K::Harm => {
-                    // Lifesteal uses the harm before Guardian Angel absorbs it.
-                    report.harm += magnitude.min(vitals.health.current);
-                    let lost = vitals.hurt(laying.absorb(victim, magnitude), by);
-                    if lost > 0 && !vitals.is_dead() {
-                        conditions.wake_on_hit(a[Attribute::Senses], &mut rng);
-                    }
-                    lost
-                }
-                K::Sap => vitals.drain_health(&mut conditions, &mut drained, magnitude, by),
-                _ => vitals.slay(by),
-            };
-            if lost > 0 {
-                damaged.write(Damaged { body: victim, amount: lost, died: vitals.is_dead() });
+        K::Harm => {
+            // Lifesteal uses the harm before Guardian Angel absorbs it.
+            report.harm += magnitude.min(vitals.health.current);
+            let amount =
+                super::hurt(victim, &mut vitals, magnitude, strike.by, (&mut laying, &mut damaged));
+            if amount > 0 && !vitals.is_dead() {
+                conditions.wake_on_hit(a[Attribute::Senses], &mut rng);
             }
-            Effect::Damaged { victim, amount: lost }
+            Effect::Damaged { victim, amount }
+        }
+        K::Sap | K::Slay => {
+            let amount = if kind == K::Sap {
+                vitals.drain_health(&mut conditions, &mut drained, magnitude, strike.by)
+            } else {
+                vitals.slay(strike.by)
+            };
+            super::tell_damage(&mut damaged, victim, amount, vitals.is_dead());
+            Effect::Damaged { victim, amount }
         }
         K::Tire => Effect::Tired { victim, amount: vitals.tire(magnitude) },
         K::Heal => {
