@@ -393,14 +393,6 @@ pub fn resized(current: u32, old: u32, new: u32) -> u32 {
     (current + new).max(old) - old
 }
 
-/// What disease did to a member ([`Vitals::sicken`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sickness {
-    Condition(Condition),
-    Weakened(Attribute),
-    Health(u32),
-    Stamina(u32),
-}
 /// The highest total level (retail `RecalculateCharacterDerivedStats`
 /// clamps the total and each profession's level to it).
 pub const MAX_LEVEL: u8 = 50;
@@ -901,6 +893,7 @@ impl Vitals {
     /// `GameTurnsPassedChar`): a roll under the minutes out of ten times
     /// Vitality strikes one of four ways. Retail draws its condition from
     /// five but names a sixth, Paralyzed, that the draw never reaches.
+    /// Returns only an inflicted condition; permanent losses are applied here.
     pub fn sicken(
         &mut self,
         conditions: &mut Conditions,
@@ -911,7 +904,7 @@ impl Vitals {
         vitality: u32,
         minutes: u32,
         rng: &mut GameRng,
-    ) -> Option<Sickness> {
+    ) -> Option<Condition> {
         if !conditions.has(Condition::Diseased) || rng.below(vitality * 10) >= minutes {
             return None;
         }
@@ -925,7 +918,7 @@ impl Vitals {
                     Condition::Insane,
                 ][rng.below(5) as usize];
                 conditions.afflict(condition, Lasting::Indefinite);
-                Some(Sickness::Condition(condition))
+                Some(condition)
             }
             // A point is lost for good; the maxima follow as figures do.
             1 => {
@@ -935,33 +928,26 @@ impl Vitals {
                     return None;
                 }
                 abilities.0[attribute] -= 1;
-                Some(Sickness::Weakened(attribute))
+                None
             }
             // The most health or stamina wastes, and what is left with it,
             // though never the last of it.
-            2 => {
-                if self.health.max < 5 {
+            kind => {
+                let (pool, drained) = if kind == 2 {
+                    (&mut self.health, &mut drained.health)
+                } else {
+                    (&mut self.stamina, &mut drained.stamina)
+                };
+                if pool.max < 5 {
                     return None;
                 }
                 let loss = rng.below(4) + 1;
-                drained.health += loss;
-                self.health.max -= loss;
-                if self.health.current > 1 {
-                    self.health.current -= loss.min(self.health.current - 1);
+                *drained += loss;
+                pool.max -= loss;
+                if pool.current > 1 {
+                    pool.current -= loss.min(pool.current - 1);
                 }
-                Some(Sickness::Health(loss))
-            }
-            _ => {
-                if self.stamina.max < 5 {
-                    return None;
-                }
-                let loss = rng.below(4) + 1;
-                drained.stamina += loss;
-                self.stamina.max -= loss;
-                if self.stamina.current > 1 {
-                    self.stamina.current -= loss.min(self.stamina.current - 1);
-                }
-                Some(Sickness::Stamina(loss))
+                None
             }
         }
     }

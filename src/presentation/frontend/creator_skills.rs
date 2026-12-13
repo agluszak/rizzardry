@@ -58,7 +58,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
                 buttons.clone(),
                 Vec2::new(x, 1.),
                 frame,
-                Action::Skill(skill, up),
+                Action::Allocate(crate::game::characters::draft::Allotment::Skill(skill), up),
             );
         }
     }

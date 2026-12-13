@@ -69,8 +69,8 @@ pub(super) fn load_magic_view_art(mut commands: Commands, assets: Res<AssetServe
     commands.insert_resource(MagicViewArt {
         spell_panels: sheet("spell casting/magicbottomnew"),
         realm_buttons: sheet("spell casting/realmhighlightnew"),
-        realms: ["fire", "water", "air", "earth", "mental", "divine"]
-            .map(|realm| sheet(&format!("spell casting/{realm}_realm"))),
+        realms: crate::presentation::screen_art::REALM_ART
+            .map(|(name, ..)| crate::presentation::screen_art::realm_icon(&assets, name)),
         pips: sheet("spell casting/powerbuttons"),
         cancel: sheet("main interface/confirmation_buttons"),
         scroll: sheet("main interface/main_scroll"),
@@ -206,10 +206,6 @@ const REALM_BUTTONS: [(Vec2, f32, f32, Vec2, bool); 6] = [
     (Vec2::new(53.0, 415.0), 53.0, 55.0, Vec2::new(108.0, 417.0), false),
     (Vec2::new(136.0, 415.0), 156.0, 55.0, Vec2::new(138.0, 417.0), true),
 ];
-/// Each realm icon's resting frame (retail `g_spell_realm_animations`).
-const REALM_FRAMES: [usize; 6] = [3, 8, 8, 1, 14, 11];
-/// The chosen realm's icon cycles through this many frames, 50 ms each.
-const REALM_CYCLES: [usize; 6] = [22, 18, 14, 21, 16, 24];
 /// Power pips: rect top-left and size (`MGSSpellCasting.cpp:176-215`).
 const PIPS: [(Vec2, f32); 9] = [
     (Vec2::new(476.0, 360.0), 15.0),
@@ -418,7 +414,12 @@ fn spawn_view(
                 ),
                 ChildOf(root),
             ));
-            let icon = picture(commands, &art.realms[i], REALM_FRAMES[i], icon);
+            let icon = picture(
+                commands,
+                &art.realms[i],
+                crate::presentation::screen_art::REALM_ART[i].1,
+                icon,
+            );
             commands.entity(icon).insert(RealmIcon(realm));
         }
         for pip in 0..9u32 {
@@ -742,12 +743,8 @@ pub(super) fn draw_magic_view(
         }
         let step = (time.elapsed_secs() / 0.05) as usize;
         for (icon, mut picture) in &mut icons {
-            let index = icon.0 as usize;
-            let frame = if *realm == Some(icon.0) {
-                step % REALM_CYCLES[index]
-            } else {
-                REALM_FRAMES[index]
-            };
+            let (_, rest, cycle) = crate::presentation::screen_art::REALM_ART[icon.0 as usize];
+            let frame = if *realm == Some(icon.0) { step % cycle } else { rest };
             if picture.frame != frame {
                 picture.frame = frame;
             }

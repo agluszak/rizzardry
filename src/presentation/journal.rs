@@ -51,8 +51,6 @@ enum Choice {
 fn chosen(mut world: bevy::ecs::world::DeferredWorld, context: bevy::ecs::lifecycle::HookContext) {
     world.commands().entity(context.entity).observe(activate);
 }
-#[derive(Message)]
-pub struct OpenJournal;
 #[derive(InputAction)]
 #[action_output(bool)]
 struct Close;
@@ -64,18 +62,9 @@ struct Previous;
 struct Next;
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<OpenJournal>()
-        .add_input_context::<Journal>()
-        .add_systems(Update, (request, refresh).chain())
+    app.add_input_context::<Journal>()
+        .add_systems(Update, refresh)
         .add_systems(OnEnter(Screen::Journal), enter);
-}
-fn request(
-    mut requests: MessageReader<OpenJournal>,
-    mut state: ParamSet<(super::screen::WorldInput, ResMut<NextState<Screen>>)>,
-) {
-    if requests.read().count() > 0 && state.p0().free() {
-        state.p1().set(Screen::Journal);
-    }
 }
 fn enter(mut commands: Commands, assets: Res<AssetServer>, mut focus: ResMut<InputFocus>) {
     let view = (Journal::default(), RestoreFocus(focus.get()));

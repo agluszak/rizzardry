@@ -16,7 +16,7 @@ use crate::game::party::Order;
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::PartyRoster;
 use crate::presentation::notices::{TextLog, VISIBLE_LINES};
-use crate::presentation::screen::Screen;
+use crate::presentation::screen::{OpenWorldView, Screen};
 
 #[derive(Component, Clone, Default)]
 pub struct MainScreenKeys;
@@ -26,10 +26,10 @@ pub struct MainScreenKeys;
 struct FocusHud;
 #[derive(InputAction)]
 #[action_output(bool)]
-struct JournalKey;
+struct OpenView;
 #[derive(InputAction)]
 #[action_output(bool)]
-struct OptionsKey;
+struct InventoryKey;
 
 #[derive(InputAction)]
 #[action_output(bool)]
@@ -99,9 +99,7 @@ struct TextBoxKeyCommand(TextBoxCommand);
 /// The keys, held each frame once focus has been dispatched and before
 /// their bindings are read.
 pub(super) fn plugin(app: &mut App) {
-    app.add_message::<crate::presentation::journal::OpenJournal>()
-        .add_message::<crate::presentation::options::OpenOptions>()
-        .add_input_context::<MainScreenKeys>()
+    app.add_input_context::<MainScreenKeys>()
         .add_systems(Startup, spawn_main_screen_keys)
         .add_systems(
             PreUpdate,
@@ -136,13 +134,21 @@ fn spawn_main_screen_keys(mut commands: Commands) {
         bsn! { Action::<TextBoxKey>::new() TextBoxKeyCommand({command}) Bindings [ Binding(key) ] }
     })
     .collect();
+    let views: Vec<_> = [
+        (KeyCode::Tab, OpenWorldView::Automap),
+        (KeyCode::KeyJ, OpenWorldView::Journal),
+        (KeyCode::KeyO, OpenWorldView::Options),
+    ]
+    .into_iter()
+    .map(|(key, view)| bsn! { Action::<OpenView>::new() view Bindings [ Binding(key) ] })
+    .collect();
     let shift_backspace = Binding::Keyboard { key: KeyCode::Backspace, mod_keys: ModKeys::SHIFT };
     let shift_w = Binding::Keyboard { key: KeyCode::KeyW, mod_keys: ModKeys::SHIFT };
     commands.spawn_scene(bsn! {
         MainScreenKeys
         Actions<MainScreenKeys> [
-            Action::<JournalKey>::new() Bindings [ Binding(KeyCode::KeyJ) ]
-            -- Action::<OptionsKey>::new() Bindings [ Binding(KeyCode::KeyO) ]
+            {views}
+            -- Action::<InventoryKey>::new() Bindings [ Binding(KeyCode::KeyI) ]
             -- Action::<FocusHud>::new() Bindings [ Binding(KeyCode::F6) ]
             --
             Action::<CycleLayoutBack>::new()
@@ -186,8 +192,10 @@ fn spawn_main_screen_keys(mut commands: Commands) {
                 focus.set(target,bevy::input_focus::FocusCause::Navigated);visible.0=true;
             }
         })
-        on(|_: On<Start<JournalKey>>, mut open: MessageWriter<crate::presentation::journal::OpenJournal>| {open.write(crate::presentation::journal::OpenJournal);})
-        on(|_: On<Start<OptionsKey>>, mut open: MessageWriter<crate::presentation::options::OpenOptions>| {open.write(crate::presentation::options::OpenOptions);})
+        on(|key: On<Start<OpenView>>, views: Query<&OpenWorldView>, mut open: MessageWriter<OpenWorldView>| {
+            if let Ok(&view) = views.get(key.action) { open.write(view); }
+        })
+        on(|_: On<Start<InventoryKey>>, mut review: crate::presentation::inventory::OpenReview| review.open_selected())
         on(select_member)
         on(|_: On<Start<BeginRound>>, battle: Option<Res<Battle>>, mut round: MessageWriter<StartRound>| {
             if battle.is_some() {
@@ -213,33 +221,18 @@ fn spawn_main_screen_keys(mut commands: Commands) {
     });
 }
 
-/// Whether the world's shortcut keys may act: the party is in the world,
-/// entering no level, under no question, and no focused control owns the
-/// keyboard. Every world
-/// shortcut context is held by this one rule.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct WorldKeys<'w, 's> {
-    screen: Res<'w, State<Screen>>,
-    focus: Res<'w, bevy::input_focus::InputFocus>,
-    controls: Query<'w, 's, (), With<bevy::input_focus::tab_navigation::TabIndex>>,
-    freedom: crate::game::freedom::Freedom<'w, 's>,
-}
-
-impl WorldKeys<'_, '_> {
-    pub(crate) fn active(&self) -> bool {
-        *self.screen.get() == Screen::World
-            && self.freedom.undisturbed()
-            && !self.focus.get().is_some_and(|entity| self.controls.contains(entity))
-    }
-}
-
 /// The keys act while the party is in the world, under no other screen.
 fn hold_main_screen_keys(
     mut commands: Commands,
-    world_keys: WorldKeys,
+    screen: Res<State<Screen>>,
+    focus: Res<bevy::input_focus::InputFocus>,
+    controls: Query<(), With<bevy::input_focus::tab_navigation::TabIndex>>,
+    freedom: crate::game::freedom::Freedom,
     keys: Query<(Entity, &ContextActivity<MainScreenKeys>)>,
 ) {
-    let active = world_keys.active();
+    let active = *screen.get() == Screen::World
+        && freedom.undisturbed()
+        && !focus.get().is_some_and(|entity| controls.contains(entity));
     for (entity, activity) in &keys {
         if **activity != active {
             commands.entity(entity).insert(ContextActivity::<MainScreenKeys>::new(active));

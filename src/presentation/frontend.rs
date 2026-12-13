@@ -2,7 +2,7 @@
 //! (`game::characters::draft`); the creation root holds which they are, and
 //! they outlive it into the campaign they begin.
 use super::screen_art::{BitmapText, Picture, absolute, spawn_picture};
-use crate::content::characters::{Attribute, Gender, Profession, Race, Skill};
+use crate::content::characters::{Gender, Profession, Race};
 use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::creation::{PARTY_LIMIT, PLAYABLE_RACES, default_gender, identity};
@@ -255,8 +255,7 @@ enum Action {
     ResetSpells,
     Portrait(i32),
     PortraitGroup(i32),
-    Attribute(Attribute, bool),
-    Skill(Skill, bool),
+    Allocate(Allotment, bool),
 }
 
 #[derive(Component)]
@@ -730,23 +729,19 @@ fn activate(
                     identity.portrait = change(&identity.portrait, direction).into();
                     Ok(())
                 }
-                Action::Attribute(_, up) | Action::Skill(_, up) => {
-                    let (what, refusal) = match action {
-                        Action::Attribute(a, _) => (
-                            Allotment::Attribute(a),
-                            "Attribute minimum, allocation limit or point budget reached.",
-                        ),
-                        Action::Skill(s, _) => (
-                            Allotment::Skill(s),
-                            "Skills allow five allocated points each, within a pool of fifteen.",
-                        ),
-                        _ => unreachable!(),
-                    };
+                Action::Allocate(what, up) => {
                     if what.allowed(up, spent, (abilities, training, usable)) {
                         commands.trigger(Allot { draft, what, up });
                         Ok(())
                     } else {
-                        Err(refusal)
+                        Err(match what {
+                            Allotment::Attribute(_) => {
+                                "Attribute minimum, allocation limit or point budget reached."
+                            }
+                            Allotment::Skill(_) => {
+                                "Skills allow five allocated points each, within a pool of fifteen."
+                            }
+                        })
                     }
                 }
                 Action::ResetAttributes | Action::ResetSkills => {

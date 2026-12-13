@@ -161,17 +161,17 @@ pub(super) fn populate(
             label(&mut commands, root, &info.font, value, Vec2::new(x, y), width, true);
         }
         if let Some(realm) = spell.realm {
-            let name = ["fire", "water", "air", "earth", "mental", "divine"][realm as usize];
+            let (name, _, frames) = crate::presentation::screen_art::REALM_ART[realm as usize];
             let icon = spawn_picture(
                 &mut commands,
                 root,
-                assets.load(format!("retail://data/spell casting/{name}_realm.sti")),
+                crate::presentation::screen_art::realm_icon(&assets, name),
                 0,
                 Vec2::new(170., 104.),
             );
             commands.entity(icon).insert(RealmAnimation {
                 timer: Timer::from_seconds(0.05, TimerMode::Repeating),
-                frames: [22, 18, 14, 21, 16, 24][realm as usize],
+                frames,
             });
         }
         let names = spell

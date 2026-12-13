@@ -175,8 +175,7 @@ fn press(
     click: On<Activate>,
     buttons: Query<&Bank, Without<bevy::ui::InteractionDisabled>>,
     mut camp: MessageWriter<CampRequest>,
-    mut journal: MessageWriter<crate::presentation::journal::OpenJournal>,
-    mut options: MessageWriter<crate::presentation::options::OpenOptions>,
+    mut open: MessageWriter<crate::presentation::screen::OpenWorldView>,
     mut search: MessageWriter<ToggleSearch>,
     mut layout: ResMut<ScreenLayout>,
     mut orders: MessageWriter<crate::game::combat::GiveOrder>,
@@ -200,10 +199,10 @@ fn press(
             controls.write(crate::game::combat::CombatControl::RoundButton);
         }
         Bank::Journal => {
-            journal.write(crate::presentation::journal::OpenJournal);
+            open.write(crate::presentation::screen::OpenWorldView::Journal);
         }
         Bank::Options => {
-            options.write(crate::presentation::options::OpenOptions);
+            open.write(crate::presentation::screen::OpenWorldView::Options);
         }
         Bank::Camp => {
             camp.write(CampRequest);

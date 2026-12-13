@@ -13,7 +13,7 @@ use bevy::prelude::*;
 
 use super::{Abilities, Attributes, Drained, Laying, Level, Traits};
 use crate::content::characters::{Attribute, Trait};
-use crate::game::characters::{Calling, Condition, Conditions, Dead, Lasting, Sickness, Vitals};
+use crate::game::characters::{Calling, Condition, Conditions, Dead, Lasting, Vitals};
 use crate::game::combat::Combatant;
 use crate::game::hits::Damaged;
 use crate::game::magic::SpellPoints;
@@ -265,8 +265,7 @@ fn sicken(
     for (entity, mut vitals, mut conditions, mut abilities, mut drained, attributes, timed) in
         &mut trained
     {
-        if timed.pace(&span, &vitals, &conditions).is_none() || !conditions.has(Condition::Diseased)
-        {
+        if timed.pace(&span, &vitals, &conditions).is_none() {
             continue;
         }
         let vitality = attributes[Attribute::Vitality];
@@ -278,7 +277,7 @@ fn sicken(
             vitals.sicken(&mut conditions, (&mut base, &mut lost), vitality, minutes, &mut rng);
         abilities.set_if_neq(base);
         drained.set_if_neq(lost);
-        if struck == Some(Sickness::Condition(Condition::Slowed)) {
+        if struck == Some(Condition::Slowed) {
             laying.slow(entity, Lasting::Indefinite);
         }
     }

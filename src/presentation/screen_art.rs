@@ -8,6 +8,20 @@ use crate::content::ui::SpriteSheet;
 use crate::content::ui::TextTable;
 use crate::game::characters::{Race, Vitals};
 
+/// Retail realm icon files, resting frames, and cycle lengths, by Realm.
+pub(super) const REALM_ART: [(&str, usize, usize); 6] = [
+    ("fire", 3, 22),
+    ("water", 8, 18),
+    ("air", 8, 14),
+    ("earth", 1, 21),
+    ("mental", 14, 16),
+    ("divine", 11, 24),
+];
+
+pub(super) fn realm_icon(assets: &AssetServer, name: &str) -> Handle<SpriteSheet> {
+    assets.load(crate::content::paths::sheet(&format!("spell casting/{name}_realm")))
+}
+
 /// The two empty hand sprites used by the HUD and character review.
 fn empty_hands(race: Race) -> [&'static str; 2] {
     match race {

@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 
 use super::{MainScreenArt, layer};
-use crate::presentation::automap::OpenAutomap;
 use crate::presentation::party_view::PartyCamera;
+use crate::presentation::screen::OpenWorldView;
 use crate::presentation::screen_art::{absolute, picture};
 
 pub fn panel(art: &MainScreenArt) -> impl SceneList {
@@ -29,8 +29,8 @@ pub fn panel(art: &MainScreenArt) -> impl SceneList {
         -- @layer() RadarBlips
         -- @{rim} RadarRim UiTransform
         -- disc_area bevy::ui_widgets::Button bevy::input_focus::tab_navigation::TabIndex(0) crate::presentation::retail_controls::FocusRing
-        on(|_: On<Activate>, mut open: MessageWriter<OpenAutomap>| {
-                open.write(OpenAutomap);
+        on(|_: On<Activate>, mut open: MessageWriter<OpenWorldView>| {
+                open.write(OpenWorldView::Automap);
             })
     }
 }
@@ -53,59 +53,24 @@ pub(super) struct RadarBlip(Entity);
 #[relationship_target(relationship = RadarBlip, linked_spawn)]
 pub(super) struct RadarView(Entity);
 
-/// One class of radar blip's colours (retail `g_radar_blip_colors`); retail
-/// has two more classes (unseen, missile) not drawn yet.
-#[derive(Clone, Copy)]
-struct BlipColours {
-    /// More than 3 m below the party.
-    below: Color,
-    /// Within 3 m of the party's height.
-    level: Color,
-    /// More than 3 m above the party.
-    above: Color,
-}
-
-impl BlipColours {
-    /// The colour for a blip `height` metres above the party.
-    fn at(self, height: f32) -> Color {
-        match height {
-            h if h.abs() < 3.0 => self.level,
-            h if h > 0.0 => self.above,
-            _ => self.below,
-        }
-    }
-}
-
-const NEUTRAL_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.5, 0.5, 0.0),
-    level: Color::srgb(0.7, 0.7, 0.0),
-    above: Color::srgb(1.0, 1.0, 0.0),
-};
-const HOSTILE_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.5, 0.0, 0.0),
-    level: Color::srgb(0.7, 0.0, 0.0),
-    above: Color::srgb(1.0, 0.0, 0.0),
-};
-const FRIENDLY_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.0, 0.5, 0.0),
-    level: Color::srgb(0.0, 0.7, 0.0),
-    above: Color::srgb(0.0, 1.0, 0.0),
-};
-const ITEM_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.5, 0.5, 0.5),
-    level: Color::srgb(0.7, 0.7, 0.7),
-    above: Color::srgb(1.0, 1.0, 1.0),
-};
-
-/// A monster's blip class by its own stance (retail
-/// `g_radar_disposition_class`).
-fn blip_class(stance: Option<crate::game::world::hostility::Stance>) -> BlipColours {
+/// Retail's blip colours: the hue is the blip's class, and its height
+/// changes all channels' brightness by the same factor.
+fn blip_colour(stance: Option<crate::game::world::hostility::Stance>, height: f32) -> Color {
     use crate::game::world::hostility::Stance;
-    match stance.unwrap_or_default() {
-        Stance::Neutral => NEUTRAL_BLIPS,
-        Stance::Hostile => HOSTILE_BLIPS,
-        Stance::Friendly => FRIENDLY_BLIPS,
-    }
+    let [r, g, b] = match stance {
+        Some(Stance::Neutral) => [1., 1., 0.],
+        Some(Stance::Hostile) => [1., 0., 0.],
+        Some(Stance::Friendly) => [0., 1., 0.],
+        None => [1., 1., 1.],
+    };
+    let brightness = if height.abs() < 3.0 {
+        0.7
+    } else if height > 0.0 {
+        1.0
+    } else {
+        0.5
+    };
+    Color::srgb(r * brightness, g * brightness, b * brightness)
 }
 
 /// Pixels from the radar's centre to the party's radius.
@@ -295,9 +260,9 @@ pub fn update_radar(
             continue;
         }
         let delta = at.translation() - position.0;
-        let class = blip_class(allegiances.get(entity).ok().map(|side| sides.own(&side)));
+        let stance = allegiances.get(entity).map(|side| sides.own(&side)).unwrap_or_default();
         let at = blip_position(delta, body.yaw, false) - Vec2::ONE;
-        show(entity, at, class.at(delta.y));
+        show(entity, at, blip_colour(Some(stance), delta.y));
     }
     // Items: once the eye has had them in sight, within the far clip.
     for (entity, hidden, at, mut known) in &mut items {
@@ -318,7 +283,7 @@ pub fn update_radar(
         }
         // Retail makes a find's blip glow between `below` and `above`;
         // here it shows `above`.
-        let colour = if known.glow.is_some() { ITEM_BLIPS.above } else { ITEM_BLIPS.at(delta.y) };
+        let colour = if known.glow.is_some() { Color::WHITE } else { blip_colour(None, delta.y) };
         let at = blip_position(delta, body.yaw, true) - Vec2::ONE;
         show(entity, at, colour);
     }

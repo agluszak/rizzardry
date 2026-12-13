@@ -5,7 +5,7 @@ use crate::content::ui::SpriteSheet;
 use crate::game::actors::{
     Abilities, Armour, Attributes, HitPlaces, Nature, Resistances, UsableSkills,
 };
-use crate::game::characters::draft::{self, Allotted, Picked};
+use crate::game::characters::draft::{self, Allotment, Allotted, Picked};
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Training, Vitals};
 use crate::game::magic::SpellPoints;
@@ -249,7 +249,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
                 controls.clone(),
                 Vec2::new(x, y),
                 frame,
-                Action::Attribute(attribute, up),
+                Action::Allocate(Allotment::Attribute(attribute), up),
             );
         }
     }
@@ -286,23 +286,15 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
             ChildOf(parent),
         ));
     }
-    for (i, (realm, file, frame)) in [
-        (Realm::Fire, "fire", 3),
-        (Realm::Water, "water", 8),
-        (Realm::Air, "air", 8),
-        (Realm::Earth, "earth", 1),
-        (Realm::Mental, "mental", 14),
-        (Realm::Divine, "divine", 11),
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, (file, frame, _)) in crate::presentation::screen_art::REALM_ART.into_iter().enumerate()
     {
+        let realm = Realm::try_from(i as u8).unwrap();
         let x = 230. + (i / 2) as f32 * 63.;
         let y = 384. + (i % 2) as f32 * 26.;
         spawn_picture(
             commands,
             parent,
-            load(&format!("spell casting/{file}_realm")),
+            crate::presentation::screen_art::realm_icon(assets, file),
             frame,
             Vec2::new(x, y),
         );
@@ -663,19 +655,15 @@ pub(super) fn refresh(
     }
     for (entity, action, disabled) in &controls {
         let enabled = match *action {
-            Action::Attribute(attribute, true) => {
-                session.choices.complete() && allotted.may_raise_attribute(&abilities, attribute)
-            }
-            Action::Attribute(attribute, false) => {
-                session.choices.complete() && allotted.attributes[attribute] > 0
+            Action::Allocate(what, up) => {
+                (!matches!(what, Allotment::Attribute(_)) || session.choices.complete())
+                    && what.allowed(up, &allotted, (&abilities, &training, &usable))
             }
             Action::Page(Page::Skills) if session.mode.page() == Page::Magic => picks_left < picks,
             Action::Page(Page::Skills) => {
                 session.choices.complete() && allotted.attributes_done(&abilities)
             }
             Action::ResetAttributes => allotted.attributes.values().any(|&put| put > 0),
-            Action::Skill(skill, true) => allotted.may_raise_skill((&training, &usable), skill),
-            Action::Skill(skill, false) => allotted.skills[skill] > 0,
             Action::ResetSkills => allotted.skills.values().any(|&put| put > 0),
             Action::Page(Page::Review) => allotted.skills_done((&training, &usable)),
             Action::Finish => {

@@ -31,11 +31,11 @@ impl ScreenshotAndExit {
 pub fn open_automap(
     screen: Res<State<crate::presentation::screen::Screen>>,
     mut opened: Local<bool>,
-    mut open: MessageWriter<crate::presentation::automap::OpenAutomap>,
+    mut open: MessageWriter<crate::presentation::screen::OpenWorldView>,
 ) {
     *opened |= *screen.get() == crate::presentation::screen::Screen::Automap;
     if !*opened {
-        open.write(crate::presentation::automap::OpenAutomap);
+        open.write(crate::presentation::screen::OpenWorldView::Automap);
     }
 }
 

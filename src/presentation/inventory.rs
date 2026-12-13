@@ -236,8 +236,8 @@ pub fn load_inventory_art(mut commands: Commands, assets: Res<AssetServer>) {
         bronze: load("fonts/palettebronze.sti"),
         red: load("fonts/palettered.sti"),
         leveling_bar: load("review/leveling_bar.sti"),
-        realms: ["fire", "water", "air", "earth", "mental", "divine"]
-            .map(|realm| load(&format!("spell casting/{realm}_realm.sti"))),
+        realms: crate::presentation::screen_art::REALM_ART
+            .map(|(name, ..)| crate::presentation::screen_art::realm_icon(&assets, name)),
         info_dialog: load("dialogs/popup_monsterinfo.sti"),
         info_buttons: load("dialogs/popup_confirmationbuttons.sti"),
     });
@@ -248,44 +248,9 @@ pub fn load_inventory_art(mut commands: Commands, assets: Res<AssetServer>) {
 #[derive(Component, Clone, Default)]
 pub struct InventoryRoot;
 
-/// I opens the screen while the party is in the world.
-#[derive(Component, Clone, Default)]
-pub struct InventoryKey;
-
-#[derive(InputAction)]
-#[action_output(bool)]
-struct OpenInventory;
-
 #[derive(InputAction)]
 #[action_output(bool)]
 struct CloseInventory;
-
-pub fn spawn_inventory_key(mut commands: Commands) {
-    commands.spawn_scene(bsn! {
-        InventoryKey
-        Actions<InventoryKey> [
-            Action::<OpenInventory>::new()
-            Bindings [ Binding(KeyCode::KeyI) ]
-        ]
-        ContextActivity::<InventoryKey>::INACTIVE
-        on(open_with_key)
-    });
-}
-
-/// The key is held by the same rule as the other world shortcuts, so a
-/// question or a focused control owns the keyboard instead.
-fn hold_inventory_key(
-    mut commands: Commands,
-    world_keys: super::main_screen::keys::WorldKeys,
-    keys: Query<(Entity, &ContextActivity<InventoryKey>)>,
-) {
-    let active = world_keys.active();
-    for (entity, activity) in &keys {
-        if **activity != active {
-            commands.entity(entity).insert(ContextActivity::<InventoryKey>::new(active));
-        }
-    }
-}
 
 /// The one acceptance rule for opening a member's review, however it was
 /// asked for: the party is in the world, entering no level, under no
@@ -301,6 +266,13 @@ pub(crate) struct OpenReview<'w, 's> {
 }
 
 impl OpenReview<'_, '_> {
+    /// Open the currently selected member's review.
+    pub(super) fn open_selected(&mut self) {
+        if let Some(member) = self.selected.member(&self.roster) {
+            self.open(member);
+        }
+    }
+
     /// Open `member`'s review; whether it opens.
     pub(crate) fn open(&mut self, member: Entity) -> bool {
         if *self.screen.get() != Screen::World
@@ -313,17 +285,6 @@ impl OpenReview<'_, '_> {
         self.selected.set_if_neq(super::main_screen::SelectedMember(Some(member)));
         self.next.set(Screen::Inventory);
         true
-    }
-}
-
-/// Retail opens the selected character.
-fn open_with_key(
-    _: On<Start<OpenInventory>>,
-    mut review: OpenReview,
-    roster: Single<&PartyRoster>,
-) {
-    if let Some(member) = review.selected.member(&roster) {
-        review.open(member);
     }
 }
 
@@ -1159,16 +1120,9 @@ pub struct InventoryPlugin;
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(progression::plugin)
-            .add_input_context::<InventoryKey>()
             .add_input_context::<InventoryRoot>()
             .add_input_context::<info::InfoDialog>()
-            .add_systems(Startup, (load_inventory_art, spawn_inventory_key, spawn_held_picture))
-            .add_systems(
-                PreUpdate,
-                hold_inventory_key
-                    .after(bevy::input_focus::InputFocusSystems::Dispatch)
-                    .before(EnhancedInputSystems::Update),
-            )
+            .add_systems(Startup, (load_inventory_art, spawn_held_picture))
             .add_systems(OnEnter(Screen::Inventory), enter_inventory)
             .add_observer(spawn_inventory_screen)
             .add_systems(

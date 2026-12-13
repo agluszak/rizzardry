@@ -10,7 +10,7 @@ use super::definitions::{self, EffectKind, EffectSpec, Rows, Whom};
 use super::{Damaged, Effect};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::EquipClass;
-use crate::content::spells::{SpellDefinition, SpellId};
+use crate::content::spells::SpellDefinition;
 use crate::game::actors::spells::{Enchantment, Laying};
 use crate::game::actors::{
     Attributes, Drained, Immune, Kind, Level, Nature, Resistances, Swallowed,
@@ -275,8 +275,7 @@ fn land_row(
             let answers_slowing = answers_slowing(definition);
             let turns = if answers_slowing { conditions.hasted(magnitude) } else { magnitude };
             let dead = vitals.is_dead();
-            let laid =
-                !dead && lay(&mut laying, victim, spell, turns, strength, &content, &mut rng);
+            let laid = !dead && lay(&mut laying, victim, definition, turns, strength, &mut rng);
             let spent = answers_slowing && turns == 0 && magnitude > 0;
             if !dead && (laid || spent) { Effect::Enchanted { victim, spell } } else { nothing }
         }
@@ -341,11 +340,10 @@ pub(super) fn lands_on_party(
                 report.effects.push(Effect::Purified { victim });
             }
             K::SpellEnchant => {
-                let spell = own().id;
-                let laid =
-                    lay(&mut laying, party, spell, magnitude, strike.strength, &content, &mut rng);
+                let spell = own();
+                let laid = lay(&mut laying, party, spell, magnitude, strike.strength, &mut rng);
                 report.effects.push(if laid {
-                    Effect::Enchanted { victim, spell }
+                    Effect::Enchanted { victim, spell: spell.id }
                 } else {
                     Effect::Nothing { victim }
                 });
@@ -374,17 +372,15 @@ pub(super) fn lands_on_party(
 fn lay(
     laying: &mut Laying,
     bearer: Entity,
-    spell: SpellId,
+    definition: &SpellDefinition,
     turns: u32,
     strength: Strength,
-    content: &Catalogs,
     rng: &mut GameRng,
 ) -> bool {
-    let definition = &content.spells[spell];
     let absorbs = definitions::row(definition)
         .filter(|row| row.absorbs)
         .map(|_| applied::absorbs(rng, definition.dice, strength.power, strength.boost));
-    let laid = Enchantment { spell, power: strength.power, boost: strength.boost };
+    let laid = Enchantment { spell: definition.id, power: strength.power, boost: strength.boost };
     laying.lay(bearer, laid, turns, absorbs)
 }
 

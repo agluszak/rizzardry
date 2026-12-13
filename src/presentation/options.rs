@@ -39,14 +39,11 @@ struct Status;
 #[derive(InputAction)]
 #[action_output(bool)]
 struct Close;
-#[derive(Message)]
-pub struct OpenOptions;
 pub fn plugin(app: &mut App) {
     app.init_resource::<Preferences>()
         .init_resource::<SettingsFile>()
         .add_input_context::<OptionsView>()
-        .add_message::<OpenOptions>()
-        .add_systems(Update, (request, refresh, style_buttons))
+        .add_systems(Update, (refresh, style_buttons))
         .add_systems(
             Update,
             super::settings::apply
@@ -54,14 +51,6 @@ pub fn plugin(app: &mut App) {
                 .before(super::ambience::play_ambient_sounds),
         )
         .add_systems(OnEnter(Screen::Options), enter);
-}
-fn request(
-    mut requests: MessageReader<OpenOptions>,
-    mut state: ParamSet<(super::screen::WorldInput, ResMut<NextState<Screen>>)>,
-) {
-    if requests.read().count() > 0 && state.p0().free() {
-        state.p1().set(Screen::Options);
-    }
 }
 fn button(
     commands: &mut Commands,

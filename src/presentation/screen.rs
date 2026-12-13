@@ -34,3 +34,27 @@ impl WorldInput<'_, '_> {
             && self.freedom.free()
     }
 }
+
+/// A full-screen view requested by a world shortcut or HUD control.
+#[derive(Component, Message, Clone, Copy)]
+pub enum OpenWorldView {
+    Automap,
+    Journal,
+    Options,
+}
+
+pub(super) fn open_world_view(
+    mut requests: MessageReader<OpenWorldView>,
+    mut world: ParamSet<(WorldInput, ResMut<NextState<Screen>>)>,
+) {
+    let requested = requests.read().last().map(|view| match view {
+        OpenWorldView::Automap => Screen::Automap,
+        OpenWorldView::Journal => Screen::Journal,
+        OpenWorldView::Options => Screen::Options,
+    });
+    if let Some(view) = requested
+        && world.p0().free()
+    {
+        world.p1().set(view);
+    }
+}

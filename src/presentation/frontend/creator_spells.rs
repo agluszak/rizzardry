@@ -49,10 +49,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         bevy::text::Justify::Center,
         creator_stats::Value::String(0xf4),
     );
-    for (i, (realm, frame)) in
-        [("fire", 3), ("water", 8), ("air", 8), ("earth", 1), ("mental", 14), ("divine", 11)]
-            .into_iter()
-            .enumerate()
+    for (i, (realm, frame, _)) in crate::presentation::screen_art::REALM_ART.into_iter().enumerate()
     {
         let x = 195. + (i % 2) as f32 * 215.;
         let y = 43. + (i / 2) as f32 * 130.;
@@ -68,7 +65,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         let icon = spawn_picture(
             commands,
             root,
-            load(&format!("spell casting/{realm}_realm")),
+            crate::presentation::screen_art::realm_icon(assets, realm),
             frame,
             Vec2::new(x + 15., y + 10.),
         );

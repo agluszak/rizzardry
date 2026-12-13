@@ -42,14 +42,6 @@ const EDIT_BOX: Color = Color::srgb(239.0 / 255.0, 155.0 / 255.0, 86.0 / 255.0);
 /// Note markers glow from black to orange and back in this many seconds.
 const GLOW_PERIOD: f32 = 2.0;
 
-/// Tab opens the map while the party is in the world.
-#[derive(Component, Clone, Default)]
-pub struct MapKey;
-
-#[derive(InputAction)]
-#[action_output(bool)]
-struct OpenMap;
-
 #[derive(InputAction)]
 #[action_output(bool)]
 struct CloseMap;
@@ -58,22 +50,6 @@ struct CloseMap;
 #[derive(InputAction)]
 #[action_output(Vec2)]
 struct PanMap;
-
-pub fn spawn_map_key(mut commands: Commands) {
-    commands.spawn_scene(bsn! {
-        MapKey
-        Actions<MapKey> [
-            // Tab, as retail's mgskeyboard.ini binds it.
-            Action::<OpenMap>::new()
-            Bindings [ Binding(KeyCode::Tab) ]
-        ]
-        on(|_: On<Start<OpenMap>>, mut open: MessageWriter<OpenAutomap>,
-            focus: Res<bevy::input_focus::InputFocus>,
-            widgets: Query<(),With<bevy::input_focus::tab_navigation::TabIndex>>| {
-            if !focus.get().is_some_and(|entity| widgets.contains(entity)) { open.write(OpenAutomap); }
-        })
-    });
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MapTool {
@@ -273,10 +249,6 @@ enum ButtonAction {
     Exit,
 }
 
-/// Open the automap from elsewhere (the main screen's radar).
-#[derive(Message, Debug, Clone, Copy)]
-pub struct OpenAutomap;
-
 /// The map closes when the party leaves the level it shows.
 pub fn close_ended_map(
     ended: On<Add<SetAside>>,
@@ -285,15 +257,6 @@ pub fn close_ended_map(
 ) {
     if map.is_some_and(|map| map.level == ended.entity) {
         next.set(Screen::World);
-    }
-}
-
-pub fn request_automap(
-    mut open: MessageReader<OpenAutomap>,
-    mut screen: ParamSet<(super::screen::WorldInput, ResMut<NextState<Screen>>)>,
-) {
-    if open.read().count() > 0 && screen.p0().free() {
-        screen.p1().set(Screen::Automap);
     }
 }
 
