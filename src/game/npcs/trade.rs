@@ -329,7 +329,7 @@ fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> 
     let item = terms.item;
     let TradeSource::Stock(first) = q.source else {
         let TradeSource::Party(source) = q.source else { unreachable!() };
-        return Ok(Transfer::Sell { source, capacity: item.initial_quantity.maximum() as u16 });
+        return Ok(Transfer::Sell { source, capacity: item.full_quantity() });
     };
     let mut left = q.quantity;
     let sources = stock_for(&pricing.held, q.merchant, first, item)

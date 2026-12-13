@@ -7,7 +7,7 @@ use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::creation::{PARTY_LIMIT, PLAYABLE_RACES, default_gender, identity};
 use crate::game::characters::draft::{
-    Allot, Allotment, Allotted, Conceive, MadeIn, Newborn, Picked, budget, newborn_bundle,
+    Allot, Allotment, Allotted, Conceive, MadeIn, Making, Newborn, Picked, budget, newborn_bundle,
     picks_left, unready,
 };
 use crate::game::characters::progression::SpellPicks;
@@ -167,12 +167,20 @@ enum Page {
 /// the party in order, the one selected, and the one being made.
 #[derive(Component)]
 struct Creation {
-    candidates: Vec<Entity>,
     party: Vec<Entity>,
     selected: Option<Entity>,
     mode: CreationMode,
     choices: CreatorChoices,
     message: String,
+}
+impl Creation {
+    fn candidates<'a>(&self, making: Option<&'a Making>) -> impl Iterator<Item = Entity> + 'a {
+        let editing = self.mode.draft();
+        making
+            .into_iter()
+            .flat_map(|making| making.entities().iter().copied())
+            .filter(move |&candidate| Some(candidate) != editing)
+    }
 }
 enum CreationMode {
     Party,
@@ -228,7 +236,7 @@ enum Action {
     Quit,
     Menu,
     Add,
-    SelectCandidate(Option<Entity>),
+    SelectCandidate,
     ToggleCandidate,
     DeleteCandidate,
     Page(Page),
@@ -446,7 +454,6 @@ fn paint_menu(
 fn creation(mut commands: Commands, assets: Res<AssetServer>) {
     let root = root(&mut commands, Session::Creation);
     commands.entity(root).insert(Creation {
-        candidates: Vec::new(),
         party: Vec::new(),
         selected: None,
         mode: CreationMode::Party,
@@ -473,7 +480,8 @@ fn creation(mut commands: Commands, assets: Res<AssetServer>) {
 fn activate(
     click: On<Activate>,
     buttons: Query<(&Action, Has<InteractionDisabled>)>,
-    mut sessions: Query<(Entity, &mut Creation)>,
+    mut sessions: Query<(Entity, &mut Creation, Option<&Making>)>,
+    candidate_views: Query<&party::CandidateView>,
     mut next: ResMut<NextState<Session>>,
     mut menu: ResMut<NextState<MenuPage>>,
     mut screen: ResMut<NextState<Screen>>,
@@ -538,7 +546,7 @@ fn activate(
         }
         _ => {}
     }
-    let Ok((session_entity, mut session)) = sessions.single_mut() else { return Ok(()) };
+    let Ok((session_entity, mut session, making)) = sessions.single_mut() else { return Ok(()) };
     session.message.clear();
     if !matches!(action, Action::ToggleChoice(_)) {
         session.choices.open = None;
@@ -546,7 +554,7 @@ fn activate(
     let editing = session.mode.draft();
     let sheet = editing.and_then(|draft| drafts.get(draft).ok());
     match *action {
-        Action::Add if session.candidates.len() < PARTY_LIMIT => {
+        Action::Add if session.candidates(making).count() < PARTY_LIMIT => {
             let draft = commands.spawn((newborn_bundle(""), Newborn, MadeIn(session_entity))).id();
             commands.trigger(Conceive {
                 draft,
@@ -560,9 +568,11 @@ fn activate(
                 name.clear();
             }
         }
-        Action::SelectCandidate(Some(candidate)) => {
-            if session.candidates.contains(&candidate) {
-                session.selected = Some(candidate);
+        Action::SelectCandidate => {
+            if let Ok(view) = candidate_views.get(click.entity)
+                && session.candidates(making).any(|id| id == view.id)
+            {
+                session.selected = Some(view.id);
             }
         }
         Action::ToggleCandidate => {
@@ -794,13 +804,13 @@ fn spell_picks(
 }
 
 fn commit_creation(
-    mut sessions: Query<(Entity, &mut Creation), With<FinishPending>>,
+    mut sessions: Query<(Entity, &mut Creation, Option<&Making>), With<FinishPending>>,
     inputs: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,
     sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills))>,
     mut identities: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
     mut commands: Commands,
 ) {
-    for (entity, mut session) in &mut sessions {
+    for (entity, mut session, making) in &mut sessions {
         if inputs.iter().any(|(input, _)| {
             !input.pending_edits.is_empty() || input.pending_paste.is_some() || input.is_composing()
         }) {
@@ -819,7 +829,7 @@ fn commit_creation(
         let taken = short.as_deref().is_some_and(|name| {
             crate::game::characters::draft::nickname_taken(
                 name,
-                session.candidates.iter().filter_map(|&other| identities.get(other).ok()),
+                session.candidates(making).filter_map(|other| identities.get(other).ok()),
             )
         });
         let Ok(mut identity) = identities.get_mut(draft) else { continue };
@@ -835,7 +845,6 @@ fn commit_creation(
                 session.message = "A character with that nickname already exists.".into();
             }
             None => {
-                session.candidates.push(draft);
                 session.selected = Some(draft);
                 session.mode = CreationMode::Party;
             }

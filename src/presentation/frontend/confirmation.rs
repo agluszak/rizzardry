@@ -1,5 +1,5 @@
 //! Confirm consequential choices in the character creator.
-use super::{Creation, Identity, Page, Session};
+use super::{Creation, Identity, Making, Page, Session};
 use crate::content::ui::SpriteSheet;
 use crate::presentation::retail_controls::ControlSkin;
 use crate::presentation::screen_art::{BitmapText, Picture, spawn_dialog_frame};
@@ -132,7 +132,7 @@ fn press(
 pub(super) fn resolve(
     answer: On<Answer>,
     dialogs: Query<(&ConfirmDialog, &ContextActivity<ConfirmDialog>)>,
-    mut sessions: Query<&mut Creation>,
+    mut sessions: Query<(&mut Creation, Option<&Making>)>,
     mut commands: Commands,
 ) -> Result {
     let (dialog, active) = dialogs.get(answer.dialog)?;
@@ -140,15 +140,21 @@ pub(super) fn resolve(
         return Ok(());
     }
     if answer.accepted
-        && let Ok(mut session) = sessions.single_mut()
+        && let Ok((mut session, making)) = sessions.single_mut()
     {
         match &dialog.purpose {
             Purpose::Delete(candidate) => {
-                if let Some(index) = session.candidates.iter().position(|id| id == candidate) {
-                    session.candidates.remove(index);
-                    session.party.retain(|id| id != candidate);
-                    session.selected = session.candidates.get(index.max(1) - 1).copied();
-                    commands.entity(*candidate).despawn();
+                let mut candidates = session.candidates(making);
+                let mut next = None;
+                for id in &mut candidates {
+                    if id == *candidate {
+                        let next = next.or_else(|| candidates.next());
+                        session.party.retain(|id| id != candidate);
+                        session.selected = next;
+                        commands.entity(*candidate).despawn();
+                        break;
+                    }
+                    next = Some(id);
                 }
             }
             Purpose::KeepSpells => {

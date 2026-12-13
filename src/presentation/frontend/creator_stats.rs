@@ -709,7 +709,8 @@ mod tests {
     use crate::game::characters::Identity;
     use crate::game::characters::draft::newborn_bundle;
     use crate::presentation::frontend::{
-        CreationMode, CreatorChoices, MenuPage, Screen, Session, activate, commit_creation,
+        CreationMode, CreatorChoices, MadeIn, Making, MenuPage, Screen, Session, activate,
+        commit_creation,
     };
     use bevy::app::AppExit;
     use bevy::input_focus::InputFocus;
@@ -753,12 +754,22 @@ mod tests {
             .spawn(Creation {
                 mode: CreationMode::Editing { draft, page: Page::Review },
                 choices: CreatorChoices { profession: true, race: true, gender: true, open: None },
-                candidates: vec![existing],
                 party: vec![],
                 selected: None,
                 message: String::new(),
             })
             .id();
+        for member in [existing, draft] {
+            world.entity_mut(member).insert(MadeIn(session));
+        }
+        let candidates = |app: &App| {
+            let session = app.world().entity(session);
+            session
+                .get::<Creation>()
+                .unwrap()
+                .candidates(session.get::<Making>())
+                .collect::<Vec<_>>()
+        };
         world.spawn(StatsAssets {
             font: default(),
             base_icons: default(),
@@ -780,7 +791,7 @@ mod tests {
         assert!(app.world().get::<Identity>(draft).unwrap().name.is_empty());
         app.world_mut().trigger(Activate { entity: finish });
         app.update();
-        assert_eq!(app.world().get::<Creation>(session).unwrap().candidates, [existing]);
+        assert_eq!(candidates(&app), [existing]);
         assert_eq!(
             app.world().get::<Creation>(session).unwrap().message,
             "A character with that nickname already exists."
@@ -789,7 +800,7 @@ mod tests {
         app.update();
         app.world_mut().trigger(Activate { entity: finish });
         app.update();
-        assert_eq!(app.world().get::<Creation>(session).unwrap().candidates, [existing, draft]);
+        assert_eq!(candidates(&app), [existing, draft]);
         let identity = app.world().get::<Identity>(draft).unwrap();
         assert_eq!((&*identity.full_name, &*identity.name), ("Test Fighter", "Tester"));
     }

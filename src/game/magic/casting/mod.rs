@@ -121,9 +121,12 @@ pub(super) fn utility(
     caster: Entity,
     choice: MagicChoice,
     spell: SpellId,
-    reach: f32,
-    working: Working,
 ) -> Result {
+    let Some(definition) = world.resource::<crate::game::data::Catalogs>().spells.get(spell) else {
+        return Ok(());
+    };
+    let Some(working) = definition.facts.working else { return Ok(()) };
+    let reach = definition.reach.metres();
     use super::{dialogue, pointcasts, portals, utilities};
     use crate::game::world::interaction;
 
@@ -155,10 +158,10 @@ pub(super) fn utility(
         Working::SetPortal => {
             paid!(Ok(()), |(), report, _| world.run_system_cached_with(portals::set, report))
         }
-        Working::ReturnToPortal => paid!(
-            world.get::<portals::Portal>(caster).cloned().ok_or(Refusal::NoTarget),
-            |portal, report, _| world.run_system_cached_with(portals::go_back, (portal, report))
-        ),
+        Working::ReturnToPortal => {
+            paid!(portals::destination(world, caster), |portal, report, _| world
+                .run_system_cached_with(portals::go_back, (portal, report)))
+        }
         Working::Charm | Working::Mindread => paid!(
             world.run_system_cached_with(dialogue::mark, choice.aim)?,
             |body, report, strength| world.run_system_cached_with(

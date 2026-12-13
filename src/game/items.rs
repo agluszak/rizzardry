@@ -825,7 +825,7 @@ fn load(
     let keeps = catalog.items.get(id).is_some_and(ItemDefinition::keeps_empty);
     let stacked = count.map(|count| count.of);
     let Some(available) = stacked.or(charges.map(|from| from.left)) else { return Ok(()) };
-    let capacity = catalog.items[target].initial_quantity.maximum() as u16;
+    let capacity = catalog.items[target].full_quantity();
     let moved = available.min(space(capacity, taking.left));
     if let (_, Some(mut into), _) = stock.get_mut(event.into)? {
         into.left += moved;

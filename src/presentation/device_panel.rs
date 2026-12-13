@@ -92,9 +92,9 @@ enum Control {
     Component(usize),
     Inspect,
     Spring,
-    Row(Entity),
-    Less(Entity),
-    More(Entity),
+    Row,
+    Less,
+    More,
     All,
     TakeToParty,
     TakeToMember,
@@ -164,12 +164,7 @@ fn open_panel(
             TabGroup::modal(),
             ChildOf(root),
         ))
-        .observe(move |mut key: On<FocusedInput<KeyboardInput>>, mut commands: Commands| {
-            if key.input.state.is_pressed() && key.input.logical_key == Key::Escape {
-                key.propagate(false);
-                commands.trigger(DeviceAction { attempt, action: Action::Leave });
-            }
-        })
+        .observe(escape)
         .id();
     caption(&mut commands, body, &font, Caption::Title);
     caption(&mut commands, body, &font, Caption::Status);
@@ -225,6 +220,23 @@ fn open_panel(
     }
     if let (Some(mut focus), Some(first)) = (focus, first) {
         focus.set(first, bevy::input_focus::FocusCause::Navigated);
+    }
+}
+
+fn escape(
+    mut key: On<FocusedInput<KeyboardInput>>,
+    parents: Query<&ChildOf>,
+    panels: Query<&PanelOf>,
+    mut commands: Commands,
+) {
+    if key.input.state.is_pressed()
+        && key.input.logical_key == Key::Escape
+        && let Some(panel) = parents
+            .iter_ancestors(key.original_event_target())
+            .find_map(|entity| panels.get(entity).ok())
+    {
+        key.propagate(false);
+        commands.trigger(DeviceAction { attempt: panel.0, action: Action::Leave });
     }
 }
 
@@ -296,7 +308,7 @@ fn sync_loot_rows(
     attempts: Query<&AttemptOn>,
     list: Single<(Entity, Option<&Children>), With<LootRows>>,
     rows: Query<&LootRow>,
-    controls: Query<(Entity, &Control)>,
+    controls: Query<(Entity, &Control, &ChildOf)>,
     children: Query<&Children>,
     held: Items,
     mut focus: Option<ResMut<InputFocus>>,
@@ -326,7 +338,7 @@ fn sync_loot_rows(
             row.unwrap_or_else(|| {
                 let row =
                     commands.spawn((LootRow(id), Node { column_gap: px(4), ..default() })).id();
-                for control in [Control::Less(id), Control::More(id), Control::Row(id)] {
+                for control in [Control::Less, Control::More, Control::Row] {
                     button(commands, row, &art.font, control);
                 }
                 row
@@ -335,11 +347,12 @@ fn sync_loot_rows(
     );
     if let (Some(at), Some(focus)) = (lost_focus_at, focus.as_mut()) {
         // The stack that now stands where the focused one stood, if any.
-        let survivor = stacks
-            .get(at)
-            .or_else(|| stacks.last())
-            .and_then(|&id| controls.iter().find(|(_, c)| **c == Control::Row(id)).map(|(e, _)| e));
-        let fallback = controls.iter().find(|(_, c)| **c == Control::All).map(|(e, _)| e);
+        let survivor = stacks.get(at).or_else(|| stacks.last()).and_then(|&id| {
+            controls.iter().find_map(|(button, control, parent)| {
+                (*control == Control::Row && id_of(parent.parent()) == Some(id)).then_some(button)
+            })
+        });
+        let fallback = controls.iter().find(|(_, c, _)| **c == Control::All).map(|(e, _, _)| e);
         if let Some(target) = survivor.or(fallback) {
             focus.set(target, bevy::input_focus::FocusCause::Navigated);
         } else {
@@ -370,11 +383,15 @@ fn draw_device_panel(
     )>,
     able: Query<(), With<crate::game::actors::CanAct>>,
     held: Items,
+    rows: (Query<&ChildOf>, Query<&LootRow>),
     _content: If<Res<crate::game::data::Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
     mut captions: Query<(&Caption, &ChildOf, &mut BitmapText)>,
     mut buttons: Query<(Entity, &Control, &mut BackgroundColor, Has<InteractionDisabled>)>,
 ) -> Result {
+    let stack_for = |button| {
+        rows.0.get(button).ok().and_then(|parent| rows.1.get(parent.parent()).ok()).map(|row| row.0)
+    };
     let (panel_of, panel) = *panel;
     let (interaction, on) = attempts.get(panel_of.0)?;
     let member = selected.member(&roster).map(|m| (m, members.get(m).unwrap()));
@@ -449,8 +466,10 @@ fn draw_device_panel(
                     };
                     format!("{} {mark}", index + 1)
                 }
-                (Some(Control::Row(id)), Work::Looting) => {
-                    let Some(item) = held.name(id, false) else {
+                (Some(Control::Row), Work::Looting) => {
+                    let Some((id, item)) =
+                        stack_for(parent).and_then(|id| Some((id, held.name(id, false)?)))
+                    else {
                         return String::new();
                     };
                     let count = held.units(id);
@@ -461,8 +480,8 @@ fn draw_device_panel(
                         None => format!("[ ] {item}"),
                     }
                 }
-                (Some(Control::Less(_)), _) => "-".to_owned(),
-                (Some(Control::More(_)), _) => "+".to_owned(),
+                (Some(Control::Less), _) => "-".to_owned(),
+                (Some(Control::More), _) => "+".to_owned(),
                 (Some(Control::Force), _) => "Force".to_owned(),
                 (Some(Control::PreviousTrap), _) => "<".to_owned(),
                 (Some(Control::NextTrap), _) => ">".to_owned(),
@@ -485,7 +504,7 @@ fn draw_device_panel(
             label.value = value;
         }
     }
-    let enabled = |control: Control| -> bool {
+    let enabled = |button: Entity, control: Control| -> bool {
         match (control, &interaction.work) {
             (Control::Tumbler(index), Work::Picking(picking)) => {
                 skill.is_some() && picking.tumblers.get(index).is_some_and(|pin| !pin.raised())
@@ -498,18 +517,17 @@ fn draw_device_panel(
             }
             (Control::Inspect, _) => skill.is_some(),
             (Control::Cast | Control::UseItem, _) => able.is_some(),
-            (Control::Less(id) | Control::More(id), _) => {
-                held.stowed_at(id) == Some(on.0) && held.units(id) > 1
-            }
+            (Control::Less | Control::More, _) => stack_for(button)
+                .is_some_and(|id| held.stowed_at(id) == Some(on.0) && held.units(id) > 1),
             (Control::TakeToParty | Control::TakeToMember, _) => !panel.chosen.is_empty(),
             _ => true,
         }
     };
     for (entity, control, mut background, disabled) in &mut buttons {
-        let on = enabled(*control);
+        let on = enabled(entity, *control);
         super::retail_controls::set_enabled(&mut commands, entity, on, disabled);
-        let chosen =
-            matches!(control, Control::Row(id) if panel.chosen.iter().any(|(c, _)| c == id));
+        let chosen = *control == Control::Row
+            && stack_for(entity).is_some_and(|id| panel.chosen.iter().any(|&(c, _)| c == id));
         let colour = if chosen {
             CHOSEN
         } else if on {
@@ -525,7 +543,8 @@ fn draw_device_panel(
 fn press(
     click: On<Activate>,
     magic_art: Option<Res<super::main_screen::magic_view::MagicViewArt>>,
-    controls: Query<(&Control, Has<InteractionDisabled>)>,
+    controls: Query<(&Control, &ChildOf, Has<InteractionDisabled>)>,
+    rows: Query<&LootRow>,
     panel: Single<(&PanelOf, &mut DevicePanel)>,
     attempts: Query<&AttemptOn>,
     held: Items,
@@ -533,7 +552,7 @@ fn press(
     roster: Single<&PartyRoster>,
     mut commands: Commands,
 ) -> Result {
-    let (&control, disabled) = controls.get(click.entity)?;
+    let (&control, parent, disabled) = controls.get(click.entity)?;
     if disabled {
         return Ok(());
     }
@@ -570,7 +589,8 @@ fn press(
         }
         Control::PreviousTrap => panel.guess = (panel.guess + TRAP_TYPES - 1) % TRAP_TYPES,
         Control::NextTrap => panel.guess = (panel.guess + 1) % TRAP_TYPES,
-        Control::Row(id) => {
+        Control::Row => {
+            let &LootRow(id) = rows.get(parent.parent())?;
             if let Some(at) = panel.chosen.iter().position(|(c, _)| *c == id) {
                 panel.chosen.remove(at);
             } else {
@@ -578,18 +598,18 @@ fn press(
                 panel.chosen.push((id, all));
             }
         }
-        Control::Less(id) | Control::More(id) => {
+        Control::Less | Control::More => {
+            let &LootRow(id) = rows.get(parent.parent())?;
             let all = count(id);
             let step = |amount: u16| match control {
-                Control::Less(_) => amount.max(2) - 1,
+                Control::Less => amount.max(2) - 1,
                 _ => (amount + 1).min(all),
             };
             match panel.chosen.iter_mut().find(|(c, _)| *c == id) {
                 Some((_, amount)) => *amount = step(*amount),
-                None => panel.chosen.push((
-                    id,
-                    if matches!(control, Control::Less(_)) { all.max(2) - 1 } else { 1 },
-                )),
+                None => panel
+                    .chosen
+                    .push((id, if matches!(control, Control::Less) { all.max(2) - 1 } else { 1 })),
             }
         }
         Control::All => {

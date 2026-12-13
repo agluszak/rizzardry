@@ -74,12 +74,9 @@ pub fn cast(
     if let Some(refusal) = means.refusal(caster, choice, spell, item_def) {
         return refuse(&mut commands, refusal);
     }
-    if let Some(working) = spell.facts.working {
+    if spell.facts.working.is_some() {
         let id = spell.id;
-        let reach = spell.reach.metres();
-        commands.queue(move |world: &mut World| {
-            super::utility(world, caster, choice, id, reach, working)
-        });
+        commands.queue(move |world: &mut World| super::utility(world, caster, choice, id));
         return;
     }
     // In a fight a potion or food is taken by its user: it is at them.

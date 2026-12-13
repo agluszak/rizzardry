@@ -303,7 +303,7 @@ pub fn enter_automap(
     mut commands: Commands,
     art: Res<AutomapArt>,
     mut images: ResMut<Assets<Image>>,
-    party: Option<Single<&Transform, With<PartyBody>>>,
+    party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     played: PlayedLevel,
     mut next: ResMut<NextState<Screen>>,
 ) {
@@ -313,7 +313,7 @@ pub fn enter_automap(
     };
     let collision = played.definition();
     let layers = collision.map_or(&[][..], |g| g.map_layers.as_slice());
-    let feet = PartyBody::feet(&avian3d::prelude::Position(party.translation));
+    let feet = PartyBody::feet(&party);
     let mut map = Automap::new(collision.map(|g| &g.collision), layers, feet);
     map.level = level;
     let plan = collision
@@ -490,7 +490,7 @@ fn press_button(
     click: On<Activate>,
     buttons: Query<&SheetButton>,
     levels: PlayedLevel,
-    party: Option<Single<&Transform, With<PartyBody>>>,
+    party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     mut automap: Single<&mut Automap>,
     mut next: ResMut<NextState<Screen>>,
 ) {
@@ -516,7 +516,7 @@ fn press_button(
         }
         ButtonAction::CentreParty => {
             if let Some(party) = party {
-                automap.centre_on(party.translation.xz());
+                automap.centre_on(party.0.xz());
             }
         }
         ButtonAction::LayerPrevious => automap.layer -= automap.layer.min(1),
@@ -684,7 +684,7 @@ pub fn update_map_view(
     levels: PlayedLevel,
     plan: Option<Single<(Entity, &ImageNode), With<FloorPlan>>>,
     mut images: ResMut<Assets<Image>>,
-    party: Option<Single<&Transform, With<PartyBody>>>,
+    party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     mut markers: Query<&mut Node, With<PartyMarker>>,
     mut previous: Local<Option<(Entity, Vec2, f32, usize)>>,
 ) {
@@ -692,7 +692,7 @@ pub fn update_map_view(
         return;
     };
     if let Some(party) = party {
-        let at = automap.project(party.translation.xz()) - MARKER / 2.0;
+        let at = automap.project(party.0.xz()) - MARKER / 2.0;
         for mut marker in &mut markers {
             if (marker.left, marker.top) != (Val::Px(at.x), Val::Px(at.y)) {
                 (marker.left, marker.top) = (Val::Px(at.x), Val::Px(at.y));

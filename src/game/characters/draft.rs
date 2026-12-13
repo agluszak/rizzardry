@@ -603,6 +603,12 @@ pub struct MadeIn(pub Entity);
 #[relationship_target(relationship = MadeIn, linked_spawn)]
 pub struct Making(Vec<Entity>);
 
+impl Making {
+    pub fn entities(&self) -> &[Entity] {
+        &self.0
+    }
+}
+
 /// One being made to start a game: their skills are seeded from their
 /// attributes as those change, and they pick first spells (its hook).
 #[derive(Component, Clone, Copy, Debug, Default)]

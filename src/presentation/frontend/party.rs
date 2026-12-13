@@ -1,5 +1,5 @@
 //! Retail party assembly: the candidate list and the ordered party are separate.
-use super::{Action, Creation, Page, absolute};
+use super::{Action, Creation, Making, Page, absolute};
 use crate::content::paths::{PortraitSize, portrait as path};
 use crate::content::ui::{GENDER_NAMES, PROFESSION_NAMES, RACE_NAMES, SpriteSheet};
 use crate::game::actors::{Attributes, Nature};
@@ -17,7 +17,7 @@ use bevy::ui_widgets::Button;
 pub(super) struct Control;
 #[derive(Component)]
 pub(super) struct CandidateView {
-    id: Entity,
+    pub(super) id: Entity,
     joined: bool,
 }
 #[derive(Component)]
@@ -262,7 +262,7 @@ fn spawn_row_parts(
 /// and written once. Only its position changes.
 pub(super) fn sync_views(
     mut commands: Commands,
-    session: Single<&Creation>,
+    session: Single<(&Creation, Option<&Making>)>,
     page: Single<Entity, With<AssemblyPage>>,
     mut views: Query<(Entity, &CandidateView, &mut Node)>,
     candidates: Query<(&Identity, &Birth, &Calling)>,
@@ -272,16 +272,22 @@ pub(super) fn sync_views(
     if strings.table().is_none() {
         return;
     }
+    let (session, making) = *session;
     for (entity, view, _) in &views {
-        if !session.candidates.contains(&view.id)
+        if !session.candidates(making).any(|id| id == view.id)
             || (view.joined && !session.party.contains(&view.id))
         {
             commands.entity(entity).despawn();
         }
     }
     for joined in [false, true] {
-        let ids = if joined { &session.party } else { &session.candidates };
-        for (index, &id) in ids.iter().enumerate() {
+        let ids = session
+            .party
+            .iter()
+            .copied()
+            .filter(|_| joined)
+            .chain(session.candidates(making).filter(|_| !joined));
+        for (index, id) in ids.enumerate() {
             let at = if joined {
                 Vec2::new(if index % 2 == 0 { 14. } else { 537. }, 58. + (index / 2) as f32 * 130.)
             } else {
@@ -308,7 +314,7 @@ pub(super) fn sync_views(
                     // Keyboard focus shows, as on the page's buttons.
                     FocusRing,
                     Hovered::default(),
-                    Action::SelectCandidate(Some(id)),
+                    Action::SelectCandidate,
                     absolute(at, if joined { Vec2::new(90., 71.) } else { Vec2::new(158., 40.) }),
                     Pickable::default(),
                     ChildOf(*page),
@@ -329,21 +335,21 @@ pub(super) fn outdated(session: Option<Single<Ref<Creation>>>, strings: GameStri
 }
 
 pub(super) fn refresh_controls(
-    session: Single<&Creation>,
+    session: Single<(&Creation, Option<&Making>)>,
     controls: Query<(Entity, &Action, Has<InteractionDisabled>), With<Control>>,
     mut commands: Commands,
 ) {
+    let (session, making) = *session;
     for (entity, action, disabled) in &controls {
         let enabled = match *action {
             Action::Add => {
-                session.candidates.len() < crate::game::characters::creation::PARTY_LIMIT
+                session.candidates(making).count() < crate::game::characters::creation::PARTY_LIMIT
             }
             Action::ToggleCandidate => session.selected.is_some_and(|id| {
                 session.party.contains(&id)
                     || session.party.len() < crate::game::characters::creation::PARTY_LIMIT
             }),
             Action::DeleteCandidate => session.selected.is_some(),
-            Action::SelectCandidate(id) => id.is_some(),
             Action::Begin => !session.party.is_empty(),
             _ => true,
         };
