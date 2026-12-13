@@ -3,7 +3,7 @@ use super::{Action, Creation, CreatorChoice, Page};
 use crate::content::characters::{Attribute, Gender, Profession, Realm, Skill};
 use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, Armour, Attributes, Nature, Resistances, UsableSkills};
-use crate::game::characters::draft::{self, Allotted, Forced, Picked, Points};
+use crate::game::characters::draft::{self, Allotted, Picked};
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Identity, Training, Vitals};
 use crate::game::magic::SpellPoints;
@@ -401,7 +401,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
 pub(super) fn refresh(
     session: Single<Ref<Creation>>,
     drafts: Query<(
-        (Ref<Points>, Ref<Forced>, Ref<Allotted>),
+        Ref<Allotted>,
         (Ref<Birth>, Ref<Calling>, Ref<Identity>),
         (Ref<Abilities>, Ref<Training>, Ref<UsableSkills>),
         (Ref<Attributes>, Ref<Vitals>, Ref<Nature>),
@@ -420,9 +420,8 @@ pub(super) fn refresh(
     mut commands: Commands,
 ) {
     let Some(draft) = session.mode.draft() else { return };
-    let (spent, who, sheet, figures, defences, spells) =
+    let (allotted, who, sheet, figures, defences, spells) =
         drafts.get(draft).expect("the draft edited is a character");
-    let (points, forced, allotted) = spent;
     let (birth, calling, identity) = who;
     let (abilities, training, usable) = sheet;
     let (attributes, vitals, nature) = figures;
@@ -430,9 +429,7 @@ pub(super) fn refresh(
     let (granted, picked) = spells;
     // The page shows the draft: redraw it only when the draft, the words
     // or the art change, or when the page gains parts.
-    let draft_changed = points.is_changed()
-        || forced.is_changed()
-        || allotted.is_changed()
+    let draft_changed = allotted.is_changed()
         || birth.is_changed()
         || calling.is_changed()
         || identity.is_changed()
@@ -458,8 +455,7 @@ pub(super) fn refresh(
         return;
     }
     let (race, gender, profession) = (birth.race, birth.gender, calling.profession);
-    let spent = (&*points, &*forced, &*allotted);
-    let attributes_left = draft::attributes_left(&points, &forced, &allotted);
+    let attributes_left = allotted.attributes_left();
     let (picks_left, picks) = super::spell_picks(&calling, &granted, &picked, &content);
     let string = |id| strings.get(id);
     let wrap = |id, width| {
@@ -559,7 +555,7 @@ pub(super) fn refresh(
             Value::Limit(Page::Skills) => "5".into(),
             Value::Limit(_) => {
                 if session.choices.profession && session.choices.race {
-                    draft::step(points.attributes).to_string()
+                    draft::step(allotted.attribute_points).to_string()
                 } else {
                     picks.to_string()
                 }
@@ -568,7 +564,7 @@ pub(super) fn refresh(
                 format!("{picks_left}/{picks}")
             }
             Value::Total(Page::Skills) => {
-                format!("{}/{}", draft::skills_left(&points, &allotted), points.skills)
+                format!("{}/{}", allotted.skills_left(), allotted.skill_points)
             }
             Value::Total(_) if session.choices.profession && session.choices.race => format!(
                 "{}/{}",
@@ -595,7 +591,7 @@ pub(super) fn refresh(
             }),
             Value::Armour => when(race_chosen, &|| armour.average.to_string()),
             Value::SpellPoints => when(race_chosen, &|| spell_points.total().1.to_string()),
-            Value::SkillTotal => when(profession_chosen, &|| points.skills.to_string()),
+            Value::SkillTotal => when(profession_chosen, &|| allotted.skill_points.to_string()),
             Value::Resistance(realm) => {
                 let amount = if session.choices.race || session.choices.profession {
                     resistances.realms[realm] - 25
@@ -663,25 +659,20 @@ pub(super) fn refresh(
     for (entity, action, disabled) in &controls {
         let enabled = match *action {
             Action::Attribute(attribute, true) => {
-                session.choices.complete()
-                    && draft::may_raise_attribute(spent, &abilities, attribute)
+                session.choices.complete() && allotted.may_raise_attribute(&abilities, attribute)
             }
             Action::Attribute(attribute, false) => {
                 session.choices.complete() && allotted.attributes[attribute] > 0
             }
             Action::Page(Page::Skills) if session.mode.page() == Page::Magic => picks_left < picks,
             Action::Page(Page::Skills) => {
-                session.choices.complete() && super::attributes_done(spent, &abilities)
+                session.choices.complete() && allotted.attributes_done(&abilities)
             }
             Action::ResetAttributes => allotted.attributes.values().any(|&put| put > 0),
-            Action::Skill(skill, true) => {
-                draft::may_raise_skill((&points, &allotted), (&training, &usable), skill)
-            }
+            Action::Skill(skill, true) => allotted.may_raise_skill((&training, &usable), skill),
             Action::Skill(skill, false) => allotted.skills[skill] > 0,
             Action::ResetSkills => allotted.skills.values().any(|&put| put > 0),
-            Action::Page(Page::Review) => {
-                super::skills_done((&points, &allotted), (&training, &usable))
-            }
+            Action::Page(Page::Review) => allotted.skills_done((&training, &usable)),
             Action::Finish => {
                 !identity.full_name.trim().is_empty() && !identity.name.trim().is_empty()
             }

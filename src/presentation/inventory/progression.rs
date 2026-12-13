@@ -6,8 +6,8 @@ use crate::content::characters::{Attribute, Profession, Skill};
 use crate::content::spells::SpellId;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::draft::{
-    Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Forced, Learning,
-    Pick, Picked, Points, Study, attributes_left, may_follow, skills_left, unfinished,
+    Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Learning, Pick,
+    Picked, Study, may_follow, unfinished,
 };
 use crate::game::characters::{Birth, Calling, Identity, Training};
 use crate::game::data::Catalogs;
@@ -309,11 +309,7 @@ fn press(
     actions: Query<&Action>,
     editor: Single<(Entity, &mut Editor)>,
     drafts: Query<&Becoming>,
-    sheets: Query<(
-        (&Points, &Forced, &Allotted),
-        (&Abilities, &Training, &UsableSkills),
-        &Calling,
-    )>,
+    sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills), &Calling)>,
     members: Query<(&Birth, &Abilities, &Calling)>,
     mut focus: ResMut<InputFocus>,
     offer: Option<Single<Entity, With<Open>>>,
@@ -406,15 +402,7 @@ fn refresh(
     mut commands: Commands,
     editor: Single<Ref<Editor>>,
     planning: Query<&Becoming>,
-    drafts: Query<(
-        Learning,
-        Ref<Points>,
-        Ref<Forced>,
-        Ref<Picked>,
-        Ref<Abilities>,
-        Ref<UsableSkills>,
-        Ref<Identity>,
-    )>,
+    drafts: Query<(Learning, Ref<Picked>, Ref<Abilities>, Ref<UsableSkills>, Ref<Identity>)>,
     study: Study,
     content: If<Res<Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
@@ -423,14 +411,12 @@ fn refresh(
     mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
 ) {
-    let Ok((plan, points, forced, picked, abilities, usable, identity)) =
+    let Ok((plan, picked, abilities, usable, identity)) =
         planning.get(editor.member).and_then(|draft| drafts.get(draft.draft()))
     else {
         return;
     };
     let changed = plan.changed()
-        || points.is_changed()
-        || forced.is_changed()
         || picked.is_changed()
         || abilities.is_changed()
         || usable.is_changed()
@@ -462,13 +448,17 @@ fn refresh(
             ),
             Caption::Remaining => format!(
                 "Remaining: {} attributes, {} skills, {} spell picks",
-                attributes_left(&points, &forced, allotted),
-                skills_left(&points, allotted),
+                allotted.attributes_left(),
+                allotted.skills_left(),
                 picks
             ),
             Caption::Message => editor.message.clone(),
             Caption::Allocation(Allotment::Attribute(a)) => {
-                format!("{a:?}: {} (+{})", abilities.0[a], forced.0[a] + allotted.attributes[a])
+                format!(
+                    "{a:?}: {} (+{})",
+                    abilities.0[a],
+                    allotted.forced[a] + allotted.attributes[a]
+                )
             }
             Caption::Allocation(Allotment::Skill(s)) => format!(
                 "{}: {} (+{})",
@@ -496,7 +486,7 @@ fn refresh(
     for (id, action, disabled, mut color) in &mut actions {
         let enabled = match *action {
             Action::Allocate(what, up) => {
-                what.allowed(up, (&points, &forced, allotted), (&abilities, training, &usable))
+                what.allowed(up, allotted, (&abilities, training, &usable))
             }
             Action::Spell(s) => {
                 picked.contains(s)

@@ -15,7 +15,7 @@ pub struct NewGameDestination {
 /// Nothing joins until the level commits ([`Entry::NewGame`]), so a failed
 /// load leaves the drafts to retry and no half-started campaign.
 pub fn begin_adventure(world: &mut World, drafts: &[Entity]) -> Result<(), &'static str> {
-    use super::characters::draft::{Allotted, Forced, Points, unready};
+    use super::characters::draft::{Allotted, unready};
     let mut entering = world.query_filtered::<(), With<Destination>>();
     if world.contains_resource::<Party>() || entering.iter(world).next().is_some() {
         return Err("A campaign has already begun.");
@@ -25,7 +25,7 @@ pub fn begin_adventure(world: &mut World, drafts: &[Entity]) -> Result<(), &'sta
     }
     let mut made = world.query::<(
         &super::characters::Identity,
-        (&Points, &Forced, &Allotted),
+        &Allotted,
         (&super::actors::Abilities, &super::characters::Training, &super::actors::UsableSkills),
     )>();
     let mut names = Vec::new();

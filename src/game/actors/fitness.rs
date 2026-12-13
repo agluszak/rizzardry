@@ -59,7 +59,7 @@ pub(super) fn plugin(app: &mut App) {
             figures::follow_calling,
             crate::game::magic::castable::repertoire,
             (figures::attributes, figures::usable_skills),
-            (crate::game::characters::draft::reseed, crate::game::characters::draft::give_back),
+            crate::game::characters::draft::revise_training,
             figures::skills,
             figures::spell_points,
             figures::maxima,

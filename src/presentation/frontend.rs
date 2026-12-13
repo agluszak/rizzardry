@@ -7,8 +7,8 @@ use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::creation::{PARTY_LIMIT, PLAYABLE_RACES, default_gender, identity};
 use crate::game::characters::draft::{
-    Allot, Allotment, Allotted, Conceive, Forced, Introduce, MadeIn, Newborn, Picked, Points,
-    budget, may_raise_attribute, may_raise_skill, newborn_bundle, picks_left, unready,
+    Allot, Allotment, Allotted, Conceive, Introduce, MadeIn, Newborn, Picked, budget,
+    newborn_bundle, picks_left, unready,
 };
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Identity, Training};
@@ -487,7 +487,7 @@ fn activate(
     >,
     dialogs: Query<(), With<confirmation::ConfirmDialog>>,
     drafts: Query<(
-        (&Points, &Forced, &Allotted),
+        &Allotted,
         (&Abilities, &Training, &UsableSkills),
         (&Birth, &Calling, &SpellPicks, &Picked),
         &Identity,
@@ -594,7 +594,7 @@ fn activate(
         Action::Page(Page::Skills) if session.mode.page() == Page::Identity => {
             if let Some((spent, (abilities, ..), (_, calling, granted, picked), _)) = sheet
                 && session.choices.complete()
-                && attributes_done(spent, abilities)
+                && spent.attributes_done(abilities)
             {
                 let (_, total) = spell_picks(calling, granted, picked, &content);
                 session.mode.set_page(if total > 0 { Page::Magic } else { Page::Skills });
@@ -617,8 +617,8 @@ fn activate(
             session.mode.set_page(if magic { Page::Magic } else { Page::Identity });
         }
         Action::Page(Page::Review) if session.mode.page() == Page::Skills => {
-            if let Some(((points, _, allotted), (_, training, usable), _, identity)) = sheet
-                && skills_done((points, allotted), (training, usable))
+            if let Some((allotted, (_, training, usable), _, identity)) = sheet
+                && allotted.skills_done((training, usable))
             {
                 session.mode.set_page(Page::Review);
                 let nickname = !identity.full_name.trim().is_empty();
@@ -798,24 +798,10 @@ fn spell_picks(
     (left, granted.available(calling))
 }
 
-/// No attribute may take another point.
-fn attributes_done(spent: (&Points, &Forced, &Allotted), abilities: &Abilities) -> bool {
-    !EnumSet::<Attribute>::all().iter().any(|a| may_raise_attribute(spent, abilities, a))
-}
-
-/// No skill may take another point.
-fn skills_done(spent: (&Points, &Allotted), sheet: (&Training, &UsableSkills)) -> bool {
-    !EnumSet::<Skill>::all().iter().any(|s| may_raise_skill(spent, sheet, s))
-}
-
 fn commit_creation(
     mut sessions: Query<(Entity, &mut Creation), With<FinishPending>>,
     inputs: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,
-    drafts: Query<(
-        &Identity,
-        (&Points, &Forced, &Allotted),
-        (&Abilities, &Training, &UsableSkills),
-    )>,
+    drafts: Query<(&Identity, &Allotted, (&Abilities, &Training, &UsableSkills))>,
     mut commands: Commands,
 ) {
     for (entity, mut session) in &mut sessions {
