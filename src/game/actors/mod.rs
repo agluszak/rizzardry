@@ -28,7 +28,7 @@ pub fn plugin(app: &mut App) {
     // The spells laid on a body are set aside with it.
     crate::game::world::aside::follows::<spells::LaidOn>(app);
     app.add_plugins((fitness::plugin, time::plugin))
-        .add_observer(spells::age)
+        .add_observer(spells::age_on_elapsed)
         .add_observer(spells::age_the_woken)
         .add_message::<crate::game::characters::Improved>()
         .add_observer(crate::game::characters::practise)

@@ -73,9 +73,9 @@ pub struct LookAt {
     pub at: Vec3,
 }
 
-pub fn look_at(look: On<LookAt>, mut party: Single<(&mut PartyBody, &Transform)>) {
-    let (body, transform) = &mut *party;
-    let toward = (look.at - transform.translation).with_y(0.0);
+pub fn look_at(look: On<LookAt>, mut party: Single<(&mut PartyBody, &Position)>) {
+    let (body, position) = &mut *party;
+    let toward = (look.at - position.0).with_y(0.0);
     if toward != Vec3::ZERO {
         body.yaw = yaw_toward(toward);
     }

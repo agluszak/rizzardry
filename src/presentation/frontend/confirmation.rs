@@ -1,5 +1,5 @@
 //! Confirm consequential choices in the character creator.
-use super::{Creation, Page, Session};
+use super::{Creation, Identity, Page, Session};
 use crate::content::ui::SpriteSheet;
 use crate::presentation::retail_controls::ControlSkin;
 use crate::presentation::screen_art::{BitmapText, Picture, spawn_dialog_frame};
@@ -12,7 +12,7 @@ use bevy::ui_widgets::{Activate, Button, ModalDialog};
 use bevy_enhanced_input::prelude::*;
 
 enum Purpose {
-    Delete { candidate: Entity, name: String },
+    Delete(Entity),
     KeepSpells,
 }
 
@@ -21,7 +21,13 @@ pub(super) struct ConfirmDialog {
     purpose: Purpose,
 }
 #[derive(Component)]
-pub(super) struct ConfirmationButton(usize);
+pub(super) struct ConfirmationButton(bool);
+
+impl ConfirmationButton {
+    fn frame(&self) -> usize {
+        if self.0 { 0 } else { 4 }
+    }
+}
 /// The dialog's panel, with the font of its question.
 #[derive(Component)]
 pub(super) struct Panel(Handle<SpriteSheet>);
@@ -44,10 +50,9 @@ pub(super) fn open(
     commands: &mut Commands,
     assets: &AssetServer,
     candidate: Entity,
-    name: &str,
     focus: &mut InputFocus,
 ) {
-    open_dialog(commands, assets, Purpose::Delete { candidate, name: name.to_owned() }, focus);
+    open_dialog(commands, assets, Purpose::Delete(candidate), focus);
 }
 
 pub(super) fn confirm_remaining_spells(
@@ -90,24 +95,37 @@ fn open_dialog(
         .id();
     spawn_dialog_frame(commands, assets, panel, true);
     let sheet: Handle<SpriteSheet> = assets.load("retail://data/dialogs/dialogconfirmation.sti");
-    for (x, frame, accepted) in [(68., 0, true), (117., 4, false)] {
+    for (x, accepted) in [(68., true), (117., false)] {
+        let control = ConfirmationButton(accepted);
+        let frame = control.frame();
         let button = commands
             .spawn((
                 Button,
                 TabIndex(0),
-                ConfirmationButton(frame),
+                control,
                 ControlSkin::new(frame, frame + 1, frame + 2, frame + 2, frame + 3),
                 Picture { sheet: sheet.clone(), frame, at: Vec2::new(x, 61.), bounds: Some(frame) },
                 Pickable::default(),
                 ChildOf(panel),
             ))
-            .observe(move |_: On<Activate>, mut commands: Commands| {
-                commands.trigger(Answer { dialog, accepted });
-            })
+            .observe(press)
             .id();
         if accepted {
             focus.set(button, FocusCause::Navigated);
         }
+    }
+}
+
+fn press(
+    event: On<Activate>,
+    buttons: Query<&ConfirmationButton>,
+    parents: Query<&ChildOf>,
+    dialogs: Query<(), With<ConfirmDialog>>,
+    mut commands: Commands,
+) {
+    let Ok(button) = buttons.get(event.entity) else { return };
+    if let Some(dialog) = parents.iter_ancestors(event.entity).find(|&e| dialogs.contains(e)) {
+        commands.trigger(Answer { dialog, accepted: button.0 });
     }
 }
 
@@ -125,7 +143,7 @@ pub(super) fn resolve(
         && let Ok(mut session) = sessions.single_mut()
     {
         match &dialog.purpose {
-            Purpose::Delete { candidate, .. } => {
+            Purpose::Delete(candidate) => {
                 if let Some(index) = session.candidates.iter().position(|id| id == candidate) {
                     session.candidates.remove(index);
                     session.party.retain(|id| id != candidate);
@@ -152,6 +170,7 @@ pub(super) fn show_text(
     game_strings: crate::presentation::screen_art::GameStrings,
     sheets: Res<Assets<SpriteSheet>>,
     dialogs: Query<&ConfirmDialog>,
+    identities: Query<&Identity>,
     mut panels: Query<
         (Entity, &Panel, &ChildOf, &mut Node),
         (Without<Measured>, Without<ConfirmationButton>),
@@ -161,10 +180,10 @@ pub(super) fn show_text(
     for (entity, Panel(font), dialog, mut node) in &mut panels {
         let (Some(table), Some(sheet)) = (game_strings.table(), sheets.get(font)) else { continue };
         let message = match &dialogs.get(dialog.parent()).unwrap().purpose {
-            Purpose::Delete { name, .. } => format!(
+            Purpose::Delete(candidate) => format!(
                 "{} {} {}?",
                 table.get(0x6d4).unwrap_or("Erase"),
-                name,
+                identities.get(*candidate).map_or("", |identity| identity.name.as_str()),
                 table.get(0x6d5).unwrap_or("Permanently")
             ),
             Purpose::KeepSpells => table
@@ -188,7 +207,7 @@ pub(super) fn show_text(
         node.height = px(height);
         for (button, panel, mut picture) in &mut buttons {
             if panel.parent() == entity {
-                let left = if button.0 == 0 {
+                let left = if button.0 {
                     ((width - 75.) / 2.).floor()
                 } else {
                     ((width + 25.) / 2.).floor()

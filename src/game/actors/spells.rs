@@ -403,18 +403,21 @@ fn entities<'a>(bearers: &'a Query<&Spells>, bearer: Entity) -> impl Iterator<It
     bearers.get(bearer).into_iter().flat_map(|spells| spells.0.iter().copied())
 }
 
-/// Time has worn on the spells laid, by so many aging ticks. After the
-/// time that passed ([`Elapsed`](crate::game::actors::time::Elapsed)): a round's last pulses land between.
-#[derive(Event, Clone, Copy, Debug)]
-pub struct Aged {
-    pub ticks: u32,
+/// Away from combat, spells age with the other effects of elapsed time.
+pub(super) fn age_on_elapsed(elapsed: On<super::time::Elapsed>, mut commands: Commands) {
+    if !matches!(elapsed.pace, super::time::Pace::Fighting) && elapsed.ticks.aging != 0 {
+        commands.run_system_cached_with(age, elapsed.ticks.aging);
+    }
 }
 
-/// Every spell laid lasts less by the aging ticks that passed; one with no
-/// turns left is lifted.
-pub fn age(aged: On<Aged>, mut spells: Query<(Entity, &mut Turns)>, mut commands: Commands) {
+/// In combat the round invokes the same rule after the last cloud pulse.
+pub(crate) fn age(
+    In(ticks): In<u32>,
+    mut spells: Query<(Entity, &mut Turns)>,
+    mut commands: Commands,
+) {
     for (spell, mut turns) in &mut spells {
-        turns.wear(spell, aged.ticks, &mut commands);
+        turns.wear(spell, ticks, &mut commands);
     }
 }
 
@@ -437,7 +440,7 @@ pub(crate) fn age_the_woken(
     owners: Query<Option<&crate::game::world::level::LevelOwned>>,
     mut commands: Commands,
 ) -> Result {
-    let ticks = (woke.away_ms / crate::game::time::AGING_TICK_MS) as u32;
+    let ticks = woke.aging_ticks();
     for (spell, mut turns, &LaidOn(bearer)) in &mut spells {
         // The party's own are not the level's.
         if owners.get(bearer)?.is_some_and(|owner| owner.0 == woke.level) {
@@ -556,7 +559,7 @@ pub(super) mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.insert_resource(catalog());
-        world.add_observer(age);
+        world.add_observer(age_on_elapsed);
         let bearer = world.spawn_empty().id();
         let lay = |world: &mut World, spell, power, turns| {
             let laid = world
@@ -583,7 +586,7 @@ pub(super) mod tests {
         assert_eq!(absorb(&mut world, 3), 3);
         assert_eq!(absorb(&mut world, 3), 3, "the angel is gone");
         let ticks = crate::game::time::Ticks { stamina: 0, aging: 2 };
-        world.trigger(Aged { ticks: ticks.aging });
+        world.trigger(super::super::time::Elapsed { ticks, pace: super::super::time::Pace::Still });
         world.flush();
         let on = world
             .run_system_once(move |laid: Laid| {

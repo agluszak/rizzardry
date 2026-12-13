@@ -576,9 +576,9 @@ fn activate(
         }
         Action::DeleteCandidate => {
             if let Some(candidate) = session.selected
-                && let Ok(identity) = identities.get(candidate)
+                && identities.contains(candidate)
             {
-                confirmation::open(&mut commands, &assets, candidate, &identity.name, &mut focus);
+                confirmation::open(&mut commands, &assets, candidate, &mut focus);
             }
         }
         Action::Cancel => {

@@ -47,28 +47,25 @@ pub fn open_travel_question(
 ) -> Result {
     let question_id = add.entity;
     let dialog = QuestionDialog(question_id);
-    let view = commands.spawn_scene(bsn! {
-    @centred()
-    dialog TabGroup::modal() bevy::ui_widgets::ModalDialog
-    ContextPriority::<QuestionDialog>::new(1)
-    Actions<QuestionDialog> [
-        Action::<Accept>::new()
-        ActionSettings { consume_input: true }
-        Bindings [ Binding(KeyCode::Enter) ]
-        --
-        Action::<Decline>::new()
-        ActionSettings { consume_input: true }
-        Bindings [ Binding(KeyCode::Escape) ]
-    ]
-    on(move |_: On<Start<Accept>>, buttons: Query<(), With<DialogButton>>, focus: Option<Res<InputFocus>>, mut answers: MessageWriter<TravelAnswer>| {
-        if !focus.as_ref().and_then(|f| f.get()).is_some_and(|e| buttons.contains(e)) {
-            answers.write(TravelAnswer { question: question_id, accept: true });
-        }
-    })
-    on(move |_: On<Start<Decline>>, mut answers: MessageWriter<TravelAnswer>| {
-        answers.write(TravelAnswer { question: question_id, accept: false });
-    })
-    }).insert(RestoreFocus(focus.get())).id();
+    let view = commands
+        .spawn_scene(bsn! {
+        @centred()
+        dialog TabGroup::modal() bevy::ui_widgets::ModalDialog
+        ContextPriority::<QuestionDialog>::new(1)
+        Actions<QuestionDialog> [
+            Action::<Accept>::new()
+            ActionSettings { consume_input: true }
+            Bindings [ Binding(KeyCode::Enter) ]
+            --
+            Action::<Decline>::new()
+            ActionSettings { consume_input: true }
+            Bindings [ Binding(KeyCode::Escape) ]
+        ]
+        on(accept_key)
+        on(decline_key)
+        })
+        .insert(RestoreFocus(focus.get()))
+        .id();
     let question = questions.get(question_id)?;
     let level = LevelInfo::for_entrance(&question.entrance)
         .and_then(LevelInfo::name_string)
@@ -85,9 +82,7 @@ pub fn open_travel_question(
             bsn! {
                 @crate::presentation::retail_controls::image_button(sheet, Vec2::ZERO, crate::presentation::retail_controls::ControlSkin::new(0, 1, 1, 1, 0))
                 Node { position_type: PositionType::Relative } DialogButton(accept)
-                on(move |_: On<bevy::ui_widgets::Activate>, mut answers: MessageWriter<TravelAnswer>| {
-                    answers.write(TravelAnswer { question: question_id, accept });
-                })
+                on(press)
             }
         }).collect();
     commands.entity(view).queue_spawn_related_scenes::<Children>(bsn! {
@@ -110,6 +105,45 @@ pub fn open_travel_question(
             ]
     });
     Ok(())
+}
+
+fn accept_key(
+    event: On<Start<Accept>>,
+    dialogs: Query<&QuestionDialog>,
+    buttons: Query<(), With<DialogButton>>,
+    focus: Option<Res<InputFocus>>,
+    mut answers: MessageWriter<TravelAnswer>,
+) {
+    if !focus.as_ref().and_then(|f| f.get()).is_some_and(|e| buttons.contains(e))
+        && let Ok(&QuestionDialog(question)) = dialogs.get(event.context)
+    {
+        answers.write(TravelAnswer { question, accept: true });
+    }
+}
+
+fn decline_key(
+    event: On<Start<Decline>>,
+    dialogs: Query<&QuestionDialog>,
+    mut answers: MessageWriter<TravelAnswer>,
+) {
+    if let Ok(&QuestionDialog(question)) = dialogs.get(event.context) {
+        answers.write(TravelAnswer { question, accept: false });
+    }
+}
+
+fn press(
+    event: On<bevy::ui_widgets::Activate>,
+    buttons: Query<&DialogButton>,
+    parents: Query<&ChildOf>,
+    dialogs: Query<&QuestionDialog>,
+    mut answers: MessageWriter<TravelAnswer>,
+) {
+    let Ok(button) = buttons.get(event.entity) else { return };
+    if let Some(question) =
+        parents.iter_ancestors(event.entity).find_map(|entity| dialogs.get(entity).ok())
+    {
+        answers.write(TravelAnswer { question: question.0, accept: button.0 });
+    }
 }
 
 pub fn focus_ready_question(

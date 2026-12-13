@@ -192,6 +192,13 @@ pub struct Woke {
     pub away_ms: u64,
 }
 
+impl Woke {
+    /// Complete aging intervals missed while this level was away.
+    pub fn aging_ticks(&self) -> u32 {
+        (self.away_ms / crate::game::time::AGING_TICK_MS) as u32
+    }
+}
+
 /// Setting levels aside: the root is disabled and woken, and what a level
 /// owns and its props' parts go with it.
 pub fn setting_aside(app: &mut App) {

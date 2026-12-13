@@ -6,7 +6,7 @@
 //! ([`Elapsed`]); groups with nothing left to fight leave; those who held
 //! back get their breath and special attacks cool; the clouds pulse, and
 //! what the pulses did lands and its deaths are settled as they do
-//! ([`Fell`]); the spells laid age ([`Aged`]); whether the fight is over;
+//! ([`Fell`]); the spells laid age; whether the fight is over;
 //! the party looks again at who it fights; and the round is ended.
 //! Observers are not ordered, so the order is the order the steps are
 //! triggered in, each one's work done before the next is begun.
@@ -22,7 +22,6 @@ use super::{
 use crate::content::spells::Pulsing;
 use crate::game::actors::Laid;
 use crate::game::actors::Places;
-use crate::game::actors::spells::Aged;
 use crate::game::actors::spells::LaidOn;
 use crate::game::actors::time::{Elapsed, Mending, Pace};
 use crate::game::characters::Condition;
@@ -49,7 +48,7 @@ pub(super) fn end_the_round(world: &mut World, fight: Entity) -> Result {
     let leaving: Vec<Entity> = world.run_system_cached_with(leave_fight, fight)?;
     let () = world.run_system_cached_with(rest_and_cool, fight)?;
     let () = world.run_system_cached_with(pulse_clouds, fight)?;
-    world.trigger(Aged { ticks: ticks.aging });
+    world.run_system_cached_with(crate::game::actors::spells::age, ticks.aging)?;
     world.flush();
     crate::game::actors::settle(world);
     if world.get::<Battle>(fight).is_none() {

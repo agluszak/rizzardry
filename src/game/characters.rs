@@ -1104,6 +1104,7 @@ pub fn fall(
     let cheats = vitals.is_dead()
         && vitals.cheats_death(&mut conditions, (traits, mastery.0), first, &mut rng);
     if cheats {
+        vitals.fell_to = None;
         if first && let Some(fight) = fight {
             commands.entity(fell.body).insert(CheatedDeathIn(fight));
         }
@@ -1114,7 +1115,7 @@ pub fn fall(
         let side = sides.stance(&side, &conditions);
         conditions.lift_all();
         vitals.stamina.current = 0;
-        commands.entity(fell.body).insert(Dead { by: vitals.fell_to, side });
+        commands.entity(fell.body).insert(Dead { by: vitals.fell_to.take(), side });
     }
     commands.trigger(Settled);
     Ok(())

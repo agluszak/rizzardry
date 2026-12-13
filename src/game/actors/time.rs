@@ -63,10 +63,8 @@ impl Pace {
 
 /// Game time has passed, at the party's pace: so many stamina ticks and
 /// aging ticks. Whatever time wears on reacts to it: every actor, step by
-/// step ([`pass`]), and a stance set on a group; the spells laid wear
-/// separately ([`Aged`]).
-///
-/// [`Aged`]: crate::game::actors::spells::Aged
+/// step ([`pass`]), and a stance set on a group. In combat, clouds
+/// pulse before their remaining duration is reduced.
 #[derive(Event, Clone, Copy, Debug)]
 pub struct Elapsed {
     pub ticks: Ticks,
@@ -178,7 +176,7 @@ fn pass(elapsed: On<Elapsed>, mut commands: Commands) {
 /// spent at rest (retail `AgeMonsterSight` at full recovery, as the level is
 /// entered again).
 fn owe(woke: On<Woke>, mut commands: Commands) {
-    let aging = (woke.away_ms / crate::game::time::AGING_TICK_MS) as u32;
+    let aging = woke.aging_ticks();
     if aging > 0 {
         let ticks = Ticks { stamina: 0, aging };
         go_through(Span { ticks, pace: Pace::Camping, level: Some(woke.level) }, &mut commands);

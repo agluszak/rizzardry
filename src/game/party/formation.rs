@@ -31,16 +31,19 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seat {
+    member: Entity,
+    facing: Row,
+}
+
 /// Who sits where, by member entity: three seats a row.
 #[derive(Component, Debug, Default, Clone, PartialEq)]
 pub struct Formation {
-    seats: EnumMap<Row, [Option<Entity>; 3]>,
+    seats: EnumMap<Row, [Option<Seat>; 3]>,
     /// The row each dead member held, to return to when raised (retail
     /// `bOldQuadrant`).
     vacated: EntityHashMap<Row>,
-    /// The sides members turned to face, away from their row's (retail
-    /// `positions[].facing`).
-    turned: EntityHashMap<Row>,
 }
 
 impl Formation {
@@ -57,7 +60,10 @@ impl Formation {
     /// Where a member sits: its row and seat (0-2).
     pub fn place_of(&self, member: Entity) -> Option<(Row, usize)> {
         self.seats.iter().find_map(|(row, seats)| {
-            seats.iter().position(|&s| s == Some(member)).map(|seat| (row, seat))
+            seats
+                .iter()
+                .position(|seat| seat.is_some_and(|s| s.member == member))
+                .map(|seat| (row, seat))
         })
     }
 
@@ -80,17 +86,18 @@ impl Formation {
     /// the lead seat again.
     fn seat_in(&mut self, row: Row, member: Entity) -> bool {
         // A new seat faces its row's side.
-        self.turned.remove(&member);
+        let occupant =
+            Some(Seat { member, facing: if row == Row::Center { Row::Front } else { row } });
         let seats = &mut self.seats[row];
         match seats.iter().flatten().count() {
-            0 => seats[0] = Some(member),
+            0 => seats[0] = occupant,
             1 if seats[0].is_some() => {
                 seats[1] = seats[0].take();
-                seats[2] = Some(member);
+                seats[2] = occupant;
             }
             3 => return false,
             _ => match seats.iter_mut().find(|s| s.is_none()) {
-                Some(free) => *free = Some(member),
+                Some(free) => *free = occupant,
                 None => return false,
             },
         }
@@ -100,7 +107,6 @@ impl Formation {
     /// A member leaves the formation for good.
     pub fn unseat(&mut self, member: Entity) {
         self.vacated.remove(&member);
-        self.turned.remove(&member);
         self.take_seat(member);
     }
 
@@ -133,17 +139,16 @@ impl Formation {
     /// The side a member faces: their row's, the center facing front,
     /// unless they turned (retail `SetFormationPosition`).
     pub fn facing(&self, member: Entity) -> Option<Row> {
-        let row = self.row_of(member)?;
-        Some(self.turned.get(&member).copied().unwrap_or(match row {
-            Row::Center => Row::Front,
-            side => side,
-        }))
+        let (row, seat) = self.place_of(member)?;
+        self.seats[row][seat].map(|seat| seat.facing)
     }
 
     /// Turn a member toward a side (retail `TurnCharacterTowardMonster`).
     pub fn turn(&mut self, member: Entity, side: Row) {
-        if self.row_of(member).is_some() {
-            self.turned.insert(member, side);
+        if let Some((row, seat)) = self.place_of(member)
+            && let Some(occupant) = &mut self.seats[row][seat]
+        {
+            occupant.facing = side;
         }
     }
 
