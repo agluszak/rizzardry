@@ -141,6 +141,7 @@ pub(super) fn defenses(
         (&Vitals, &Conditions, Has<crate::game::combat::turn::Waited>),
         (&mut Resistances, &mut Reduction, &mut Mending),
         (&mut super::ArmourParts, &mut super::HitPlaces, &mut super::Armour),
+        Option<&mut super::arm::Arms>,
     )>,
     changed: Query<
         (),
@@ -152,6 +153,8 @@ pub(super) fn defenses(
             Changed<UsableSkills>,
             Changed<Skills>,
             Changed<Attributes>,
+            Changed<Abilities>,
+            Changed<Burden>,
         )>,
     >,
     (items, mut redressed): (Items, Redressed),
@@ -167,6 +170,7 @@ pub(super) fn defenses(
         (vitals, conditions, waited),
         (mut resistances, mut reduction, mut mending),
         armour,
+        arms,
     ) in &mut actors
     {
         let spells = laid.for_actor(entity);
@@ -178,7 +182,18 @@ pub(super) fn defenses(
             worn,
             &spells,
         );
-        if !changed.contains(entity) && !dressed.contains(&entity) && !affected(entity) {
+        let body_changed = changed.contains(entity) || dressed.contains(&entity);
+        if let (Some(arms), Some(calling), Some(burden)) = (arms, calling, burden)
+            && (body_changed || arms.is_added())
+        {
+            super::arm::write_hands(
+                entity,
+                arms,
+                (a, skills, calling, abilities, traits, burden),
+                &items,
+            );
+        }
+        if !body_changed && !affected(entity) {
             continue;
         }
         use crate::game::characters::resistance;

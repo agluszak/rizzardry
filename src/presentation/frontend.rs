@@ -7,7 +7,7 @@ use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::creation::{PARTY_LIMIT, PLAYABLE_RACES, default_gender, identity};
 use crate::game::characters::draft::{
-    Allot, Allotment, Allotted, Conceive, Forced, Introduce, MadeIn, Newborn, Pick, Picked, Points,
+    Allot, Allotment, Allotted, Conceive, Forced, Introduce, MadeIn, Newborn, Picked, Points,
     budget, may_raise_attribute, may_raise_skill, newborn_bundle, picks_left, unready,
 };
 use crate::game::characters::progression::SpellPicks;
@@ -649,12 +649,11 @@ fn activate(
         action => {
             let (
                 Some(draft),
-                Some((spent, (abilities, training, usable), (birth, calling, _, picked), identity)),
+                Some((spent, (abilities, training, usable), (birth, calling, _, _), identity)),
             ) = (editing, sheet)
             else {
                 return Ok(());
             };
-            let (_, _, allotted) = spent;
             let choices = session.choices;
             let (race, gender, profession) = (birth.race, birth.gender, calling.profession);
             let conceive = |race, gender, profession| {
@@ -665,37 +664,26 @@ fn activate(
                     profession,
                 })
             };
+            let eligible = |profession| {
+                budget(race, default_gender(profession, gender, choices.gender), profession).is_ok()
+            };
             let result = match action {
                 Action::ResetSpells => {
-                    for &spell in &picked.0 {
-                        commands.trigger(Pick { draft, spell });
-                    }
+                    commands.entity(draft).insert(Picked::default());
                     Ok(())
                 }
                 Action::Race(direction) => {
-                    let i = if choices.race {
-                        PLAYABLE_RACES.iter().position(|&r| r == race).unwrap() as i32
-                    } else if direction > 0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    let choice = (1..=11)
-                        .map(|offset| {
-                            PLAYABLE_RACES[(i + direction * offset).rem_euclid(11) as usize]
-                        })
-                        .find(|&r| budget(r, gender, profession).is_ok())
-                        .unwrap();
+                    let choice =
+                        cycle(PLAYABLE_RACES, choices.race.then_some(race), direction, |r| {
+                            budget(r, gender, profession).is_ok()
+                        });
                     conceive(choice, gender, profession).map(|c| commands.trigger(c))
                 }
                 Action::Gender(direction) => {
-                    let gender = if !choices.gender {
-                        if profession.row().only_gender == Some(Gender::Female) || direction < 0 {
-                            Gender::Female
-                        } else {
-                            Gender::Male
-                        }
-                    } else if gender == Gender::Male {
+                    let gender = if choices.gender {
+                        if gender == Gender::Male { Gender::Female } else { Gender::Male }
+                    } else if profession.row().only_gender == Some(Gender::Female) || direction < 0
+                    {
                         Gender::Female
                     } else {
                         Gender::Male
@@ -703,27 +691,18 @@ fn activate(
                     conceive(race, gender, profession).map(|c| commands.trigger(c))
                 }
                 Action::Profession(direction) => {
-                    let professions: Vec<_> = EnumSet::<Profession>::all().iter().collect();
-                    let i = if choices.profession {
-                        profession as i32
-                    } else if direction > 0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    // Skip professions unavailable to this race and gender; selection is still validated.
-                    let choice = (1..=15)
-                        .map(|offset| professions[(i + direction * offset).rem_euclid(15) as usize])
-                        .find(|&p| {
-                            budget(race, default_gender(p, gender, choices.gender), p).is_ok()
-                        })
-                        .unwrap();
+                    let choice = cycle(
+                        EnumSet::<Profession>::all().iter().collect::<Vec<_>>(),
+                        choices.profession.then_some(profession),
+                        direction,
+                        eligible,
+                    );
                     let gender = default_gender(choice, gender, choices.gender);
                     conceive(race, gender, choice).map(|c| commands.trigger(c))
                 }
                 Action::ChooseProfession(choice) => {
-                    let gender = default_gender(choice, gender, choices.gender);
-                    conceive(race, gender, choice).map(|c| commands.trigger(c))
+                    conceive(race, default_gender(choice, gender, choices.gender), choice)
+                        .map(|c| commands.trigger(c))
                 }
                 Action::ChooseRace(choice) => {
                     conceive(choice, gender, profession).map(|c| commands.trigger(c))
@@ -731,16 +710,19 @@ fn activate(
                 Action::ChooseGender(choice) => {
                     conceive(race, choice, profession).map(|c| commands.trigger(c))
                 }
-                Action::Portrait(direction) => {
-                    let portrait = identity::next_portrait(&identity.portrait, direction);
-                    let identity = Identity { portrait: portrait.into(), ..identity.clone() };
-                    commands.trigger(Introduce { draft, identity });
-                    Ok(())
-                }
-                Action::PortraitGroup(direction) => {
-                    let portrait = identity::next_portrait_group(&identity.portrait, direction);
-                    let identity = Identity { portrait: portrait.into(), ..identity.clone() };
-                    commands.trigger(Introduce { draft, identity });
+                Action::Portrait(direction) | Action::PortraitGroup(direction) => {
+                    let change = if matches!(action, Action::Portrait(_)) {
+                        identity::next_portrait
+                    } else {
+                        identity::next_portrait_group
+                    };
+                    commands.trigger(Introduce {
+                        draft,
+                        identity: Identity {
+                            portrait: change(&identity.portrait, direction).into(),
+                            ..identity.clone()
+                        },
+                    });
                     Ok(())
                 }
                 Action::Attribute(_, up) | Action::Skill(_, up) => {
@@ -762,24 +744,11 @@ fn activate(
                         Err(refusal)
                     }
                 }
-                Action::ResetAttributes => {
-                    for (a, &put) in &allotted.attributes {
-                        for _ in 0..put {
-                            commands.trigger(Allot {
-                                draft,
-                                what: Allotment::Attribute(a),
-                                up: false,
-                            });
-                        }
-                    }
-                    Ok(())
-                }
-                Action::ResetSkills => {
-                    for (s, &put) in &allotted.skills {
-                        for _ in 0..put {
-                            commands.trigger(Allot { draft, what: Allotment::Skill(s), up: false });
-                        }
-                    }
+                Action::ResetAttributes | Action::ResetSkills => {
+                    commands.trigger(crate::game::characters::draft::Refund {
+                        draft,
+                        attributes: matches!(action, Action::ResetAttributes),
+                    });
                     Ok(())
                 }
                 _ => Ok(()),
@@ -788,20 +757,10 @@ fn activate(
                 session.message = message.into();
             } else {
                 match action {
-                    Action::Race(_) => session.choices.race = true,
-                    Action::Gender(_) => session.choices.gender = true,
-                    Action::Profession(_) => session.choices.profession = true,
-                    Action::ChooseRace(_) => {
-                        session.choices.race = true;
-                        session.choices.open = None;
-                    }
-                    Action::ChooseGender(_) => {
-                        session.choices.gender = true;
-                        session.choices.open = None;
-                    }
-                    Action::ChooseProfession(_) => {
-                        session.choices.profession = true;
-                        session.choices.open = None;
+                    Action::Race(_) | Action::ChooseRace(_) => session.choices.race = true,
+                    Action::Gender(_) | Action::ChooseGender(_) => session.choices.gender = true,
+                    Action::Profession(_) | Action::ChooseProfession(_) => {
+                        session.choices.profession = true
                     }
                     _ => {}
                 }
@@ -809,6 +768,23 @@ fn activate(
         }
     }
     Ok(())
+}
+
+fn cycle<T: Copy + PartialEq>(
+    choices: impl AsRef<[T]>,
+    current: Option<T>,
+    dir: i32,
+    allowed: impl Fn(T) -> bool,
+) -> T {
+    let choices = choices.as_ref();
+    let n = choices.len() as i32;
+    let at = current
+        .and_then(|choice| choices.iter().position(|&item| item == choice))
+        .map_or(if dir > 0 { -1 } else { 0 }, |i| i as i32);
+    (1..=n)
+        .map(|step| choices[(at + step * dir).rem_euclid(n) as usize])
+        .find(|&choice| allowed(choice))
+        .expect("an eligible choice")
 }
 
 /// The picks a new character may spend, as (left, granted).

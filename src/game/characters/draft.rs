@@ -160,6 +160,31 @@ pub struct Allot {
     pub up: bool,
 }
 
+/// Give back all user-allocated points of one kind, leaving forced raises.
+#[derive(EntityEvent, Clone, Copy, Debug)]
+pub struct Refund {
+    #[event_target]
+    pub draft: Entity,
+    pub attributes: bool,
+}
+
+fn refund(
+    refund: On<Refund>,
+    mut drafts: Query<(&mut Allotted, &mut Abilities, &mut Training), With<Drafted>>,
+) -> Result {
+    let (mut allotted, mut abilities, mut training) = drafts.get_mut(refund.draft)?;
+    if refund.attributes {
+        for (attribute, put) in &mut allotted.attributes {
+            abilities.0[attribute] -= std::mem::take(put);
+        }
+    } else {
+        for (skill, put) in &mut allotted.skills {
+            training.0[skill] -= std::mem::take(put);
+        }
+    }
+    Ok(())
+}
+
 /// A spell is picked, or given back.
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct Pick {
@@ -917,6 +942,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(introduce)
         .add_observer(join)
         .add_observer(allot)
+        .add_observer(refund)
         .add_observer(advance);
 }
 

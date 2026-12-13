@@ -72,56 +72,42 @@ pub(super) fn spawn_record(
     }
     person
 }
-/// The speakers authored into a destination, resolved once while it loads.
+/// The speakers a destination needs, by device and by NPC id.
 #[derive(Debug)]
 pub struct LevelSpeakers {
     pub devices: HashMap<usize, Vec<NpcId>>,
-    scripts: Vec<Handle<DialogueScript>>,
+    ids: BTreeSet<NpcId>,
 }
 
 impl LevelSpeakers {
-    fn load(
-        content: &Catalogs,
-        geometry: &crate::content::level::LevelDefinition,
-        server: &AssetServer,
-        assets: &mut NpcAssets,
-    ) -> Self {
-        let mut names = HashMap::<_, Vec<_>>::new();
-        for (index, npc) in content.npcs.0.iter().enumerate() {
-            if npc.voice_script || npc.merchant {
-                names
-                    .entry(npc.source_name.to_ascii_lowercase())
-                    .or_default()
-                    .push(NpcId(index as u16));
-            }
-        }
-        let devices: HashMap<_, _> = geometry
+    fn new(content: &Catalogs, geometry: &crate::content::level::LevelDefinition) -> Self {
+        let devices: HashMap<_, Vec<_>> = geometry
             .triggers
             .iter()
             .enumerate()
             .filter_map(|(index, trigger)| {
-                let name = trigger.name.strip_prefix('_')?.to_ascii_lowercase();
-                Some((index, names.get(&name)?.clone()))
+                let name = trigger.name.strip_prefix('_')?;
+                let ids: Vec<_> = content
+                    .npcs
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, npc)| {
+                        (npc.voice_script || npc.merchant)
+                            && npc.source_name.eq_ignore_ascii_case(name)
+                    })
+                    .map(|(index, _)| NpcId(index as u16))
+                    .collect();
+                (!ids.is_empty()).then_some((index, ids))
             })
             .collect();
-
-        let ids: BTreeSet<_> = geometry
+        let ids = geometry
             .monsters
             .iter()
             .filter_map(|p| content.species[p.species].npc)
             .chain(devices.values().flatten().copied())
             .collect();
-        let mut scripts = Vec::new();
-        for id in ids {
-            let definition = &content.npcs[id];
-            let load =
-                |name| server.load(crate::content::paths::retail(&definition.script_path(name)));
-            scripts.push(assets.scripts.entry(id).or_insert_with(|| load(None)).clone());
-            if let Some(name) = story::alias_of(definition.kind) {
-                scripts.push(assets.renamed.entry(id).or_insert_with(|| load(Some(name))).clone());
-            }
-        }
-        Self { devices, scripts }
+        Self { devices, ids }
     }
 }
 
@@ -156,16 +142,25 @@ impl NpcPopulation<'_, '_> {
         if self.peopled.is_none() {
             return false;
         }
-        let prepared = prepared.get_or_insert_with(|| {
-            LevelSpeakers::load(content, geometry, server, &mut self.assets)
-        });
-        prepared.scripts.iter().all(|handle| {
+        let prepared = prepared.get_or_insert_with(|| LevelSpeakers::new(content, geometry));
+        let check = |handle: &Handle<DialogueScript>| {
             assert!(
                 !matches!(server.get_load_state(handle), Some(bevy::asset::LoadState::Failed(_))),
                 "NPC script failed to load"
             );
             self.scripts.contains(handle)
-        })
+        };
+        let mut ready = true;
+        for &id in &prepared.ids {
+            let definition = &content.npcs[id];
+            let load =
+                |name| server.load(crate::content::paths::retail(&definition.script_path(name)));
+            ready &= check(self.assets.scripts.entry(id).or_insert_with(|| load(None)));
+            if let Some(name) = story::alias_of(definition.kind) {
+                ready &= check(self.assets.renamed.entry(id).or_insert_with(|| load(Some(name))));
+            }
+        }
+        ready
     }
 
     /// Find a device's person among those already present or just placed.
