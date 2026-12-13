@@ -405,11 +405,10 @@ impl Means<'_, '_> {
     pub(super) fn bad_performance(
         &self,
         caster: Entity,
-        choice: MagicChoice,
         bad: PlayedBadly,
         commands: &mut Commands,
     ) {
-        commands.run_system_cached_with(super::pay, (caster, choice.castable, 0, bad.stamina));
+        commands.run_system_cached_with(pay, (caster, bad.stamina, None));
         if let Some(skill) = bad.trains {
             commands.trigger(crate::game::characters::Practise { member: caster, skill, usage: 1 });
         }

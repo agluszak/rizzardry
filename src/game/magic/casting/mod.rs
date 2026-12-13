@@ -222,7 +222,7 @@ fn work(
     let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
         Err(bad) => {
-            means.bad_performance(caster, choice, bad, &mut commands);
+            means.bad_performance(caster, bad, &mut commands);
             return None;
         }
     };

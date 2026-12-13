@@ -109,7 +109,7 @@ pub fn cast(
     // Section 3: its power.
     let powered = match means.power(caster, choice, spell, &mut rng) {
         Ok(powered) => powered,
-        Err(bad) => return means.bad_performance(caster, choice, bad, &mut commands),
+        Err(bad) => return means.bad_performance(caster, bad, &mut commands),
     };
     let power = powered.power;
     let extent = extent(power);
