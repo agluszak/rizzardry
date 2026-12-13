@@ -749,8 +749,8 @@ fn two_generators_on_arrival_share_one_encounter_slot() {
 
     let mut app = app();
     app.init_resource::<crate::game::difficulty::Difficulty>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
-        .add_plugins(plugin);
+        .init_resource::<avian3d::collider_tree::ColliderTrees>();
+    plugin(&mut app);
     with_data(&mut app);
     {
         let mut content = app.world_mut().resource_mut::<Catalogs>();
