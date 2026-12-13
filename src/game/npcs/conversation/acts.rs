@@ -277,10 +277,11 @@ pub(super) fn begin(
     mut commands: Commands,
 ) {
     let actor = begin.actor;
+    let in_hand = held.held(party.0);
     if !conversations.is_empty()
         || !freedom.free()
         || battle.is_some()
-        || (held.held(party.0).is_some() && !begin.with_held)
+        || (in_hand.is_some() && !begin.with_held)
         || !actors.available(actor, &factions)
         || scripts.get(actor).is_none()
     {
@@ -309,8 +310,7 @@ pub(super) fn begin(
         (Stance::Friendly, Some(quote)) if d.voice_script || d.monster_bound => quote,
         (Stance::Friendly, _) => greeting(npc, d),
     };
-    let offering = begin.with_held.then(|| held.held(party.0)).flatten();
-    let offers = offering.filter(|_| standing != Stance::Hostile);
+    let offers = in_hand.filter(|_| standing != Stance::Hostile);
     let mut script = super::Script::default();
     if offers.is_none() {
         script.say(quote);

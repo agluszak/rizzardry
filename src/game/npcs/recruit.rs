@@ -4,7 +4,7 @@
 use super::{ActorId, CompanionOf, Npc, People, Whereabouts};
 use crate::game::world::level::InPlay;
 use crate::{
-    content::{items::ItemId, npcs::NpcCharacter},
+    content::npcs::NpcCharacter,
     game::{
         actors::{CanFight, Nature},
         characters::{Calling, Conditions, Dead, Vitals},
@@ -82,20 +82,17 @@ pub fn companion(commands: &mut Commands, person: Entity, t: &NpcCharacter, cont
             Disabled,
         ))
         .id();
-    let mut made = |item: &ItemId, at: Place| {
-        let definition = &content.items[*item];
+    let worn = t
+        .equipment
+        .iter()
+        .enumerate()
+        .map(|(slot, item)| (Place::worn(member, EquipSlot::from_usize(slot)), item));
+    let packed =
+        t.backpack.iter().enumerate().map(|(slot, item)| (Place::packed(member, slot), item));
+    for (at, id) in worn.chain(packed).filter_map(|(at, item)| Some((at, (*item)?))) {
+        let definition = &content.items[id];
         let item = make(commands, definition, definition.full_quantity(), true);
         commands.trigger(Put { item, at });
-    };
-    for (slot, item) in t.equipment.iter().enumerate() {
-        if let Some(item) = item {
-            made(item, Place::worn(member, EquipSlot::from_usize(slot)));
-        }
-    }
-    for (slot, item) in t.backpack.iter().enumerate() {
-        if let Some(item) = item {
-            made(item, Place::packed(member, slot));
-        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,17 +132,19 @@ impl Recruiter<'_, '_> {
         if *whereabouts == Whereabouts::Killed || roster.contains(&companion) {
             return Err(JoinRefusal::Declines);
         }
-        let occupied = roster.iter().filter(|&e| members.get(e).expect("a member").2).count();
+        let (mut occupied, mut sum, mut count) = (0, 0, 0);
+        for (calling, awake, companion) in members.iter_many(roster.iter()).matched() {
+            occupied += companion as u32;
+            if awake {
+                sum += u32::from(calling.level());
+                count += 1;
+            }
+        }
         if occupied >= 2 {
             return Err(JoinRefusal::NoRoom);
         }
         let d = &content.npcs[id.0];
         let region = crate::content::levels::LevelInfo::for_path(&level.path).map_or(0, |l| l.band);
-        let (sum, count) = roster
-            .iter()
-            .map(|e| members.get(e).expect("a member"))
-            .filter(|(_, can_fight, _)| *can_fight)
-            .fold((0u32, 0u32), |(sum, count), (c, _, _)| (sum + u32::from(c.level()), count + 1));
         let waiting = d.joins_when.is_some_and(|(fact, set)| {
             !super::story::fact_named(story, &content.facts, fact)
                 .is_ok_and(|value| (value != 0) == set)
@@ -252,11 +251,9 @@ fn retire_fallen(
     level: Single<Entity, With<InPlay>>,
     mut commands: Commands,
 ) {
-    let at = *party;
+    let at = (*level, PartyBody::feet(*party));
     for (companion, &CompanionOf(person)) in &fallen {
-        // Everything they carried returns to the party; they keep their
-        // seat no longer.
-        return_to_pool(held.carried(companion), (*level, PartyBody::feet(at)), &mut commands);
+        return_to_pool(held.carried(companion), at, &mut commands);
         commands.entity(companion).remove::<PartyMember>().insert(Disabled);
         commands.entity(person).insert(Whereabouts::Killed);
     }
@@ -266,7 +263,9 @@ fn retire_fallen(
 mod tests {
     use super::*;
     use crate::content::characters::Race;
-    use crate::content::items::{EquipClass, ItemCatalog, ItemDefinition, ItemKind, QuantityKind};
+    use crate::content::items::{
+        EquipClass, ItemCatalog, ItemDefinition, ItemId, ItemKind, QuantityKind,
+    };
     use crate::content::monster::MonsterBody;
     use crate::content::npcs::NpcCatalog;
     use crate::content::npcs::NpcId;

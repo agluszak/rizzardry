@@ -236,10 +236,7 @@ pub(super) fn station(
         }
         let Some(feet) = definition.spot(spot) else { continue };
         let Some((species, kind)) = content.species.for_npc(id) else { continue };
-        handles
-            .0
-            .entry(species)
-            .or_insert_with(|| server.load(crate::content::paths::monster(&kind.model)));
+        handles.request(species, kind, &server);
         let Some(shape) = handles.get(species, &bodies) else { continue };
         let kept = Newborn::rolled(species, (feet, 0.0), (kind, shape), &mut rng);
         kept.spawn(&mut commands, root, None, Some(person), &content, (navigation, &mut configs));

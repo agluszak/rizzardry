@@ -30,7 +30,7 @@ use bevy::{
     text::EditableText,
     ui_widgets::{Activate, Button, ScrollArea, TextInput},
 };
-use layout::{build, label, paint_wells};
+use layout::{build, paint_wells};
 use trade_view::{GiftGold, gift_amount, sync_trade_rows};
 use transcript::{scroll_to_newest, sync_transcript};
 #[derive(Component)]

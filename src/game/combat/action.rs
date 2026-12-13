@@ -147,8 +147,7 @@ pub(super) fn act(
     let action = if let Some(interrupt) = stopped {
         tell(interrupt);
         if !(berserk && monster) {
-            super::turn::finish(&mut commands, actor);
-            commands.run_system_cached(super::turn::pause);
+            super::turn::finish_and_pause(&mut commands, actor);
             return Ok(());
         }
         Attempt::Strike(default_strike)
@@ -190,14 +189,12 @@ pub(super) fn act(
         }
         Attempt::Guard(ward) => {
             let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
-            super::turn::finish(&mut commands, actor);
-            commands.run_system_cached(super::turn::pause);
+            super::turn::finish_and_pause(&mut commands, actor);
             commands.entity(actor).insert((Guarding(ward), Interceptions { taken: 0, allowed }));
         }
         Attempt::Breathe(attack) => commands.run_system_cached_with(breathe, (actor, attack)),
         Attempt::Cast(choice) => {
-            super::turn::finish(&mut commands, actor);
-            commands.run_system_cached(super::turn::pause);
+            super::turn::finish_and_pause(&mut commands, actor);
             commands.trigger(Cast { caster: actor, choice, again: false });
         }
     }
@@ -283,8 +280,7 @@ fn follow_lure(
         ));
     }
     effort::exert(&mut commands, actor, Effort::Wait);
-    super::turn::finish(&mut commands, actor);
-    commands.run_system_cached(super::turn::pause);
+    super::turn::finish_and_pause(&mut commands, actor);
     Ok(())
 }
 
@@ -300,8 +296,7 @@ fn retreat(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let (walker, moved, nature, conditions) = actors.get(actor)?;
-    super::turn::finish(&mut commands, actor);
-    commands.run_system_cached(super::turn::pause);
+    super::turn::finish_and_pause(&mut commands, actor);
     if !walker.is_some_and(|w| w.speed > 0.0) || moved {
         commands.entity(actor).insert(Waited);
         effort::exert(&mut commands, actor, Effort::Wait);
@@ -359,8 +354,7 @@ fn breathe(
     let strength = crate::game::hits::specials::strength(level.get(actor)?.0 as u8, body.stamina);
     let cost = body.stamina.max / if kind.is_some() { 10 } else { 5 };
     body.tire(cost);
-    super::turn::finish(&mut commands, actor);
-    commands.run_system_cached(super::turn::pause);
+    super::turn::finish_and_pause(&mut commands, actor);
     commands.entity(actor).insert(MadeSpecial);
     round.attacked(true);
     news.write(match kind {

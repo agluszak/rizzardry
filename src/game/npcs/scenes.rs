@@ -308,13 +308,13 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::Every(seconds, reading, rows) => {
-            commands.spawn(story::Due::new(
-                story::When::Repeat {
+            commands.spawn(story::Due {
+                when: story::When::Repeat {
                     timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
                     reading: reading.clone(),
                 },
-                rows.clone(),
-            ));
+                rows: rows.clone(),
+            });
         }
         // One living member at random, for so many rounds and up to so
         // many more.
@@ -351,13 +351,16 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::AfterTalk(rows) => {
-            commands.spawn(story::Due::new(story::When::AfterTalk { begun: false }, rows.clone()));
+            commands.spawn(story::Due {
+                when: story::When::AfterTalk { begun: false },
+                rows: rows.clone(),
+            });
         }
         PartyAct::AfterBattle(reading, rows) => {
-            commands.spawn(story::Due::new(
-                story::When::AfterBattle { reading: reading.clone(), begun: false },
-                rows.clone(),
-            ));
+            commands.spawn(story::Due {
+                when: story::When::AfterBattle { reading: reading.clone(), begun: false },
+                rows: rows.clone(),
+            });
         }
     }
 }

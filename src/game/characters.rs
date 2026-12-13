@@ -374,7 +374,7 @@ impl Load {
 
 /// The load band of carrying `weight` with room for `capacity` (both in
 /// tenths of a pound): under 50%, 70%, 85%, up to 100%, then beyond.
-fn load_band(weight: u32, capacity: u32) -> Load {
+pub fn load(weight: u32, capacity: u32) -> Load {
     if capacity == 0 {
         return if weight == 0 { Load::None } else { Load::Extreme };
     }
@@ -647,12 +647,6 @@ pub fn practise_skill(
         }
     }
     improved
-}
-
-/// The load band of carrying `weight` when `(VIT + 2 x STR)` times the
-/// carry factor can be carried, in tenths of a pound.
-pub fn load(a: &Attributes, carry_factor: u32, weight: u32) -> Load {
-    load_band(weight, capacity(a, carry_factor))
 }
 
 /// Tenths of a pound: `(VIT + 2 x STR)` times the carry factor.
@@ -1205,10 +1199,14 @@ mod tests {
         let initiative =
             |load| crate::game::actors::figures::trained_initiative((1, training), a, skills, load);
         assert_eq!((initiative(Load::None), initiative(Load::Heavy)), (9, 5));
-        assert_eq!(load(a, 12, 959), Load::None);
-        assert_eq!(load(a, 12, 960), Load::Light);
-        assert_eq!(load(a, 12, 1939), Load::Heavy, "integer percent: still 100");
-        assert_eq!(load(a, 12, 1940), Load::Extreme);
+        for (weight, band) in [
+            (959, Load::None),
+            (960, Load::Light),
+            (1939, Load::Heavy), // Integer percent: still 100.
+            (1940, Load::Extreme),
+        ] {
+            assert_eq!(load(weight, capacity(a, carry)), band, "weight {weight}");
+        }
         assert_eq!(calling.experience_goal(&Experience::default()), 1000);
         // Profession and bonus skills are seeded; others are not.
         assert!(skills[Skill::CloseCombat] > training.0[Skill::CloseCombat]);

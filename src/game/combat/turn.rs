@@ -282,12 +282,10 @@ fn attacks_at(
 ) -> Option<(AttacksLeft, NextMoment)> {
     let tempo = arms.tempo();
     let slot = tempo.opening()?;
-    let accepted = match arms {
-        Arms::Hands(hands) => {
-            EnumMap::from_fn(|slot| hands[slot as usize].grip.and_then(Grip::weapon))
-        }
-        Arms::Natural(_) => EnumMap::default(),
-    };
+    let mut accepted = EnumMap::default();
+    for arm in arms.all() {
+        accepted[arm.hand] = arm.grip.and_then(Grip::weapon);
+    }
     Some((
         AttacksLeft { left: tempo.attacks, due: slot, accepted },
         NextMoment(phase(rng, own.0 + tempo.initiative[slot])),
@@ -376,6 +374,12 @@ fn breathe_as_ordered(
 /// Retire the actor's remaining actions for the round.
 pub(super) fn finish(commands: &mut Commands, actor: Entity) {
     commands.entity(actor).try_remove::<(NextMoment, AttacksLeft)>();
+}
+
+/// Spend the rest of the turn and leave time for the action on screen.
+pub(super) fn finish_and_pause(commands: &mut Commands, actor: Entity) {
+    finish(commands, actor);
+    commands.run_system_cached(pause);
 }
 
 /// Hold the fight for the action the player is watching.

@@ -198,11 +198,7 @@ pub(super) fn befalls_at_a_device(
                         content.species[entry.species].companions.iter().flatten().map(|c| c.0),
                     );
                     for species in kinds {
-                        let model = &content.species[species].model;
-                        bodies
-                            .0
-                            .entry(species)
-                            .or_insert_with(|| server.load(crate::content::paths::monster(model)));
+                        bodies.request(species, &content.species[species], &server);
                     }
                 }
                 for (_, mut generator, _) in &mut generators {

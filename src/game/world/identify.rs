@@ -303,33 +303,27 @@ impl GroupRecognition<'_, '_> {
             }
             let Some(species_id) = species_id else { continue };
             let species = &catalog[species_id];
-            if members
-                .iter_many(roster.iter())
-                .matched()
-                .any(|(_, (conditions, _, vitals), ..)| conditions.lucid(vitals))
-            {
+            let lucid = || {
+                members
+                    .iter_many(roster.iter())
+                    .matched()
+                    .filter(|(_, (conditions, _, vitals), ..)| conditions.lucid(vitals))
+            };
+            if lucid().next().is_some() {
                 self.factions.encounter(species.faction);
             }
             if !known {
-                let mut best: Option<(String, i32)> = None;
-                for ((_, identity), (conditions, _, vitals), attributes, skills, knowledge) in
-                    members.iter_many(roster.iter()).matched()
-                {
-                    if !conditions.lucid(vitals) {
-                        continue;
-                    }
-                    let score =
-                        recognition(skills, attributes, knowledge, species_id, species.level);
-                    let roll = rng.below(100) as i32;
-                    if roll < score
-                        && best.as_ref().is_none_or(|(_, margin)| score - roll > *margin)
-                    {
-                        best = Some((identity.name.clone(), score - roll));
-                    }
-                }
-                if let Some((member, _)) = best {
+                let found = lucid()
+                    .filter_map(|((_, identity), _, attributes, skills, knowledge)| {
+                        let score =
+                            recognition(skills, attributes, knowledge, species_id, species.level);
+                        let margin = score - rng.below(100) as i32;
+                        (margin > 0).then_some((identity, margin))
+                    })
+                    .reduce(|best, next| if best.1 >= next.1 { best } else { next });
+                if let Some((member, _)) = found {
                     news.write(Identified {
-                        member,
+                        member: member.name.clone(),
                         looks_like: species.shown_name(false, count).to_owned(),
                         is: species.shown_name(true, count).to_owned(),
                         count,

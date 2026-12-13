@@ -647,17 +647,13 @@ pub(super) enum When {
 
 #[derive(Component, Debug)]
 pub(super) struct Due {
-    when: When,
-    rows: Rows,
+    pub(super) when: When,
+    pub(super) rows: Rows,
 }
 
 impl Due {
     pub(super) fn now(rows: Rows) -> Self {
         Self { when: When::Next, rows }
-    }
-
-    pub(super) fn new(when: When, rows: Rows) -> Self {
-        Self { when, rows }
     }
 }
 
@@ -676,53 +672,47 @@ pub(super) fn come_due(
     let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
     for game_clock in [true, false] {
         for (entity, mut due) in &mut due {
-            let (ready, done) = match &mut due.when {
-                When::At(ms) => {
-                    let ready = game_clock && clock.ms >= *ms;
-                    (ready, ready)
-                }
+            let ready = match &mut due.when {
+                When::At(ms) => game_clock && clock.ms >= *ms,
                 _ if game_clock => continue,
-                When::Next => (true, true),
-                When::After(timer) => {
-                    let ready = timer.tick(time.delta()).is_finished();
-                    (ready, ready)
-                }
+                When::Next => true,
+                When::After(timer) => timer.tick(time.delta()).is_finished(),
                 When::AfterBattle { reading, begun } => {
                     let fighting = battle.is_some();
                     *begun |= fighting;
-                    let done = *begun && !fighting && holds(reading);
-                    (done, done)
+                    *begun && !fighting && holds(reading)
                 }
                 When::AfterTalk { begun } => {
                     let talking = !talks.is_empty();
                     *begun |= talking;
-                    let done = *begun && !talking;
-                    (done, done)
+                    *begun && !talking
                 }
                 When::Repeat { timer, reading } => {
                     if !timer.tick(time.delta()).just_finished() {
                         continue;
                     }
-                    let keep = holds(reading);
-                    (keep, !keep)
+                    if !holds(reading) {
+                        commands.entity(entity).despawn();
+                        continue;
+                    }
+                    true
                 }
                 When::Still { device, watched } => {
                     let Some(names) = &names else { continue };
-                    let moving = names
-                        .named(device)
-                        .and_then(|id| motions.get(id).ok())
-                        .is_some_and(|motion| motion.frame != motion.target);
-                    let ready = std::mem::replace(watched, true) && !moving;
-                    (ready, ready)
+                    std::mem::replace(watched, true)
+                        && !names
+                            .named(device)
+                            .and_then(|id| motions.get(id).ok())
+                            .is_some_and(|motion| motion.frame != motion.target)
                 }
             };
             if ready {
                 for row in due.rows.iter() {
                     row.clone().apply(&mut commands);
                 }
-            }
-            if done {
-                commands.entity(entity).despawn();
+                if !matches!(due.when, When::Repeat { .. }) {
+                    commands.entity(entity).despawn();
+                }
             }
         }
     }

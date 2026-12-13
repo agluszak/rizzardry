@@ -59,9 +59,22 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     if maximum < 2 || item.class == EquipClass::Ammunition {
         return;
     }
-    let (name, image, class, generic) =
-        (item.name.clone(), item.image.clone(), item.class, item.kind_name.clone());
     let assets = world.resource::<AssetServer>().clone();
+    let font = assets.load::<SpriteSheet>("retail://data/fonts/wiz_text_font.sti");
+    let sheet = assets.load::<SpriteSheet>("retail://data/dialogs/popup_splititem.sti");
+    let image = assets.load(crate::content::paths::retail(&item.image));
+    let name = item.name.clone();
+    let class = world
+        .resource::<crate::game::data::Catalogs>()
+        .strings
+        .get(1087 + u8::from(item.class) as usize)
+        .unwrap_or("");
+    let mut description = format!("{class} ({})", item.kind_name);
+    if let Some(font) = world.resource::<Assets<SpriteSheet>>().get(&font) {
+        while font.text_width(&description) > 169 {
+            description.pop();
+        }
+    }
     let previous_focus = world.resource::<InputFocus>().get();
     let overlay = world
         .spawn((
@@ -77,64 +90,47 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     let panel = world
         .spawn((absolute(Vec2::new(161., 148.), Vec2::new(322., 189.)), ChildOf(overlay)))
         .id();
-    world.spawn((
-        Picture {
-            sheet: assets.load("retail://data/dialogs/popup_splititem.sti"),
-            frame: 0,
-            at: Vec2::ZERO,
-            bounds: None,
-        },
-        ChildOf(panel),
-    ));
-    world.spawn((
-        Picture {
-            sheet: assets.load(crate::content::paths::retail(&image)),
-            frame: 0,
-            at: Vec2::new(24., 14.),
-            bounds: None,
-        },
-        ChildOf(panel),
-    ));
-    label(world, panel, &name, Vec2::new(72., 15.), 226.);
-    let class_name = world
-        .get_resource::<crate::game::data::Catalogs>()
-        .and_then(|c| c.strings.get(1087 + u8::from(class) as usize))
-        .unwrap_or("")
-        .to_owned();
-    label(world, panel, "Type", Vec2::new(72., 35.), 53.);
-    let mut description = format!("{class_name} ({generic})");
-    let font = assets.load::<SpriteSheet>("retail://data/fonts/wiz_text_font.sti");
-    if let Some(font) = world.resource::<Assets<SpriteSheet>>().get(&font) {
-        while font.text_width(&description) > 169 {
-            description.pop();
-        }
-    }
-    label(world, panel, &description, Vec2::new(129., 35.), 169.);
-    for (y, remaining) in [(53., true), (131., false)] {
-        label(world, panel, "Weight", Vec2::new(72., y), 53.);
-        label(world, panel, "Value", Vec2::new(187., y), 53.);
-        for (x, figure) in [(129., Figure::Weight(remaining)), (244., Figure::Price(remaining))] {
-            let text = label(world, panel, "", Vec2::new(x, y), 54.);
-            world.entity_mut(text).insert(figure);
-        }
+    for (sheet, at) in [(sheet.clone(), Vec2::ZERO), (image, Vec2::new(24., 14.))] {
+        world.spawn((Picture { sheet, frame: 0, at, bounds: None }, ChildOf(panel)));
     }
     let buying = matches!(q.offer.source, TradeSource::Stock(_));
-    label(
-        world,
-        panel,
-        if buying { "Items in Stock" } else { "Items To Keep" },
-        Vec2::new(72., 73.),
-        110.,
-    );
-    label(
-        world,
-        panel,
-        if buying { "Items to Buy" } else { "Items to Sell" },
-        Vec2::new(72., 111.),
-        110.,
-    );
-    let remaining = label(world, panel, "", Vec2::new(188., 73.), 51.);
-    world.entity_mut(remaining).insert(Figure::Remaining);
+    for (value, x, y, width) in [
+        (&*name, 72., 15., 226.),
+        ("Type", 72., 35., 53.),
+        (&*description, 129., 35., 169.),
+        ("Weight", 72., 53., 53.),
+        ("Value", 187., 53., 53.),
+        ("Weight", 72., 131., 53.),
+        ("Value", 187., 131., 53.),
+        (if buying { "Items in Stock" } else { "Items To Keep" }, 72., 73., 110.),
+        (if buying { "Items to Buy" } else { "Items to Sell" }, 72., 111., 110.),
+    ] {
+        let text = BitmapText {
+            value: value.to_owned(),
+            ..BitmapText::centred(font.clone(), Vec2::new(x, y), width)
+        };
+        world.spawn((text, ChildOf(panel), ZIndex(1)));
+    }
+    for (x, y, width, figure) in [
+        (188., 73., 51., Figure::Remaining),
+        (129., 53., 54., Figure::Weight(true)),
+        (244., 53., 54., Figure::Price(true)),
+        (129., 131., 54., Figure::Weight(false)),
+        (244., 131., 54., Figure::Price(false)),
+    ] {
+        world.spawn((
+            BitmapText {
+                font: font.clone(),
+                at: Vec2::new(x, y),
+                width,
+                justify: bevy::text::Justify::Right,
+                ..default()
+            },
+            ChildOf(panel),
+            figure,
+            ZIndex(1),
+        ));
+    }
     for at in [
         Vec2::new(188., 73.),
         Vec2::new(188., 111.),
@@ -143,15 +139,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         Vec2::new(129., 53.),
         Vec2::new(129., 131.),
     ] {
-        world.spawn((
-            Picture {
-                sheet: assets.load("retail://data/dialogs/popup_splititem.sti"),
-                frame: 3,
-                at,
-                bounds: None,
-            },
-            ChildOf(panel),
-        ));
+        world.spawn((Picture { sheet: sheet.clone(), frame: 3, at, bounds: None }, ChildOf(panel)));
     }
     let input = world
         .spawn((
@@ -199,15 +187,6 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
             world.entity_mut(button).insert(Control::Accept);
         } else if answer.is_none() {
             world.entity_mut(button).insert(Control::Adjust(delta));
-        }
-    }
-    let children: Vec<_> = world.get::<Children>(panel).into_iter().flatten().copied().collect();
-    for child in children {
-        let right = world.get::<Figure>(child).is_some();
-        if let Some(mut text) = world.get_mut::<BitmapText>(child) {
-            text.justify =
-                if right { bevy::text::Justify::Right } else { bevy::text::Justify::Center };
-            world.entity_mut(child).insert(ZIndex(1));
         }
     }
     world.entity_mut(overlay).observe(

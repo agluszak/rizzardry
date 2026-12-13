@@ -744,6 +744,12 @@ fn split_at(
     piece
 }
 
+fn matching_stack(world: &World, item: Entity, id: Item, identified: bool) -> Option<&Count> {
+    let count = world.get::<Count>(item)?;
+    (world.get::<Item>(item) == Some(&id) && world.get::<Known>(item)?.identified == identified)
+        .then_some(count)
+}
+
 /// Buy from these exact stacks or bundles. Capacity is checked before any
 /// stock moves; each source remainder takes one row, even if overfull.
 pub(crate) fn buy(
@@ -757,11 +763,8 @@ pub(crate) fn buy(
     let mut free = POOL_LIMIT.saturating_sub(rows.len());
     let mut room: u32 = rows
         .iter()
-        .filter_map(|&row| {
-            let count = world.get::<Count>(row)?;
-            (world.get::<Item>(row)?.0 == id && world.get::<Known>(row)?.identified)
-                .then_some(space(limit, count.of) as u32)
-        })
+        .filter_map(|&row| matching_stack(world, row, Item(id), true))
+        .map(|count| space(limit, count.of) as u32)
         .sum();
     for &(_, amount) in sources {
         let into = room.min(amount as u32);
@@ -938,18 +941,14 @@ fn receive(
             if left == 0 {
                 break;
             }
-            if target == item
-                || world.get::<Item>(target) != Some(&id)
-                || !world.get::<Known>(target).is_some_and(|k| k.identified == known.identified)
-            {
+            if target == item {
                 continue;
             }
-            if let Some(mut count) = world.get_mut::<Count>(target) {
-                let moved = left.min(space(limit, count.of));
-                if moved > 0 {
-                    count.of += moved;
-                    left -= moved;
-                }
+            let Some(count) = matching_stack(world, target, id, known.identified) else { continue };
+            let moved = left.min(space(limit, count.of));
+            if moved > 0 {
+                world.get_mut::<Count>(target).unwrap().of += moved;
+                left -= moved;
             }
         }
         let merged = amount.min(stock) - left;
@@ -996,6 +995,7 @@ fn fill_pack(
     item: Entity,
     amount: u16,
     member: Entity,
+    first: Option<Entity>,
 ) -> u16 {
     let Some(carries) = world.get::<Carries>(member) else {
         return receive(world, party, item, amount, [], Some(Place::packed(member, 0)));
@@ -1010,7 +1010,9 @@ fn fill_pack(
         party,
         item,
         amount,
-        dressed.into_iter().chain(packed.into_iter().flatten()),
+        first.into_iter().chain(
+            dressed.into_iter().chain(packed.into_iter().flatten()).filter(|e| Some(*e) != first),
+        ),
         vacant,
     )
 }
@@ -1035,7 +1037,7 @@ fn give(event: On<Give>, party: Single<Entity, With<Party>>, mut commands: Comma
                 break;
             }
             let remaining = if let Some(member) = member {
-                fill_pack(world, Some(party), item, left, member)
+                fill_pack(world, Some(party), item, left, member, None)
             } else {
                 fill_pool(world, party, item, left, None)
             };
@@ -1387,13 +1389,12 @@ fn merge(
         return;
     };
     let place = items.place(onto);
-    let (Some(held_id), Some(onto_id), Some(Place::Carried { .. } | Place::Pool { .. })) =
+    let (Some(held_id), Some(onto_id), Some(place @ (Place::Carried { .. } | Place::Pool { .. }))) =
         (items.id(held), items.id(onto), place)
     else {
         refused.write(Refused(Refusal::Nothing));
         return;
     };
-    let place = place.unwrap();
     if !items.known(held).is_some_and(|known| known.identified)
         || !items.known(onto).is_some_and(|known| known.identified)
     {
@@ -1548,17 +1549,14 @@ fn outfit(
     let worn = slot.map(|slot| (slot, items.worn(member, slot)));
     let id = coming.id;
     commands.queue(move |world: &mut World| {
-        let amount = world.get::<Count>(item).map_or(1, |count| count.of);
-        let left = match worn {
-            Some((slot, None)) => {
-                put_at(world, item, Place::worn(member, slot), None, false);
-                return;
+        if let Some((slot, None)) = worn {
+            put_at(world, item, Place::worn(member, slot), None, false);
+        } else {
+            let amount = world.get::<Count>(item).map_or(1, |count| count.of);
+            let first = worn.and_then(|(_, item)| item);
+            if fill_pack(world, None, item, amount, member, first) == amount {
+                warn!("no room for {id:?} in their pack");
             }
-            Some((_, Some(there))) => receive(world, None, item, amount, [there], None),
-            None => amount,
-        };
-        if left > 0 && fill_pack(world, None, item, left, member) == left {
-            warn!("no room for {id:?} in their pack");
         }
     });
     Ok(())
@@ -1626,38 +1624,35 @@ pub(crate) fn weigh(
 ) {
     let (party, roster) = *party;
     let mut loads: Vec<_> = members
-        .iter_many(roster.iter())
+        .iter_many_unique_mut(roster.iter())
         .matched()
-        .map(|(member, nature, vitals, attributes, _)| {
-            let weight = items.carried(member).map(|item| items.weight(item)).sum::<u32>();
+        .map(|(member, nature, vitals, attributes, burden)| {
+            let weight = items.carried(member).map(|item| items.weight(item)).sum();
             let capacity = crate::game::characters::capacity(attributes, nature.carry_factor);
-            (weight, (!vitals.is_dead()).then_some(capacity))
+            (weight, capacity, !vitals.is_dead(), burden)
         })
         .collect();
     let pool = items.pool(party).iter().map(|&item| items.weight(item)).sum();
     distribute_pool(pool, &mut loads);
-    let members = members.iter_many_unique_mut(roster.iter()).matched();
-    for ((_, nature, _, attributes, mut burden), (weight, _)) in members.zip(loads) {
-        let load = crate::game::characters::load(attributes, nature.carry_factor, weight);
-        burden.set_if_neq(Burden { weight, load });
+    for (weight, capacity, _, mut burden) in loads {
+        burden.set_if_neq(Burden { weight, load: crate::game::characters::load(weight, capacity) });
     }
 }
 
 /// Half the pool's weight goes, one tenth of a pound at a time, to the
 /// living member with the most free capacity in proportion, first on ties.
-fn distribute_pool(pool_weight: u32, loads: &mut [(u32, Option<u32>)]) {
+fn distribute_pool<T>(pool_weight: u32, loads: &mut [(u32, u32, bool, T)]) {
     for _ in 0..pool_weight / 2 {
         let best = loads
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &(weight, capacity))| {
-                capacity.map(|capacity| {
-                    (index, (capacity as f32 - weight as f32) * 100.0 / capacity as f32)
-                })
+            .iter_mut()
+            .filter(|(_, _, living, _)| *living)
+            .map(|(weight, capacity, ..)| {
+                let free = (*capacity as f32 - *weight as f32) * 100.0 / *capacity as f32;
+                (weight, free)
             })
             .reduce(|best, candidate| if best.1 >= candidate.1 { best } else { candidate });
-        let Some((index, _)) = best else { break };
-        loads[index].0 += 1;
+        let Some((weight, _)) = best else { break };
+        *weight += 1;
     }
 }
 
@@ -1928,12 +1923,12 @@ mod tests {
     /// carry none.
     #[test]
     fn the_pool_is_shared_by_free_capacity() {
-        let mut loads = [(10, Some(100)), (35, Some(100)), (0, None)];
+        let mut loads = [(10, 100, true, ()), (35, 100, true, ()), (0, 100, false, ())];
         distribute_pool(100, &mut loads);
-        assert_eq!(loads.map(|(weight, _)| weight), [48, 47, 0]);
-        let mut burdened = [(90, Some(100)), (0, Some(100))];
+        assert_eq!(loads.map(|(weight, ..)| weight), [48, 47, 0]);
+        let mut burdened = [(90, 100, true, ()), (0, 100, true, ())];
         distribute_pool(10, &mut burdened);
-        assert_eq!(burdened.map(|(weight, _)| weight), [90, 5]);
+        assert_eq!(burdened.map(|(weight, ..)| weight), [90, 5]);
     }
 
     /// A new member's starting kit is worn where it belongs: the bow in the
