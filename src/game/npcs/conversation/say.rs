@@ -114,14 +114,17 @@ pub struct Spoken {
 /// A line that was heard out is gone, and the conversation goes on.
 pub(super) fn spoken(
     spoken: On<Spoken>,
-    lines: Query<(&SaidIn, &ConversationSpeech)>,
+    mut lines: Query<(&SaidIn, &mut ConversationSpeech)>,
     mut conversations: Query<&mut Conversation>,
     mut commands: Commands,
 ) -> Result {
-    let Ok((&SaidIn(conversation), line)) = lines.get(spoken.speech) else {
+    let Ok((&SaidIn(conversation), mut line)) = lines.get_mut(spoken.speech) else {
         return Ok(());
     };
-    conversations.get_mut(conversation)?.transcript.push(TranscriptLine::Npc(line.text.clone()));
+    conversations
+        .get_mut(conversation)?
+        .transcript
+        .push(TranscriptLine::Npc(std::mem::take(&mut line.text)));
     commands.entity(spoken.speech).despawn();
     commands.run_system_cached_with(carry_on, conversation);
     Ok(())

@@ -49,10 +49,7 @@ pub(super) fn land(
     report: &mut Impact,
 ) -> Result {
     let mut previous = None;
-    let rows = strike.rows;
-    let effects = rows.effects(world.resource::<Catalogs>());
-    for spec in effects.iter().filter(|spec| spec.on != Whom::Party).cloned().chain(rows.appended())
-    {
+    for spec in strike.effects(world.resource::<Catalogs>()).filter(|spec| spec.on != Whom::Party) {
         let alive = world.get::<Vitals>(victim).is_some_and(|vitals| !vitals.is_dead());
         if let Some(outcome) = world
             .run_system_cached_with(land_row, (strike, (victim, spec, previous), &mut *report))?
@@ -68,6 +65,14 @@ pub(super) fn land(
 }
 
 impl Strike {
+    pub(super) fn effects(self, content: &Catalogs) -> impl Iterator<Item = EffectSpec> + use<> {
+        self.rows
+            .effects(content, self.strength.power)
+            .iter()
+            .cloned()
+            .chain(self.rows.appended(self.strength.power))
+    }
+
     fn spell(self, content: &Catalogs) -> Option<&SpellDefinition> {
         self.rows.spell().map(|id| &content.spells[id])
     }
@@ -307,11 +312,7 @@ pub(super) fn lands_on_party(
     let own = || spell.expect("only a spell's row is the spell's own");
     let mut previous = None;
     for spec in strike
-        .rows
         .effects(&content)
-        .iter()
-        .cloned()
-        .chain(strike.rows.appended())
         .filter_map(|row| applied::for_blow(row, strike.rows.blow()))
         .filter(|row| row.on == Whom::Party)
     {

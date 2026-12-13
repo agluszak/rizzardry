@@ -27,7 +27,7 @@ pub enum Rows {
     Backfire(SpellId),
     /// A spell laid that pulses as a round ends.
     Pulse(SpellId),
-    Fountain(crate::content::level::Restores, u32),
+    Fountain(crate::content::level::Restores),
     Special(SpecialAttackKind),
     /// A weapon's blow, or harm landing as one.
     Blow(Blow),
@@ -44,16 +44,14 @@ impl Rows {
     pub fn spell(self) -> Option<SpellId> {
         match self {
             Self::Spell(spell) | Self::Backfire(spell) | Self::Pulse(spell) => Some(spell),
-            Self::Fountain(crate::content::level::Restores::Restoration, _) => {
-                Some(SpellId::HEAL_ALL)
-            }
+            Self::Fountain(crate::content::level::Restores::Restoration) => Some(SpellId::HEAL_ALL),
             Self::Special(_) | Self::Blow(_) | Self::Fountain(..) => None,
         }
     }
 
     /// The rows themselves, in order; none for a spell the table does not
     /// name.
-    pub fn effects(self, content: &Catalogs) -> &'static [EffectSpec] {
+    pub fn effects(self, content: &Catalogs, power: u32) -> &'static [EffectSpec] {
         let row = |spell| content.spells.get(spell).and_then(row);
         match self {
             Self::Spell(spell) => row(spell).map_or(&[], |row| &row.effects),
@@ -65,17 +63,17 @@ impl Rows {
                 }
             }),
             Self::Pulse(spell) => row(spell).map_or(&[], |row| &row.pulse),
-            Self::Fountain(crate::content::level::Restores::Restoration, power) if power != 0 => {
-                Self::Spell(SpellId::HEAL_ALL).effects(content)
+            Self::Fountain(crate::content::level::Restores::Restoration) if power != 0 => {
+                Self::Spell(SpellId::HEAL_ALL).effects(content, power)
             }
             Self::Fountain(..) => &[],
             Self::Special(kind) => &super::specials::special(kind).effects,
             Self::Blow(_) => &WEAPON_EFFECTS,
         }
     }
-    pub(super) fn appended(self) -> Option<EffectSpec> {
+    pub(super) fn appended(self, amount: u32) -> Option<EffectSpec> {
         use crate::content::level::Restores;
-        let Self::Fountain(restores, amount) = self else { return None };
+        let Self::Fountain(restores) = self else { return None };
         let kind = match restores {
             Restores::Health => EffectKind::Heal,
             Restores::Stamina => EffectKind::Refresh,

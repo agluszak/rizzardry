@@ -22,38 +22,42 @@ pub const RAPAX_COMMON: i32 = Faction::RapaxCommon as i32;
 pub const RAPAX_TEMPLAR: i32 = Faction::RapaxTemplar as i32;
 const HIGARDI: [i32; 3] = [HIGARDI_BANK, HIGARDI_LUNAR_LEGION, HIGARDI_COMMON];
 
-/// Scores, offence counts and the accepted game time of the last band change.
-#[derive(Resource, Clone, Debug, PartialEq, Eq)]
-pub struct Factions {
-    encountered: [bool; 21],
-    scores: [u8; 21],
-    offences: [u8; 21],
-    band_changed: [u64; 21],
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Standing {
+    score: u8,
+    offences: u8,
+    encountered: bool,
+    band_changed: u64,
 }
+
+/// The party's history with each faction.
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct Factions([Standing; 21]);
 
 impl Default for Factions {
     /// Retail `ResetFactions`.
     fn default() -> Self {
         let scores =
             [0, 100, 0, 100, 80, 80, 80, 50, 80, 80, 80, 80, 80, 80, 70, 25, 50, 50, 80, 0, 0];
-        Factions { scores, offences: [0; 21], encountered: [false; 21], band_changed: [0; 21] }
+        Self(scores.map(|score| Standing { score, ..default() }))
     }
 }
 
 impl Factions {
+    fn get(&self, faction: i32) -> Option<&Standing> {
+        self.0.get(usize::try_from(faction).ok()?)
+    }
+
     pub fn encounter(&mut self, faction: i32) {
         if let Ok(index) = usize::try_from(faction)
-            && let Some(known) = self.encountered.get_mut(index)
+            && let Some(standing) = self.0.get_mut(index)
         {
-            *known = true;
+            standing.encountered = true;
         }
     }
+
     pub fn encountered(&self, faction: i32) -> bool {
-        usize::try_from(faction)
-            .ok()
-            .and_then(|i| self.encountered.get(i))
-            .copied()
-            .unwrap_or(false)
+        self.get(faction).is_some_and(|standing| standing.encountered)
     }
 
     /// Hostile under 34, neutral under 67, friendly above; the party is
@@ -62,9 +66,9 @@ impl Factions {
         if faction == PARTY {
             return Stance::Friendly;
         }
-        match usize::try_from(faction).ok().and_then(|f| self.scores.get(f)) {
-            Some(&score) if score < 34 => Stance::Hostile,
-            Some(&score) if score < 67 => Stance::Neutral,
+        match self.score(faction) {
+            Some(score) if score < 34 => Stance::Hostile,
+            Some(score) if score < 67 => Stance::Neutral,
             _ => Stance::Friendly,
         }
     }
@@ -72,11 +76,11 @@ impl Factions {
     /// Accepted game time of the last band change; score changes within
     /// the same band do not reset a monster group's stance policy.
     pub fn band_changed_at(&self, faction: i32) -> u64 {
-        usize::try_from(faction).ok().and_then(|f| self.band_changed.get(f)).copied().unwrap_or(0)
+        self.get(faction).map_or(0, |standing| standing.band_changed)
     }
 
     pub fn score(&self, faction: i32) -> Option<u8> {
-        usize::try_from(faction).ok().and_then(|f| self.scores.get(f)).copied()
+        self.get(faction).map(|standing| standing.score)
     }
 
     /// A scripted change (retail `ApplyFactionChange` mode 3): relative,
@@ -115,17 +119,17 @@ impl Factions {
         now: u64,
     ) -> Option<FactionNews> {
         let index = usize::try_from(faction).ok()?;
-        if index <= PARTY as usize || index >= self.scores.len() {
+        if index <= PARTY as usize || index >= self.0.len() {
             return None;
         }
-        self.offences[index] = (self.offences[index] + 1).min(250);
+        self.0[index].offences = (self.0[index].offences + 1).min(250);
         if (faction == MOOK || faction == RATTKIN_MAFIA || HIGARDI.contains(&faction))
             && self.band(faction) != Stance::Hostile
         {
             // Retail `SetFactionDispositionBand`: the hostile band's anchor.
             return self.set_score(index, 25, now);
         }
-        let loss = costs.unwrap_or(match self.offences[index] {
+        let loss = costs.unwrap_or(match self.0[index].offences {
             0..=20 => 2,
             41.. => 10,
             _ => 6,
@@ -136,16 +140,16 @@ impl Factions {
     /// Move a score by `delta`, clamped to 0..99 (retail
     /// `AdjustFactionDisposition`); any movement is news.
     fn shift(&mut self, index: usize, delta: i32, now: u64) -> Option<FactionNews> {
-        self.set_score(index, (i32::from(self.scores[index]) + delta).clamp(0, 99) as u8, now)
+        self.set_score(index, (i32::from(self.0[index].score) + delta).clamp(0, 99) as u8, now)
     }
 
     /// Commit the score, band history and notification together.
     fn set_score(&mut self, index: usize, score: u8, now: u64) -> Option<FactionNews> {
-        let before = self.scores[index];
+        let before = self.0[index].score;
         let band = self.band(index as i32);
-        self.scores[index] = score;
+        self.0[index].score = score;
         if self.band(index as i32) != band {
-            self.band_changed[index] = now;
+            self.0[index].band_changed = now;
         }
         (score != before).then_some(FactionNews { faction: index as i32, improved: score > before })
     }
@@ -182,7 +186,7 @@ mod tests {
         assert_eq!(factions.band_changed_at(UMPANI), 30);
         factions.adjust(Faction::Umpani, 100, 40);
         assert_eq!(factions.adjust(Faction::Umpani, 20, 10), None, "no movement, no news");
-        assert_eq!(factions.offences[UMPANI as usize], 0);
+        assert_eq!(factions.0[UMPANI as usize].offences, 0);
         assert_eq!(factions.adjust(Faction::Party, -100, 10), None);
         assert_eq!(factions.score(PARTY), Some(100));
     }

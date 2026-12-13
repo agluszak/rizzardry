@@ -212,7 +212,7 @@ fn pulse_clouds(
     order.sort_by_key(|(bearer, _, _, pulse)| (*bearer != party, pulse.order));
     for (bearer, laid, spell, pulse) in order {
         let rows = crate::game::hits::definitions::Rows::Pulse(laid.spell);
-        if rows.effects(&content).is_empty() {
+        if rows.effects(&content, laid.power).is_empty() {
             continue;
         }
         let victims = if pulse.on == Pulsing::AroundParty {

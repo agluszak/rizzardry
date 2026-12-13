@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use super::identify::{GroupMember, GroupMembers};
+use super::identify::{GroupMember, GroupMembers, Leader};
 use super::population::Monster;
 use crate::content::species::{Disposition, Species};
 use crate::game::actors::time::Elapsed;
@@ -35,7 +35,7 @@ impl Stance {
 
 #[derive(bevy::ecs::query::QueryData)]
 pub struct Allegiances {
-    member: Option<&'static GroupMember>,
+    pub(crate) member: Option<&'static GroupMember>,
     dead: Option<&'static crate::game::characters::Dead>,
     monster: Option<&'static Monster>,
     party: Has<crate::game::party::roster::PartyMember>,
@@ -216,21 +216,18 @@ fn stand(event: On<Stand>, clock: Res<GameClock>, mut commands: Commands) {
 /// outside a fight).
 fn forget(
     _: On<Elapsed>,
-    groups: Query<(Entity, &SetStance, &GroupMembers)>,
-    monsters: Query<(&Monster, Has<crate::game::combat::Combatant>, Has<super::identify::Leads>)>,
+    groups: Query<(Entity, &SetStance, &GroupMembers, Option<&Leader>)>,
+    monsters: Query<(&Monster, Has<crate::game::combat::Combatant>)>,
     content: Option<Res<Catalogs>>,
     (factions, clock): (Res<Factions>, Res<GameClock>),
     mut commands: Commands,
 ) {
-    for (group, set, members) in &groups {
-        let mut expired = false;
-        let fighting =
-            monsters.iter_many(members.iter()).matched().any(|(monster, fighting, leader)| {
-                expired |= leader
-                    && species(content.as_deref(), Some(monster))
-                        .is_some_and(|kind| forgets(kind, set.at, clock.ms, &factions));
-                fighting
-            });
+    for (group, set, members, leader) in &groups {
+        let fighting = monsters.iter_many(members.iter()).matched().any(|(_, fighting)| fighting);
+        let expired = leader
+            .and_then(|leader| monsters.get(leader.member()).ok())
+            .and_then(|(monster, _)| species(content.as_deref(), Some(monster)))
+            .is_some_and(|kind| forgets(kind, set.at, clock.ms, &factions));
         if !fighting && expired {
             commands.trigger(Stand { group, stance: None });
         }
@@ -273,13 +270,13 @@ pub struct Provoked;
 /// nobody.
 pub fn take_offence(
     offence: On<Provocation>,
-    monsters: Query<(Allegiances, &Vitals, &Conditions, Option<&GroupMember>)>,
+    monsters: Query<(Allegiances, &Vitals, &Conditions)>,
     sides: Sides,
     mut commands: Commands,
 ) -> Result {
-    let (side, vitals, conditions, member) = monsters.get(offence.monster)?;
+    let (side, vitals, conditions) = monsters.get(offence.monster)?;
     // One of no group (a member struck by a turned friend) turns nobody.
-    let Some(member) = member else { return Ok(()) };
+    let Some(member) = side.member else { return Ok(()) };
     commands.entity(member.0).insert(Provoked);
     if vitals.is_dead() || conditions.has(Condition::Turncoat) {
         return Ok(());

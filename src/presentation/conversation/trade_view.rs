@@ -30,7 +30,7 @@ pub(super) fn sync_trade_rows(
     views: ViewScope,
     mut commands: Commands,
     assets: Res<AssetServer>,
-    content: If<Res<crate::game::data::Catalogs>>,
+    _content: If<Res<crate::game::data::Catalogs>>,
     sessions: Query<&Conversation>,
     stocks: Query<&MerchantStock>,
     party: Single<(Entity, &PartyRoster), With<crate::game::party::roster::Party>>,
@@ -53,7 +53,6 @@ pub(super) fn sync_trade_rows(
         mut previews,
         mut gifts,
     } = widgets;
-    let items = &content.items;
     let (party, roster) = *party;
     for (list, children) in &lists {
         let session = views.session();
@@ -79,15 +78,15 @@ pub(super) fn sync_trade_rows(
         };
         let mut rows = Vec::new();
         if state.mode == Mode::Buy {
-            let shelves = stock.map(|_| trade::shelves(&held, c.actor, items));
-            for shelf in shelves.into_iter().flatten() {
-                let d = &items[shelf.item];
+            let shelves = stock.map(|_| trade::shelves(&held, c.actor));
+            for (first, units) in shelves.into_iter().flatten() {
+                let d = held.definition(first).expect("a shelf has stock");
                 if !d.merchant_cannot_sell && allows(d) {
                     rows.push(Listing {
-                        source: TradeSource::Stock(shelf.first),
-                        text: format!("{} ({})", d.name, shelf.units),
+                        source: TradeSource::Stock(first),
+                        text: format!("{} ({units})", d.name),
                         item: d,
-                        units: shelf.units,
+                        units,
                     });
                 }
             }
@@ -96,7 +95,7 @@ pub(super) fn sync_trade_rows(
             let packed =
                 member.into_iter().flat_map(|e| held.pack(e)).flatten().filter(|_| !state.pool);
             for item in pool.chain(packed) {
-                let Some(d) = held.id(item).map(|id| &items[id]) else { continue };
+                let Some(d) = held.definition(item) else { continue };
                 if allows(d) {
                     rows.push(Listing {
                         source: TradeSource::Party(item),

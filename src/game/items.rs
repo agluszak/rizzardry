@@ -114,6 +114,19 @@ pub struct Charges {
     pub left: u16,
 }
 
+/// The part of an item record that determines which stacks it joins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StackKey {
+    id: Item,
+    identified: bool,
+}
+
+impl StackKey {
+    fn new(id: Item, known: Known) -> Self {
+        Self { id, identified: known.identified }
+    }
+}
+
 /// What the party knows of an item.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Known {
@@ -538,7 +551,7 @@ impl Items<'_, '_> {
         let (other, stacks, _, theirs) = self.items.get(source).expect("an item");
         // Only stacks join.
         let (Some(count), Some(_)) = (count, stacks) else { return 0 };
-        if target == source || item != other || known.identified != theirs.identified {
+        if target == source || StackKey::new(*item, *known) != StackKey::new(*other, *theirs) {
             return 0;
         }
         self.room_in(item.0, count)
@@ -749,10 +762,9 @@ fn split_at(
     piece
 }
 
-fn matching_stack(world: &World, item: Entity, id: Item, identified: bool) -> Option<&Count> {
+fn matching_stack(world: &World, item: Entity, key: StackKey) -> Option<&Count> {
     let count = world.get::<Count>(item)?;
-    (world.get::<Item>(item) == Some(&id) && world.get::<Known>(item)?.identified == identified)
-        .then_some(count)
+    (StackKey::new(*world.get::<Item>(item)?, *world.get::<Known>(item)?) == key).then_some(count)
 }
 
 /// Buy from these exact stacks or bundles. Capacity is checked before any
@@ -768,7 +780,7 @@ pub(crate) fn buy(
     let mut free = POOL_LIMIT.saturating_sub(rows.len());
     let mut room: u32 = rows
         .iter()
-        .filter_map(|&row| matching_stack(world, row, Item(id), true))
+        .filter_map(|&row| matching_stack(world, row, StackKey { id: Item(id), identified: true }))
         .map(|count| space(limit, count.of) as u32)
         .sum();
     for &(_, amount) in sources {
@@ -949,7 +961,9 @@ fn receive(
             if target == item {
                 continue;
             }
-            let Some(count) = matching_stack(world, target, id, known.identified) else { continue };
+            let Some(count) = matching_stack(world, target, StackKey::new(id, known)) else {
+                continue;
+            };
             let moved = left.min(space(limit, count.of));
             if moved > 0 {
                 world.get_mut::<Count>(target).unwrap().of += moved;

@@ -32,22 +32,24 @@ pub struct PortraitSlots<'w, 's> {
     npcs: Query<'w, 's, (), With<crate::game::npcs::Npc>>,
 }
 impl PortraitSlots<'_, '_> {
-    fn member(&self, slot: usize) -> Option<Entity> {
-        let rpc = slot < 2;
-        self.roster.iter().filter(|e| self.npcs.contains(*e) == rpc).nth(if rpc {
-            slot
-        } else {
-            slot - 2
-        })
+    fn entries(&self) -> impl Iterator<Item = (usize, Entity)> + '_ {
+        let group = |rpc, start, count| {
+            self.roster
+                .iter()
+                .filter(move |&member| self.npcs.contains(member) == rpc)
+                .take(count)
+                .enumerate()
+                .map(move |(slot, member)| (start + slot, member))
+        };
+        group(true, 0, 2).chain(group(false, 2, 6))
     }
+
+    fn member(&self, slot: usize) -> Option<Entity> {
+        self.entries().find_map(|(index, member)| (index == slot).then_some(member))
+    }
+
     fn slot(&self, member: Entity) -> Option<usize> {
-        let rpc = self.npcs.contains(member);
-        let index = self
-            .roster
-            .iter()
-            .filter(|e| self.npcs.contains(*e) == rpc)
-            .position(|e| e == member)?;
-        (index < if rpc { 2 } else { 6 }).then_some(index + if rpc { 0 } else { 2 })
+        self.entries().find_map(|(slot, actor)| (actor == member).then_some(slot))
     }
 }
 

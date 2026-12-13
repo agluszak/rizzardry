@@ -24,26 +24,43 @@ pub struct MerchantStock {
     maintained: u64,
 }
 
-/// What a merchant has of one kind to sell: its items of that kind taken
-/// together, or one bundle of ammunition.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shelf {
-    pub item: ItemId,
-    pub first: Entity,
-    pub units: u32,
+/// A shelf is either a whole ammunition bundle, or all the stock of one
+/// item. Listing, pricing and transfer group stock by the same key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Shelf {
+    Bundle(Entity),
+    Kind(ItemId),
 }
 
-/// A merchant's shelves, in the order its stock came in.
-pub fn shelves(held: &Items, merchant: Entity, catalog: &ItemCatalog) -> Vec<Shelf> {
-    let mut shelves: Vec<Shelf> = Vec::new();
-    for &item in held.stowed(merchant) {
-        let Some(id) = held.id(item) else { continue };
-        let units = held.units(item);
-        let bundled = catalog[id].class == EquipClass::Ammunition;
-        match shelves.iter_mut().find(|shelf| shelf.item == id).filter(|_| !bundled) {
-            Some(shelf) => shelf.units += units,
-            None => shelves.push(Shelf { item: id, first: item, units }),
+impl Shelf {
+    fn of(item: Entity, definition: &ItemDefinition) -> Self {
+        if definition.class == EquipClass::Ammunition {
+            Self::Bundle(item)
+        } else {
+            Self::Kind(definition.id)
         }
+    }
+
+    fn includes(self, item: Entity, held: &Items) -> bool {
+        match self {
+            Self::Bundle(bundle) => item == bundle,
+            Self::Kind(id) => held.id(item) == Some(id),
+        }
+    }
+}
+
+/// A merchant's shelves, in the order its stock came in. Each row points
+/// to the first actual item it represents.
+pub fn shelves(held: &Items, merchant: Entity) -> Vec<(Entity, u32)> {
+    let mut positions = std::collections::HashMap::new();
+    let mut shelves: Vec<(Entity, u32)> = Vec::new();
+    for &item in held.stowed(merchant) {
+        let Some(definition) = held.definition(item) else { continue };
+        let row = *positions.entry(Shelf::of(item, definition)).or_insert_with(|| {
+            shelves.push((item, 0));
+            shelves.len() - 1
+        });
+        shelves[row].1 += held.units(item);
     }
     shelves
 }
@@ -54,11 +71,8 @@ fn stock_for<'a>(
     first: Entity,
     item: &ItemDefinition,
 ) -> impl Iterator<Item = Entity> + 'a {
-    let id = (item.class != EquipClass::Ammunition).then_some(item.id);
-    held.stowed(merchant)
-        .iter()
-        .copied()
-        .filter(move |&e| id.map_or(e == first, |id| held.id(e) == Some(id)))
+    let shelf = Shelf::of(first, item);
+    held.stowed(merchant).iter().copied().filter(move |&e| shelf.includes(e, held))
 }
 
 /// Put `units` of an item on a merchant's shelves: ammunition come from the

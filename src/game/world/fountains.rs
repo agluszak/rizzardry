@@ -53,12 +53,9 @@ pub(super) fn drink(
     }
     let power = match water.restores {
         Restores::Restoration if water.amount > 7 => 1,
-        Restores::Restoration => water.amount,
-        _ => 0,
+        _ => water.amount,
     };
-    let value = if water.restores == Restores::Restoration { power } else { water.amount };
-    let strike =
-        Strike::new(Rows::Fountain(water.restores, value), Strength { power, ..default() }, None);
+    let strike = Strike::new(Rows::Fountain(water.restores), Strength { power, ..default() }, None);
     let drinkers = roster
         .iter()
         .filter(|&entity| bodies.get(entity).is_ok_and(|body| !body.is_dead()))

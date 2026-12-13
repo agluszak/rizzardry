@@ -208,7 +208,12 @@ pub fn update_radar(
     mut blips: Query<(Entity, &mut Node, &mut BackgroundColor, &mut Visibility), With<RadarBlip>>,
     (mut items, obstacles): (
         Query<
-            (Entity, Has<crate::game::items::Hidden>, &GlobalTransform, &mut RadarItem),
+            (
+                Entity,
+                Has<crate::game::items::Hidden>,
+                crate::game::world::ActorPose,
+                &mut RadarItem,
+            ),
             With<crate::game::items::Lying>,
         >,
         WorldObstacles,
