@@ -109,12 +109,13 @@ pub fn fatigue(percent: u32) -> i32 {
     }
 }
 
-/// The level the strength of an actor's traits grows with: a monster's own
-/// level, written as it is made; the level in the profession followed now
-/// for one who trained (retail `ScaleValueByMonsterLevel`,
-/// `ScaleValueByProfessionLevel`).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mastery(pub u8);
+impl Level {
+    /// Traits grow with the current profession's level, or a monster's
+    /// own level (retail `ScaleValueByProfessionLevel`, `ScaleValueByMonsterLevel`).
+    pub fn mastery(self, calling: Option<&Calling>) -> u8 {
+        calling.map_or(self.0 as u8, Calling::mastery)
+    }
+}
 
 /// What an actor is to the effects that land on it.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]

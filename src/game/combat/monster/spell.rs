@@ -85,7 +85,7 @@ impl Spells<'_, '_> {
 /// and the power is under 8; then one less if above 1.
 pub fn comfortable(budget: u32, spell: &SpellDefinition) -> u32 {
     let mut power = 1;
-    while power < 8 && spell_failure(budget, spell, power) < 9 {
+    while power <= MAX_POWER && spell_failure(budget, spell, power) < 9 {
         power += 1;
     }
     if power > 1 { power - 1 } else { power }

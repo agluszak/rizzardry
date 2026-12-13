@@ -23,7 +23,7 @@ use crate::game::{
     world::{
         hostility::{SetStance, Sides, Stance, StandingBody},
         identify::{GroupMember, GroupMembers},
-        level::{Level, LevelOwned},
+        level::LevelOwned,
         navigation::{LevelNavigation, WalkerMotionConfig},
         obstacles::WorldObstacles,
         population::{self, Monster, MonsterBodies},
@@ -157,7 +157,7 @@ pub fn calls(
     groups: Query<&GroupMembers>,
     battle: Option<Res<Battle>>,
     mut rng: ResMut<GameRng>,
-    level: Single<&Level, With<InPlay>>,
+    level: crate::game::world::level::PlayedLevel,
     monsters: Query<(
         Entity,
         &Monster,
@@ -166,14 +166,12 @@ pub fn calls(
         Option<&LureInfluence>,
     )>,
     obstacles: WorldObstacles,
-    level_assets: Res<Assets<crate::content::level::LevelDefinition>>,
     mut commands: Commands,
 ) -> Result {
     let lure = set.entity;
     let (&Lure { against, .. }, spot, &LevelOwned(root)) = lures.get(lure)?;
     let at = spot.translation;
-    let far =
-        level_assets.get(&level.definition).ok_or("the level played is loaded")?.view_distance();
+    let far = level.of(root).ok_or("the lure's level is loaded")?.view_distance();
     let mut candidates: Vec<_> =
         monsters.iter().filter(|&(_, _, owner, ..)| owner.0 == root).collect();
     candidates.sort_unstable_by_key(|&(entity, monster, ..)| {

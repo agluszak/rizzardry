@@ -61,7 +61,7 @@ pub struct EncounterGenerator {
     pub enabled: bool,
     pub timer: Timer,
     definition: usize,
-    pub(crate) table: usize,
+    table_override: Option<usize>,
 }
 
 impl EncounterGenerator {
@@ -70,6 +70,17 @@ impl EncounterGenerator {
         encounters: &'a Encounters,
     ) -> &'a crate::content::level::Generator {
         &encounters.generators[self.definition]
+    }
+    fn table_index(&self, encounters: &Encounters) -> usize {
+        self.table_override.or(self.authored(encounters).table).expect("a generator has a table")
+    }
+
+    pub(crate) fn table<'a>(&self, encounters: &'a Encounters) -> &'a EncounterTable {
+        &encounters.tables[self.table_index(encounters)]
+    }
+
+    pub(crate) fn draw_from(&mut self, encounters: &Encounters, table: usize) {
+        self.table_override = (Some(table) != self.authored(encounters).table).then_some(table);
     }
 }
 
@@ -94,7 +105,9 @@ pub fn spawn_generators(
     commands.entity(level).insert((budget, Arrival::First));
     let generators = if encounters.held { &[][..] } else { &encounters.generators[..] };
     for (index, definition) in generators.iter().enumerate() {
-        let Some(table) = definition.table else { continue };
+        if definition.table.is_none() {
+            continue;
+        }
         let duration = jittered(interval(encounters, definition), rng);
         let mut timer = Timer::from_seconds(duration, TimerMode::Once);
         timer.set_elapsed(std::time::Duration::from_secs_f32(
@@ -106,7 +119,7 @@ pub fn spawn_generators(
                 enabled: definition.enabled && !definition.disabled,
                 timer,
                 definition: index,
-                table,
+                table_override: None,
             },
             LevelOwned(level),
         ));
@@ -164,12 +177,7 @@ fn choose_entry<'a>(
     night: bool,
     rng: &mut GameRng,
 ) -> Option<&'a crate::content::level::EncounterEntry> {
-    let drawn = match rng.below(100) {
-        0..=3 => 3,
-        4..=10 => 7,
-        11..=30 => 20,
-        _ => 70,
-    };
+    let drawn = rarity_class(rng.below(100) as f32);
     let party_level = (party_level + 0.49).floor();
     let timely = |time: EncounterTime| match time {
         EncounterTime::Always => true,
@@ -547,7 +555,7 @@ fn spawn_encounter(
         let (calling, companion) = characters.get(member).unwrap();
         (calling.level(), companion)
     }));
-    let table = &encounters.tables[generator.table];
+    let table = generator.table(encounters);
     let Some(chosen) = choose_entry(table, party_level, !clock.is_day(), &mut rng) else {
         return Ok(());
     };

@@ -17,8 +17,8 @@ use crate::content::items::{AttackEffects, AttackMode};
 use crate::game::actors::arm::{Arm, Arms, Grip};
 use crate::game::actors::{
     Abilities, Against, Armour, ArmourPart, ArmourParts, Attributes, CanFight, HitPlaces, Laid,
-    Laying, Level, Mastery, Nature, Places, Reduction, Skills, Traits, VulnerableFromBehind,
-    fatigue, reaches,
+    Laying, Level, Nature, Places, Reduction, Skills, Traits, VulnerableFromBehind, fatigue,
+    reaches,
 };
 use crate::game::characters::{
     Calling, Condition, Conditions, Practise, Vitals, scale_by_level, skill_available,
@@ -388,7 +388,7 @@ fn open(
     In((with, stance)): In<(Attack, Stance)>,
     mut commands: Commands,
     arms: Query<&Arms>,
-    attackers: Query<(&Conditions, Has<Ordered>, Option<&Lightning>)>,
+    attackers: Query<(&Conditions, Has<Ordered>, Has<Lightning>, Option<&Calling>)>,
     mut targets: Query<(Option<&mut Ordered>, &Vitals, &Conditions, &Attributes)>,
     places: Places,
     mut formation: Single<&mut Formation>,
@@ -398,7 +398,7 @@ fn open(
 ) -> Result {
     let Attack { actor, target, .. } = with;
     let arm = arms.get(with.actor)?.get(with.arm)?;
-    let (conditions, ordered, lightning) = attackers.get(actor)?;
+    let (conditions, ordered, lightning, calling) = attackers.get(actor)?;
     if ordered && stance == Stance::Hostile && !conditions.has(Condition::Turncoat) {
         commands.trigger(Provocation { monster: target });
     }
@@ -427,8 +427,11 @@ fn open(
         }
     }
     let mut most = (rng.below(arm.swings.most) as i32 + 1 + arm.swings.extra).max(1) as u32;
-    if let Some(&Lightning(level)) = lightning.filter(|_| arm.hand == WeaponSlot::Primary) {
-        if arm.sword && !conditions.has(Condition::Slowed) {
+    if lightning && arm.hand == WeaponSlot::Primary {
+        if arm.sword
+            && !conditions.has(Condition::Slowed)
+            && let Some(level) = calling.map(Calling::mastery)
+        {
             most += if rng.below(11) + u32::from(level) < 20 { 3 } else { 4 };
         }
         commands.entity(actor).remove::<Lightning>();
@@ -560,7 +563,7 @@ struct AimSwing<'w, 's> {
             &'static Vitals,
             &'static Attributes,
             StandingBody,
-            (&'static Traits, Option<&'static Calling>, &'static Mastery),
+            (&'static Traits, Option<&'static Calling>),
             &'static Conditions,
         ),
     >,
@@ -595,7 +598,7 @@ impl AimSwing<'_, '_> {
         news: &mut MessageWriter<CombatNews>,
     ) -> Result<(i32, Fate)> {
         let Attack { actor, target, .. } = with;
-        let (caster_vitals, agility, standing, (traits, calling, mastery), conditions) =
+        let (caster_vitals, agility, standing, (traits, calling), conditions) =
             self.attackers.get(actor)?;
         let blind = conditions.has(Condition::Blind);
         let (armour, unaware, (ailments, their_traits), their_agility, member, walking) =
@@ -614,7 +617,7 @@ impl AimSwing<'_, '_> {
         let aim = base - 5 * (armour.total - past) + agility;
         // A monster Monk ignores blindness for decisions, but its blind aim is still capped.
         let blind_mastery =
-            (calling.is_some() && traits.has(Trait::EffectiveWhileBlind)).then_some(mastery.0);
+            calling.filter(|_| traits.has(Trait::EffectiveWhileBlind)).map(Calling::mastery);
         let capped = |figure| {
             let blinded = attack::blind_cap(figure, blind, blind_mastery);
             difficulty.scale(blinded, standing.stance(&self.sides))
@@ -890,7 +893,7 @@ fn blow(
     In((with, victim, fate, place, surprise)): In<(Attack, Entity, Fate, usize, Surprise)>,
     mut commands: Commands,
     arms: Query<&Arms>,
-    attackers: Query<(&Mastery, &Traits, &Level)>,
+    attackers: Query<(Option<&Calling>, &Traits, &Level)>,
     victims: Query<(&Reduction, &Vitals, Option<&Ordered>, Has<PartyMember>, Has<CombatMove>)>,
     kinds: Query<&crate::game::actors::Kind>,
     round: Single<&Round, With<Battle>>,
@@ -904,7 +907,8 @@ fn blow(
     let arm = arms.get(with.actor)?.get(with.arm)?;
     news.write(CombatNews::Struck { victim, place, sound_class: arm.sound });
     practise(victim, Skill::IronSkin, &trained, &mut commands);
-    let (mastery, traits, level) = attackers.get(actor)?;
+    let (calling, traits, level) = attackers.get(actor)?;
+    let mastery = level.mastery(calling);
     let (reduction, vitals, orders, member, walking) = victims.get(victim)?;
 
     let close = !attack::keeps_distance(with.mode);
@@ -912,7 +916,7 @@ fn blow(
     let mut count = if (surprise.unaware || on_the_move) && close { 2 } else { 1 };
     if surprise.natural && close {
         count +=
-            attack::backstab_extra(rng.below(100) as i32, scale_by_level(mastery.0, 100.0) as i32);
+            attack::backstab_extra(rng.below(100) as i32, scale_by_level(mastery, 100.0) as i32);
     }
     if with.mode == AttackMode::Berserk {
         count += 1;
@@ -937,7 +941,7 @@ fn blow(
         }
         if traits.has(Trait::Knockout) {
             let knock_out = &mut carried.chances[AttackEffect::KnockOut];
-            *knock_out = (*knock_out + scale_by_level(mastery.0, 5.0) as u32).min(100);
+            *knock_out = (*knock_out + scale_by_level(mastery, 5.0) as u32).min(100);
         }
     }
     if damage == 0 {

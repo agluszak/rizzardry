@@ -47,9 +47,9 @@ impl AttacksLeft {
 }
 
 /// A Samurai's Lightning Strike, readied for the main hand's next attack
-/// (retail `extra_swings`), by their Samurai level.
+/// (retail `extra_swings`).
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Lightning(pub u8);
+pub struct Lightning;
 
 /// It has made its move this round.
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -243,7 +243,7 @@ fn member_takes_up(
         && sword_in_hand
         && rng.below(100) < u32::from(calling.scale(12.0) as u8)
     {
-        member.insert(Lightning(calling.mastery()));
+        member.insert(Lightning);
     }
     action
 }

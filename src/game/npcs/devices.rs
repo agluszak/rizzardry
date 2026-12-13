@@ -193,21 +193,16 @@ pub(super) fn befalls_at_a_device(
                     .enumerate()
                     .find(|(_, table)| table.name.eq_ignore_ascii_case(to))
             {
-                for entry in &other.entries {
-                    let kinds = std::iter::once(entry.species).chain(
-                        content.species[entry.species].companions.iter().flatten().map(|c| c.0),
-                    );
-                    for species in kinds {
-                        bodies.request(species, &content.species[species], &server);
-                    }
-                }
+                bodies.request_all(
+                    super::super::world::population::table_species(other, &content.species),
+                    &content.species,
+                    &server,
+                );
                 for (mut generator, owner) in &mut generators {
                     if owner.0 == *root
-                        && definition.encounters.tables[generator.table]
-                            .name
-                            .eq_ignore_ascii_case(from)
+                        && generator.table(&definition.encounters).name.eq_ignore_ascii_case(from)
                     {
-                        generator.table = to;
+                        generator.draw_from(&definition.encounters, to);
                     }
                 }
             }

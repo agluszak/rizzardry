@@ -170,24 +170,35 @@ impl MonsterBodies {
             .encounters
             .generators
             .iter()
-            .filter_map(|generator| generator.table)
-            .flat_map(|table| &geometry.encounters.tables[table].entries)
-            .flat_map(|entry| {
-                std::iter::once(entry.species)
-                    .chain(species[entry.species].companions.iter().flatten().map(|&(id, _)| id))
-            });
-        let mut spawnable: Vec<_> =
-            geometry.monsters.iter().map(|placed| placed.species).chain(encountered).collect();
-        spawnable.extend(crate::game::magic::workings::ELEMENTALS);
+            .filter_map(|generator| generator.table.map(|table| &geometry.encounters.tables[table]))
+            .flat_map(|table| table_species(table, species));
+        let placed = geometry.monsters.iter().map(|placed| placed.species);
         let mut bodies = Self::default();
+        bodies.request_all(
+            placed.chain(encountered).chain(crate::game::magic::workings::ELEMENTALS),
+            species,
+            assets,
+        );
+        bodies
+    }
+
+    /// Prepare a set of bodies and those their special attacks can summon.
+    pub(crate) fn request_all(
+        &mut self,
+        ids: impl IntoIterator<Item = u32>,
+        species: &MonsterCatalog,
+        assets: &AssetServer,
+    ) {
+        let mut spawnable: Vec<_> = ids.into_iter().collect();
+        let mut considered = std::collections::HashSet::new();
         let mut next = 0;
         while let Some(&id) = spawnable.get(next) {
             next += 1;
             let Some(kind) = species.kind(id) else { continue };
-            if bodies.0.contains_key(&id) {
+            if !considered.insert(id) {
                 continue;
             }
-            bodies.request(id, kind, assets);
+            self.request(id, kind, assets);
             if let Some(called) = kind
                 .special
                 .kind
@@ -196,8 +207,17 @@ impl MonsterBodies {
                 spawnable.push(called);
             }
         }
-        bodies
     }
+}
+
+pub(crate) fn table_species<'a>(
+    table: &'a crate::content::level::EncounterTable,
+    species: &'a MonsterCatalog,
+) -> impl Iterator<Item = u32> + 'a {
+    table.entries.iter().flat_map(|entry| {
+        std::iter::once(entry.species)
+            .chain(species[entry.species].companions.iter().flatten().map(|&(id, _)| id))
+    })
 }
 
 /// A monster of a species magic never takes as a target or victim (retail
@@ -269,7 +289,7 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     };
     (
         abilities,
-        (Level(u32::from(kind.level)), crate::game::actors::Mastery(kind.level)),
+        Level(kind.level as u32),
         Kind(kind.kind),
         crate::game::actors::Immune(crate::game::hits::defences::immune(kind.kind)),
         nature,

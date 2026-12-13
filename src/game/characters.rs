@@ -733,7 +733,6 @@ impl Pool {
     crate::game::actors::Attributes,
     crate::game::actors::Skills,
     crate::game::actors::Level,
-    crate::game::actors::Mastery,
     crate::game::actors::Resistances,
     crate::game::actors::Immune,
     crate::game::actors::ArmourParts,
@@ -1088,7 +1087,7 @@ pub fn fall(
         &mut Vitals,
         &mut Conditions,
         crate::game::world::hostility::Allegiances,
-        (&crate::game::actors::Traits, &crate::game::actors::Mastery),
+        (&crate::game::actors::Traits, &crate::game::actors::Level, Option<&Calling>),
         Option<&mut Tally>,
         Option<&CheatedDeathIn>,
         Has<Dead>,
@@ -1097,7 +1096,7 @@ pub fn fall(
     mut rng: ResMut<GameRng>,
     sides: crate::game::world::hostility::Sides,
 ) -> Result {
-    let (mut vitals, mut conditions, side, (traits, mastery), tally, cheated, dead) =
+    let (mut vitals, mut conditions, side, (traits, level, calling), tally, cheated, dead) =
         bodies.get_mut(fell.body)?;
     // One already dead does not fall again.
     if dead {
@@ -1106,7 +1105,7 @@ pub fn fall(
     let fight = fight.map(|fight| *fight);
     let first = fight.is_some_and(|fight| cheated != Some(&CheatedDeathIn(fight)));
     let cheats = vitals.is_dead()
-        && vitals.cheats_death(&mut conditions, (traits, mastery.0), first, &mut rng);
+        && vitals.cheats_death(&mut conditions, (traits, level.mastery(calling)), first, &mut rng);
     if cheats {
         vitals.fell_to = None;
         if first && let Some(fight) = fight {

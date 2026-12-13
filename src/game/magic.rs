@@ -228,13 +228,12 @@ fn trained_level(calling: &Calling, books: EnumSet<Spellbook>) -> i32 {
 #[derive(bevy::ecs::query::QueryData)]
 struct CastingLevel {
     calling: Option<&'static Calling>,
-    mastery: &'static crate::game::actors::Mastery,
+    level: &'static crate::game::actors::Level,
 }
 
 impl CastingLevelItem<'_, '_> {
     fn for_spell(&self, spell: &SpellDefinition) -> i32 {
-        self.calling
-            .map_or(i32::from(self.mastery.0), |calling| trained_level(calling, spell.books))
+        self.calling.map_or(self.level.0 as i32, |calling| trained_level(calling, spell.books))
     }
 }
 

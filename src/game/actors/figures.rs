@@ -12,7 +12,7 @@ use enumset::EnumSet;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
 use super::spells::{Laid, SpellChanges};
 use super::time::Mending;
-use super::{Attributes, Level, Mastery, Reduction, Resistances, Skills, UsableSkills};
+use super::{Attributes, Level, Reduction, Resistances, Skills, UsableSkills};
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Training, Vitals, scale_by_level, trained_stamina,
@@ -24,29 +24,41 @@ use crate::game::magic::castable::{SpellbookInputs, Spellbooks};
 use crate::game::magic::{SpellPoints, max_points};
 
 /// One who trained has the traits of their race and the profession they
-/// follow now, the level of all their professions together, and the level
-/// in the one followed now as their mastery.
+/// follow now, and the level of all their professions together.
 pub(super) fn follow_calling(
-    mut trained: Query<(&Calling, &Birth, &mut Traits, &mut Level, &mut Mastery), Changed<Calling>>,
+    mut trained: Query<(&Calling, &Birth, &mut Traits, &mut Level), Changed<Calling>>,
 ) {
-    for (calling, birth, mut traits, mut level, mut mastery) in &mut trained {
+    for (calling, birth, mut traits, mut level) in &mut trained {
         traits.set_if_neq(Traits(traits_of(birth.race, calling)));
         level.set_if_neq(Level(u32::from(calling.level())));
-        mastery.set_if_neq(Mastery(calling.mastery()));
     }
 }
 
 pub(super) fn attributes(
     laid: Laid,
-    mut actors: Query<(Entity, &Abilities, &Conditions, &Traits, &Mastery, &mut Attributes)>,
+    mut actors: Query<(
+        Entity,
+        &Abilities,
+        &Conditions,
+        &Traits,
+        &Level,
+        Option<&Calling>,
+        &mut Attributes,
+    )>,
     changed: Query<
         Entity,
-        Or<(Changed<Abilities>, Changed<Conditions>, Changed<Traits>, Changed<Calling>)>,
+        Or<(
+            Changed<Abilities>,
+            Changed<Conditions>,
+            Changed<Traits>,
+            Changed<Calling>,
+            Changed<Level>,
+        )>,
     >,
     mut spells: SpellChanges,
 ) {
     let affected = spells.for_actor();
-    for (actor, base, conditions, traits, mastery, mut written) in &mut actors {
+    for (actor, base, conditions, traits, level, calling, mut written) in &mut actors {
         if !changed.contains(actor) && !affected(actor) {
             continue;
         }
@@ -56,7 +68,7 @@ pub(super) fn attributes(
             base,
             &laid.for_actor(actor),
             conditions,
-            (traits, mastery.0),
+            (traits, level.mastery(calling)),
         ));
     }
 }
@@ -150,7 +162,7 @@ pub(super) fn maxima(
 pub(super) fn defenses(
     mut actors: Query<(
         Entity,
-        (&Nature, &Traits, &Mastery, &Attributes),
+        (&Nature, &Traits, &Level, &Attributes),
         (Option<&Calling>, &UsableSkills, &Skills, &Abilities, Option<&Burden>),
         (&Vitals, &Conditions, Has<crate::game::combat::turn::Waited>),
         (&mut Resistances, &mut Reduction, &mut Mending),
@@ -162,7 +174,7 @@ pub(super) fn defenses(
         Or<(
             Changed<Nature>,
             Changed<Traits>,
-            Changed<Mastery>,
+            Changed<Level>,
             Changed<Calling>,
             Changed<UsableSkills>,
             Changed<Skills>,
@@ -179,7 +191,7 @@ pub(super) fn defenses(
     let affected = spells.for_actor();
     for (
         entity,
-        (nature, traits, mastery, a),
+        (nature, traits, level, a),
         (calling, usable, skills, abilities, burden),
         (vitals, conditions, waited),
         (mut resistances, mut reduction, mut mending),
@@ -263,7 +275,7 @@ pub(super) fn defenses(
                 }
             }
         }
-        let scale = mastery.0;
+        let scale = level.mastery(calling);
         let scaled = |ability, value| traits.has(ability).then(|| scale_by_level(scale, value));
         let mut magic_rate = 1.0;
         if traits.has(Trait::FastMagicRecovery) {

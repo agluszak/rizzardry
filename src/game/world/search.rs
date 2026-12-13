@@ -164,7 +164,7 @@ pub fn search_pulse(
         ((&Traits, &Identity), &crate::game::actors::Attributes, &crate::game::actors::Skills),
         With<crate::game::actors::CanAct>,
     >,
-    hidden: Query<(Entity, &Transform), (With<Lying>, With<Hidden>)>,
+    hidden: Query<(Entity, super::ActorPose), (With<Lying>, With<Hidden>)>,
     items: Items,
     obstacles: WorldObstacles,
     _content: If<Res<crate::game::data::Catalogs>>,
@@ -193,7 +193,7 @@ pub fn search_pulse(
     }
     let Some((score, searcher)) = best else { return };
     for (target, at) in &hidden {
-        let to = at.translation;
+        let to = at.translation();
         let distance = from.distance(to);
         let ahead = (to - from).with_y(0.0).dot(forward) > 0.0;
         if distance >= SEARCH_RADIUS || distance >= score as f32 * RANGE_PER_POINT || !ahead {

@@ -58,7 +58,13 @@ pub(super) fn hear(
     sides: super::hostility::Sides,
     groups: Query<Option<&Heard>, With<MonsterGroup>>,
     leaders: Query<(
-        (&Leads, &Monster, &Position, crate::game::world::hostility::Allegiances),
+        (
+            &Leads,
+            &Monster,
+            &Position,
+            crate::game::world::hostility::Allegiances,
+            &crate::game::actors::Nature,
+        ),
         Option<&Orders>,
         Has<Combatant>,
     )>,
@@ -66,7 +72,7 @@ pub(super) fn hear(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    for ((&Leads(group), monster, at, side), orders, fighting) in &leaders {
+    for ((&Leads(group), monster, at, side, nature), orders, fighting) in &leaders {
         let Ok(heard) = groups.get(group) else { continue };
         let deaf = orders.is_some_and(|orders| orders.authored.deaf);
         let passes = match noise.to {
@@ -82,7 +88,7 @@ pub(super) fn hear(
         // their moves (retail compares the way there with the move's range
         // in thousands of units).
         let kind = &content.species[monster.species];
-        if noise.to == Hearers::All && far > (kind.combat_move_range * 20.0).floor() * 2.0 {
+        if noise.to == Hearers::All && far > nature.stride.unwrap_or(0.0).floor() * 2.0 {
             continue;
         }
         let senses = f32::from(kind.attributes.senses);
