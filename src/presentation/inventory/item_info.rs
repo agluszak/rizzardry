@@ -135,13 +135,13 @@ pub(super) fn refresh(
         &crate::game::actors::Attributes,
         &crate::game::items::Burden,
         &crate::game::actors::Nature,
-        &crate::game::actors::Armour,
+        (&crate::game::actors::Armour, &crate::game::actors::HitPlaces),
     )>,
     art: Res<InventoryArt>,
     mut values: Query<(&Value, &mut BitmapText)>,
     mut bars: Query<&mut PictureCrop, With<ExperienceBar>>,
 ) {
-    let ((calling, experience), vitals, attributes, burden, nature, armour) =
+    let ((calling, experience), vitals, attributes, burden, nature, (armour, places)) =
         members.get(screen.member).unwrap();
     let load = burden.load;
 
@@ -170,7 +170,7 @@ pub(super) fn refresh(
                 )
             }
             Value::BaseArmour => (armour.total.to_string(), None),
-            Value::AverageArmour => (armour.average.to_string(), None),
+            Value::AverageArmour => (armour.average(places).to_string(), None),
             Value::Attribute(attribute) => (attributes[attribute].to_string(), None),
         };
         if text.value != value {

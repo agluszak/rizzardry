@@ -181,7 +181,7 @@ pub fn use_reached_links(
         match kind {
             LinkKind::Teleport | LinkKind::Climb => {
                 if let Ok((mut position, mut transform)) = bodies.get_mut(entity) {
-                    position.0 = reached.end_point + Vec3::Y * walker.float_height;
+                    position.0 = reached.end_point + Vec3::Y * walker.float_height();
                     transform.translation = position.0;
                 }
             }

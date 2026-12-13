@@ -18,7 +18,7 @@ use bevy::prelude::*;
 
 use super::interaction::{Confront, Guarded};
 use super::level::{Level, LevelOwned};
-use super::props::{PropMotion, PropPart};
+use super::props::{Prop, PropMotion, PropPart};
 use crate::content::items::Dice;
 use crate::content::level::{Arrival, TriggerAction, TriggerUse, VariableName};
 use crate::game::characters::Vitals;
@@ -83,10 +83,6 @@ pub enum Slot {
 /// several, so this is a list, not a relationship.
 #[derive(Component, Debug)]
 pub struct Recipients(pub Vec<Entity>);
-
-/// The prop's centre, used when there is no solid part to measure to.
-#[derive(Component, Debug)]
-pub struct Reach(Vec3);
 
 /// Only level-wide variables and visit state live on the level.
 #[derive(Component, Debug, Default)]
@@ -344,7 +340,7 @@ fn activate(
         &mut TriggerState,
         &LevelOwned,
         Has<Guarded>,
-        (Option<&Reach>, Option<&Children>),
+        (Option<&Prop>, Option<&Children>),
         Has<NpcSpeaker>,
     )>,
     mut doors: Query<&mut DoorState>,
@@ -358,7 +354,7 @@ fn activate(
     mut commands: Commands,
 ) -> Result {
     let (device, by) = (activate.device, activate.by);
-    let (named, state, owner, guarded, (reach, children), speaks) = devices.get_mut(device)?;
+    let (named, state, owner, guarded, (prop, children), speaks) = devices.get_mut(device)?;
     // A device that speaks for someone is used by being spoken through.
     if speaks {
         return Ok(());
@@ -372,12 +368,14 @@ fn activate(
             // Reach is from the party's eye to the prop's nearest part, or
             // its centre for one with nothing solid.
             let eye = PartyBody::eye(at);
-            let Some(reach) = reach else { return Ok(()) };
+            let Some(model) = prop.and_then(|prop| prop.model(owner, &definitions)) else {
+                return Ok(());
+            };
             let solid = children.into_iter().flatten().filter_map(|&c| parts.get(c).ok());
             let distance = solid
                 .map(|(at, shape)| shape.distance_to_point(at.translation, at.rotation, eye, true))
                 .min_by(f32::total_cmp)
-                .unwrap_or_else(|| eye.distance(reach.0));
+                .unwrap_or_else(|| eye.distance(model.centre()));
             if !freedom.free()
                 || !ready
                 || !(named_definition.range.0..=named_definition.range.1).contains(&distance)
@@ -459,7 +457,7 @@ fn perform(
     devices: Query<(
         &Device,
         &LevelOwned,
-        Option<&Reach>,
+        Option<&Prop>,
         Option<&Recipients>,
         Has<super::containers::Container>,
         Option<&Gate>,
@@ -475,14 +473,15 @@ fn perform(
     mut commands: Commands,
 ) -> Result {
     use TriggerAction::*;
-    let (definition, &LevelOwned(level), reach, recipients, container, gate) =
-        devices.get(device)?;
+    let (definition, owner, prop, recipients, container, gate) = devices.get(device)?;
     if gate.is_some_and(|gate| !gate.lets_through(&access.p0(), (&story, &factions), &mut commands))
     {
         return Ok(());
     }
     let mut environment = access.p1();
-    let definition = definition.authored(&LevelOwned(level), &definitions)?;
+    let level = owner.0;
+    let definition = definition.authored(owner, &definitions)?;
+    let at = || device_sound_position(definition, prop, owner, &definitions);
     let chosen = doing.slot.get(definition);
     let linked = recipients.into_iter().flat_map(|r| r.0.iter().copied());
     let decline = |effects: &mut MessageWriter<TriggerEffect>| {
@@ -493,7 +492,7 @@ fn perform(
         Nothing => None,
         NoRuntimeAction | Sound => {
             if matches!(chosen.action, Sound) {
-                sound(definition, reach, &mut effects);
+                sound(definition, at, &mut effects);
             }
             return decline(&mut effects);
         }
@@ -582,7 +581,7 @@ fn perform(
             None
         }
         Fountain(fountain) => {
-            let at = definition.place.or(reach.map(|reach| reach.0));
+            let at = at();
             commands
                 .run_system_cached_with(super::fountains::drink, (device, doing, *fountain, at));
             return Ok(());
@@ -612,13 +611,22 @@ struct Environment<'w, 's> {
     emitters: Query<'w, 's, (&'static mut super::particles::Emitter, &'static LevelOwned)>,
 }
 
+fn device_sound_position(
+    definition: &crate::content::level::TriggerDefinition,
+    prop: Option<&Prop>,
+    owner: &LevelOwned,
+    levels: &super::level::PlayedLevel,
+) -> Option<Vec3> {
+    definition.place.or_else(|| Some(prop?.model(owner, levels)?.centre()))
+}
+
 fn sound(
     definition: &crate::content::level::TriggerDefinition,
-    reach: Option<&Reach>,
+    position: impl FnOnce() -> Option<Vec3>,
     effects: &mut MessageWriter<TriggerEffect>,
 ) {
     if let Some(sound) = &definition.sound {
-        let at = definition.place.or(reach.map(|reach| reach.0));
+        let at = position();
         effects.write(TriggerEffect::Sound { path: sound.path.clone(), volume: sound.volume, at });
     }
 }
@@ -631,15 +639,19 @@ pub(super) fn commit(commands: &mut Commands, device: Entity, doing: Doing) {
 /// Play the sound and run linked devices before changing the source's variable.
 fn finish_use(
     In((device, doing)): In<(Entity, Doing)>,
-    devices: Query<(&Device, &LevelOwned, Option<&Reach>, Option<&Recipients>)>,
+    devices: Query<(&Device, &LevelOwned, Option<&Prop>, Option<&Recipients>)>,
     definitions: super::level::PlayedLevel,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
-    let (definition, owner, reach, recipients) = devices.get(device)?;
+    let (definition, owner, prop, recipients) = devices.get(device)?;
     let definition = definition.authored(owner, &definitions)?;
     if definition.sound_on_commit {
-        sound(definition, reach, &mut effects);
+        sound(
+            definition,
+            || device_sound_position(definition, prop, owner, &definitions),
+            &mut effects,
+        );
     }
     if definition.fire_linked {
         for &recipient in recipients.into_iter().flat_map(|r| &r.0) {

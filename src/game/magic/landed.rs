@@ -191,7 +191,7 @@ pub fn finish_cast(
     mut commands: Commands,
 ) {
     let Ok((follow, deed)) = deeds.get(landed.deed) else { return };
-    let caster = follow.caster;
+    let caster = deed.strike.by.expect("cast follow-up has an original caster");
     if follow.sure || landed.affected {
         for &(skill, usage) in &follow.skills {
             commands.trigger(Practise { member: caster, skill, usage });

@@ -78,7 +78,7 @@ pub fn build_monster_instances(
             .spawn((
                 ModelRoot,
                 Transform {
-                    translation: Vec3::NEG_Y * walker.map_or(0.0, |w| w.float_height),
+                    translation: Vec3::NEG_Y * walker.map_or(0.0, Walker::float_height),
                     rotation: Quat::from_rotation_y(std::f32::consts::PI),
                     scale: Vec3::splat(monster.body.scale),
                 },

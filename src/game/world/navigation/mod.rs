@@ -170,7 +170,7 @@ pub fn insert_walker(
             SENSOR_RADIUS.min(radius),
             0.0,
         )),
-        Walker { speed, float_height },
+        Walker { speed },
         AgentTarget3d::None,
         Velocity3d::default(),
     ));
@@ -196,14 +196,19 @@ pub fn insert_walker(
 #[derive(Component, Debug)]
 pub struct Walker {
     pub speed: f32,
+}
+
+impl Walker {
     /// How far the body's origin floats above its feet.
-    pub float_height: f32,
+    pub fn float_height(&self) -> f32 {
+        float_height(self.speed)
+    }
 }
 
 /// Where the feet of something at `origin` are: under a walker's floating
 /// body, else at its origin.
 pub fn feet(origin: Vec3, walker: Option<&Walker>) -> Vec3 {
-    origin - Vec3::Y * walker.map_or(0.0, |w| w.float_height)
+    origin - Vec3::Y * walker.map_or(0.0, Walker::float_height)
 }
 
 /// Install a level's navigation under its root, as part of its activation:

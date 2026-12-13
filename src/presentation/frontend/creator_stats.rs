@@ -2,7 +2,9 @@
 use super::{Action, Creation, CreatorChoice, NameInput, NicknameInput, Page};
 use crate::content::characters::{Attribute, Gender, Profession, Realm, Skill};
 use crate::content::ui::SpriteSheet;
-use crate::game::actors::{Abilities, Armour, Attributes, Nature, Resistances, UsableSkills};
+use crate::game::actors::{
+    Abilities, Armour, Attributes, HitPlaces, Nature, Resistances, UsableSkills,
+};
 use crate::game::characters::draft::{self, Allotted, Picked};
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Training, Vitals};
@@ -406,7 +408,7 @@ pub(super) fn refresh(
         (Ref<Birth>, Ref<Calling>),
         (Ref<Abilities>, Ref<Training>, Ref<UsableSkills>),
         (Ref<Attributes>, Ref<Vitals>, Ref<Nature>),
-        (Ref<Armour>, Ref<Resistances>, Ref<SpellPoints>),
+        (Ref<Armour>, Ref<HitPlaces>, Ref<Resistances>, Ref<SpellPoints>),
         (Ref<SpellPicks>, Ref<Picked>),
     )>,
     art: Single<Ref<StatsAssets>>,
@@ -427,7 +429,7 @@ pub(super) fn refresh(
     let (birth, calling) = who;
     let (abilities, training, usable) = sheet;
     let (attributes, vitals, nature) = figures;
-    let (armour, resistances, spell_points) = defences;
+    let (armour, places, resistances, spell_points) = defences;
     let (granted, picked) = spells;
     // The page shows the draft: redraw it only when the draft, the words
     // or the art change, or when the page gains parts.
@@ -441,6 +443,7 @@ pub(super) fn refresh(
         || vitals.is_changed()
         || nature.is_changed()
         || armour.is_changed()
+        || places.is_changed()
         || resistances.is_changed()
         || spell_points.is_changed()
         || granted.is_changed()
@@ -591,7 +594,7 @@ pub(super) fn refresh(
                 (crate::game::characters::capacity(&attributes, nature.carry_factor) / 10)
                     .to_string()
             }),
-            Value::Armour => when(race_chosen, &|| armour.average.to_string()),
+            Value::Armour => when(race_chosen, &|| armour.average(&places).to_string()),
             Value::SpellPoints => when(race_chosen, &|| spell_points.total().1.to_string()),
             Value::SkillTotal => when(profession_chosen, &|| allotted.skill_points.to_string()),
             Value::Resistance(realm) => {
@@ -739,6 +742,7 @@ mod tests {
                 Attributes::default(),
                 Nature::default(),
                 Armour::default(),
+                HitPlaces::default(),
                 Resistances::default(),
                 Picked::default(),
             ))

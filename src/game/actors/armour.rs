@@ -79,8 +79,6 @@ pub struct Armour {
     pub total: i32,
     /// Against being pierced where struck, besides the total.
     pub pierced: i32,
-    /// Over its places, each weighed by how often a blow lands there.
-    pub average: i32,
 }
 
 impl Armour {
@@ -88,6 +86,12 @@ impl Armour {
     /// covers the place.
     pub fn at(&self, place: &HitPlace) -> i32 {
         self.total + self.pierced + place.cover
+    }
+
+    /// The displayed armour, weighted by where blows land.
+    pub fn average(&self, places: &HitPlaces) -> i32 {
+        let weighed: i32 = places.places.iter().map(|p| p.chance as i32 * self.at(p)).sum();
+        if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 }
     }
 }
 
@@ -204,7 +208,6 @@ pub(super) fn protection<'a>(
     let unseated = conditions.unseats(traits.0);
     let total = if unseated { sum.min(-5) } else { sum };
     let pierced = if about { spells.penetration } else { 0 };
-    let mut weighed = 0;
     for i in 0..places.places.len() {
         let place = places.places[i];
         let cover = if let Some(part) = place.part {
@@ -218,10 +221,8 @@ pub(super) fn protection<'a>(
         if cover != place.cover {
             places.places[i].cover = cover;
         }
-        weighed += place.chance as i32 * (total + pierced + cover);
     }
-    let average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
-    armour.set_if_neq(Armour { total, pierced, average });
+    armour.set_if_neq(Armour { total, pierced });
     parts.set_if_neq(now);
 }
 #[cfg(test)]
@@ -296,7 +297,7 @@ mod tests {
         // Head, body, legs, hands, feet.
         assert_eq!(at(&app, &armour), [total + 5, total + 2, total + 2, total + 2, total + 2]);
         // 15 in a hundred land on the head: 3 x 15 = 45 of 100, under a half.
-        assert_eq!(armour.average, total + 2);
+        assert_eq!(armour.average(app.world().get::<HitPlaces>(member).unwrap()), total + 2);
 
         let asleep = (Condition::Asleep, Lasting::Rounds(3));
         app.world_mut().get_mut::<Conditions>(member).unwrap().afflict(asleep.0, asleep.1);

@@ -3,9 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::{
-    Device, DeviceNames, DialState, DoorState, LevelState, LightActivation, Reach, Recipients,
-};
+use super::{Device, DeviceNames, DialState, DoorState, LevelState, LightActivation, Recipients};
 use crate::content::items::LootTables;
 use crate::content::level::{LevelDefinition, TriggerAction};
 use crate::game::world::containers::Container;
@@ -68,9 +66,6 @@ pub fn spawn_devices(
             state.variables.entry(name.clone()).or_insert(i32::from(value));
         }
         let prop = attached[index].map(|(_, prop)| prop);
-        if let Some(prop) = prop {
-            device.insert(Reach(prop.centre()));
-        }
         let actions = std::iter::once(&definition.initial)
             .chain(definition.alternate.iter())
             .chain(definition.fallback.iter())

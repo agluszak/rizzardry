@@ -83,7 +83,6 @@ pub struct Report {
 /// Follow-up for a cast, owned by its deed until it lands.
 #[derive(Component, Clone, Debug)]
 pub struct FollowUp {
-    pub caster: Entity,
     pub skills: Vec<(crate::content::characters::Skill, u32)>,
     pub sure: bool,
     /// Repeat this choice while a victim needs it; true watches stamina.

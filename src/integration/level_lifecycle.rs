@@ -259,7 +259,9 @@ fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
 
 #[test]
 fn a_linked_device_changes_the_variable_before_its_source_settles() {
-    use crate::content::level::{StateChange, VariableName};
+    use crate::content::level::{
+        PropModel, PropModelPart, StateChange, TriggerSound, VariableName,
+    };
     use crate::game::world::triggers::{Activate, By, DeviceNames, LevelState, TriggerEffect};
 
     let mut app = app();
@@ -277,10 +279,33 @@ fn a_linked_device_changes_the_variable_before_its_source_settles() {
         initial_state: Some(false),
         ..trigger(name)
     };
-    world.resource_mut::<Assets<LevelDefinition>>().get_mut(&definition).unwrap().triggers = vec![
-        device("source", StateChange::Toggle, vec![1]),
-        device("recipient", StateChange::Set, vec![]),
-    ];
+    let centre = Vec3::new(1.0, 2.0, 3.0);
+    {
+        let mut assets = world.resource_mut::<Assets<LevelDefinition>>();
+        let mut geometry = assets.get_mut(&definition).unwrap();
+        geometry.props.push(PropModel {
+            name: "bell".into(),
+            collidable: false,
+            face_camera: true,
+            frames_per_second: 10.0,
+            parts: vec![PropModelPart {
+                transform: Transform::from_translation(centre),
+                keys: vec![],
+                collision: CollisionMesh::default(),
+            }],
+            wraps: false,
+            slots: vec![],
+            trigger: Some(0),
+        });
+        geometry.triggers = vec![
+            crate::content::level::TriggerDefinition {
+                sound: Some(TriggerSound { path: "bell.wav".into(), volume: 1.0 }),
+                sound_on_commit: true,
+                ..device("source", StateChange::Toggle, vec![1])
+            },
+            device("recipient", StateChange::Set, vec![]),
+        ];
+    }
     app.update();
     let world = app.world_mut();
     let ids = world.get::<DeviceNames>(level).unwrap();
@@ -290,6 +315,11 @@ fn a_linked_device_changes_the_variable_before_its_source_settles() {
     let state = |device| world.get::<crate::game::world::triggers::TriggerState>(device).unwrap();
     assert!(state(source).fired && state(recipient).fired);
     assert_eq!(world.get::<LevelState>(level).unwrap().value(&flag), 0);
+    let effects = world.resource::<Messages<TriggerEffect>>();
+    assert!(effects.get_cursor().read(effects).any(|effect| matches!(
+        effect,
+        TriggerEffect::Sound { at: Some(at), .. } if *at == centre
+    )));
 }
 
 /// Leave the test level through the real travel boundary for another that the
@@ -480,14 +510,16 @@ fn direct_damage_settles_death_once() {
     use crate::game::world::navigation::Walker;
     use avian3d::prelude::Position;
     let physical = Vec3::new(20.0, 3.0, 40.0);
-    world.entity_mut(target).insert((Position(physical), Walker { speed: 2.0, float_height: 1.0 }));
+    let walker = Walker { speed: 2.0 };
+    let feet = physical - Vec3::Y * walker.float_height();
+    world.entity_mut(target).insert((Position(physical), walker));
     assert_eq!(hit(world), 10);
     assert!(world.get::<crate::game::characters::Vitals>(target).unwrap().is_dead());
     assert!(
         world
             .query_filtered::<&Transform, With<Lying>>()
             .iter(world)
-            .all(|at| { at.translation == physical - Vec3::Y + Vec3::Y * 0.25 })
+            .all(|at| { at.translation == feet + Vec3::Y * 0.25 })
     );
     hit(world);
     assert_eq!(world.query::<&PartyInventory>().single(world).unwrap().gold, 7);

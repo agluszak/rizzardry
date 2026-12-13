@@ -122,8 +122,8 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
             },
             Vitals::full(20, 100),
             crate::game::actors::Frame { health: 20, stamina: 100 },
-            Transform::from_xyz(0.0, 0.0, distance),
-            Walker { speed: 1.0, float_height: 0.0 },
+            Transform::from_xyz(0.0, Walker { speed: 1.0 }.float_height(), distance),
+            Walker { speed: 1.0 },
             Combatant(battle),
             GroupMember(group),
         ))
@@ -763,7 +763,7 @@ fn a_group_whose_spell_reaches_the_party_opens_a_fight() {
         world
             .entity_mut(foe)
             .remove::<Combatant>()
-            .insert(Walker { speed: 0.0, float_height: 0.0 });
+            .insert((Walker { speed: 0.0 }, Transform::from_xyz(0.0, 0.0, 15.0)));
         caster(world, foe, spells);
         world.despawn(fight);
         refresh(world);

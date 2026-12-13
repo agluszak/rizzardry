@@ -259,7 +259,7 @@ pub(super) fn draw_party(
         (&crate::game::characters::Identity, &crate::game::characters::Birth),
         &Vitals,
         &crate::game::characters::Conditions,
-        &crate::game::actors::Armour,
+        (&crate::game::actors::Armour, &crate::game::actors::HitPlaces),
     )>,
     held: crate::game::items::Items,
     portraits: Query<&SlotPortrait>,
@@ -286,7 +286,8 @@ pub(super) fn draw_party(
             visible.set_if_neq(Visibility::Hidden);
             continue;
         };
-        let Ok((entity, (identity, birth), vitals, conditions, armour)) = members.get(member)
+        let Ok((entity, (identity, birth), vitals, conditions, (armour, places))) =
+            members.get(member)
         else {
             visible.set_if_neq(Visibility::Hidden);
             continue;
@@ -365,7 +366,7 @@ pub(super) fn draw_party(
             }
             Part::Armour => {
                 shown = !dead;
-                value = Some(armour.average.to_string());
+                value = Some(armour.average(places).to_string());
             }
             Part::Name => value = Some(identity.name.clone()),
             Part::HitPoints => {

@@ -764,11 +764,15 @@ fn draw_header_condition(
 fn draw_header_hands(
     screen: Single<&InventoryScreen>,
     assets: Res<AssetServer>,
-    members: Query<(&crate::game::characters::Birth, &crate::game::actors::Armour)>,
+    members: Query<(
+        &crate::game::characters::Birth,
+        &crate::game::actors::Armour,
+        &crate::game::actors::HitPlaces,
+    )>,
     held: Items,
     mut parts: Query<(&HeaderHand, &mut Visibility, Option<&mut Picture>, Option<&mut BitmapText>)>,
 ) {
-    let (birth, armour) = members.get(screen.member).unwrap();
+    let (birth, armour, places) = members.get(screen.member).unwrap();
     let worn = |slot| held.worn(screen.member, slot);
     let two_handed =
         held.worn_definition(screen.member, EquipSlot::Primary).is_some_and(|d| d.two_handed);
@@ -800,7 +804,7 @@ fn draw_header_hands(
             (HeaderHand::Armour, _, Some(mut text)) => {
                 text.reborrow()
                     .map_unchanged(|text| &mut text.value)
-                    .set_if_neq(armour.average.to_string());
+                    .set_if_neq(armour.average(places).to_string());
             }
             _ => {}
         }

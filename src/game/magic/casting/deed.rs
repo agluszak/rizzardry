@@ -245,7 +245,6 @@ pub fn cast(
     let mut deed = commands.spawn((
         LetGo,
         FollowUp {
-            caster,
             skills: practice,
             sure: flies,
             repeat: recasts.then_some((choice, row.watches_stamina)),
