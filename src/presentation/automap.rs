@@ -112,9 +112,25 @@ pub fn load_automap_art(mut commands: Commands, assets: Res<AssetServer>) {
 }
 
 #[derive(Debug)]
-struct NoteDraft {
-    original: Option<usize>,
-    at: Vec2,
+enum NoteDraft {
+    New(Vec2),
+    Existing(usize),
+}
+
+impl NoteDraft {
+    fn original(&self) -> Option<usize> {
+        match *self {
+            Self::New(_) => None,
+            Self::Existing(index) => Some(index),
+        }
+    }
+
+    fn position(&self, notes: &MapNotes) -> Option<Vec2> {
+        match *self {
+            Self::New(at) => Some(at),
+            Self::Existing(index) => Some(notes.notes.get(index)?.position),
+        }
+    }
 }
 
 /// The open automap. Absent while exploring.
@@ -561,7 +577,7 @@ fn click_map(
     let original = notes.nearest(point, reach, map.layer);
     match map.tool {
         Some(MapTool::AddNote) if notes.has_room() => {
-            map.editing = Some(NoteDraft { original: None, at: point });
+            map.editing = Some(NoteDraft::New(point));
         }
         Some(MapTool::AddNote) => {}
         Some(MapTool::EraseNote) => {
@@ -574,8 +590,7 @@ fn click_map(
         }
         None => {
             if let Some(index) = original {
-                map.editing =
-                    Some(NoteDraft { original: Some(index), at: notes.notes[index].position });
+                map.editing = Some(NoteDraft::Existing(index));
             } else {
                 map.zoom_in(point);
             }
@@ -601,13 +616,13 @@ pub fn draw_notes(
     }
     // Retain each marker/label while panning, editing and changing layers.
     let draft = map.editing.as_ref();
-    let hidden = draft.and_then(|d| d.original);
+    let hidden = draft.and_then(NoteDraft::original);
     let shown = notes
         .notes
         .iter()
         .enumerate()
         .map(|(i, n)| (Some(i), n.position, n.layer, n.text.as_str()));
-    let editing = draft.map(|d| (None, d.at, map.layer, ""));
+    let editing = draft.and_then(|d| Some((None, d.position(&notes)?, map.layer, "")));
     for (key, position, layer_index, value) in shown.chain(editing) {
         let at = map.project(position);
         let show = key.is_some() && key != hidden && layer_index == map.layer && !value.is_empty();

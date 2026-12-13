@@ -13,7 +13,7 @@ use super::{
     Parting, TradeQuote, TranscriptLine,
 };
 use crate::content::characters::Skill;
-use crate::content::items::{AMMUNITION_BUNDLE, EquipClass, ItemId, QuantityKind};
+use crate::content::items::{EquipClass, ItemId, QuantityKind};
 use crate::content::npcs::{DialogueOp, NpcDefinition, TopicCategory};
 use crate::game::characters::Practise;
 use crate::game::combat::Battle;
@@ -539,7 +539,7 @@ pub(super) fn offer(
     let item = &actors.content.items[id];
     let count = held.units(source);
     let worth = match (item.class, item.quantity) {
-        (EquipClass::Ammunition, _) => (item.value * count).div_ceil(AMMUNITION_BUNDLE),
+        (EquipClass::Ammunition, _) => trade::ammunition_value(item.value, count) as u32,
         (_, QuantityKind::Stack) => item.value * count.max(1),
         _ => item.value,
     };

@@ -35,7 +35,7 @@ pub(crate) fn sync_note_input(
     }
     let Ok(parent) = viewport.single() else { return };
     let text = draft
-        .original
+        .original()
         .and_then(|i| notes.get(map.level).ok()?.notes.get(i))
         .map_or("", |n| n.text.as_str());
     let entity = commands
@@ -126,13 +126,11 @@ pub(crate) fn finish_note_input(
             && *outcome == FinishNote::Accept
         {
             let text = input.value().to_string();
-            let edit = match draft.original {
-                Some(index) => Edit::Retype { index, text },
-                None => Edit::Pin(crate::game::automap::MapNote {
-                    position: draft.at,
-                    layer: map.layer,
-                    text,
-                }),
+            let edit = match draft {
+                NoteDraft::Existing(index) => Edit::Retype { index, text },
+                NoteDraft::New(position) => {
+                    Edit::Pin(crate::game::automap::MapNote { position, layer: map.layer, text })
+                }
             };
             commands.trigger(CommitNote { level: map.level, edit });
         }
@@ -144,10 +142,15 @@ pub(crate) fn draw_note_input(
     map: Single<&Automap>,
     art: Res<AutomapArt>,
     sheets: Res<Assets<SpriteSheet>>,
+    notes: Query<&MapNotes>,
     mut inputs: Query<(&EditableText, &mut Node), With<NoteInput>>,
 ) {
     let Some(font) = sheets.get(&art.font) else { return };
-    let Some(draft) = &map.editing else { return };
+    let Some(at) =
+        notes.get(map.level).ok().and_then(|notes| map.editing.as_ref()?.position(notes))
+    else {
+        return;
+    };
     for (input, mut node) in &mut inputs {
         let height = font
             .frames
@@ -155,7 +158,7 @@ pub(crate) fn draw_note_input(
             .map_or(11., |f| (i32::from(f.offset[1]) + f.height as i32).max(1) as f32);
         let size =
             Vec2::new(font.text_width(input.editor.raw_text()).max(20) as f32 + 2., height + 2.);
-        let at = map.project(draft.at) + Vec2::new(MARKER / 2. + 1., -size.y / 2.);
+        let at = map.project(at) + Vec2::new(MARKER / 2. + 1., -size.y / 2.);
         node.set_if_neq(Node { border: UiRect::all(px(1)), ..absolute(at, size) });
     }
 }

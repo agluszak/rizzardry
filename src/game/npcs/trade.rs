@@ -2,7 +2,7 @@
 use super::ActorId;
 use crate::{
     content::{
-        items::{EquipClass, ItemCatalog, ItemDefinition, ItemId, QuantityKind},
+        items::{AMMUNITION_BUNDLE, EquipClass, ItemCatalog, ItemDefinition, ItemId, QuantityKind},
         npcs::NpcDefinition,
     },
     game::{
@@ -70,7 +70,7 @@ fn stock(commands: &mut Commands, merchant: Entity, definition: &ItemDefinition,
         commands.trigger(Put { item, at: Place::Container(merchant) });
     };
     if definition.class == EquipClass::Ammunition {
-        (0..units).for_each(|_| put(25));
+        (0..units).for_each(|_| put(AMMUNITION_BUNDLE as u16));
     } else if definition.quantity == QuantityKind::Stack {
         if units > 0 {
             put(units as u16);
@@ -128,16 +128,25 @@ pub struct Quote {
     pub quantity: u32,
     pub gold: u32,
 }
-/// Something a merchant is to have on its shelves from a time on (retail
-/// `AddNpcItemWithDelay`): it is there when the merchant is next visited
-/// after that time.
+/// Stock due on a future visit to this merchant.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Delivery {
+#[relationship(relationship_target = Deliveries)]
+pub(super) struct Delivery {
+    #[relationship]
     pub merchant: Entity,
     pub item: ItemId,
     pub units: u32,
-    /// Game milliseconds.
     pub due: u64,
+}
+
+#[derive(Component, Debug)]
+#[relationship_target(relationship = Delivery, linked_spawn)]
+pub(super) struct Deliveries(Vec<Entity>);
+
+impl Deliveries {
+    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.0.iter().copied()
+    }
 }
 
 /// The party visits someone, who keeps shop if a merchant.
@@ -199,6 +208,11 @@ fn replenish(
         stock(commands, merchant, &items[r.item], n);
     }
 }
+/// Retail values ammunition per bundle, rounding the value of loose rounds up.
+pub(super) fn ammunition_value(value: u32, units: u32) -> u64 {
+    (u64::from(value) * u64::from(units)).div_ceil(u64::from(AMMUNITION_BUNDLE))
+}
+
 fn price(
     d: &NpcDefinition,
     item: &ItemDefinition,
@@ -214,9 +228,7 @@ fn price(
     let factor = if buying { d.sell_factor - adjustment } else { d.buy_factor + adjustment };
     let factor = if factor <= 0.0 { 0.1 } else { factor };
     let amount = if item.class == EquipClass::Ammunition {
-        let value = (u64::from(item.value) * u64::from(units))
-            .div_ceil(u64::from(crate::content::items::AMMUNITION_BUNDLE));
-        (factor * value as f32) as u64
+        (factor * ammunition_value(item.value, units) as f32) as u64
     } else {
         u64::from((factor * item.value as f32) as u32) * u64::from(units)
     };
@@ -370,8 +382,8 @@ impl Terms<'_> {
 /// sale) and what it lacks may come in.
 fn maintain(
     visit: On<Visit>,
-    deliveries: Query<(Entity, &Delivery)>,
-    mut stocks: Query<(&ActorId, Option<&mut MerchantStock>)>,
+    deliveries: Query<&Delivery>,
+    mut stocks: Query<(&ActorId, Option<&mut MerchantStock>, Option<&Deliveries>)>,
     held: Items,
     content: If<Res<Catalogs>>,
     clock: Res<GameClock>,
@@ -388,10 +400,11 @@ fn maintain(
     {
         let merchant = visit.merchant;
         // One who keeps no stock has none to see to.
-        let (id, Some(mut stock)) = stocks.get_mut(merchant)? else { return Ok(()) };
+        let (id, Some(mut stock), pending) = stocks.get_mut(merchant)? else { return Ok(()) };
         // What was to come has come.
-        for (delivery, due) in &deliveries {
-            if due.merchant == merchant && due.due <= clock.ms {
+        for delivery in pending.into_iter().flat_map(Deliveries::iter) {
+            let due = deliveries.get(delivery)?;
+            if due.due <= clock.ms {
                 self::stock(&mut commands, merchant, &items[due.item], due.units);
                 commands.entity(delivery).despawn();
             }

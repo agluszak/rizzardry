@@ -109,7 +109,7 @@ impl Plugin for PresentationPlugin {
         .add_message::<party_voice::SpokenRemark>()
         .add_message::<automap::OpenAutomap>()
         .init_resource::<effects::CameraShake>()
-        .init_resource::<effects::ScreenDim>()
+        .add_systems(Startup, effects::spawn_dim_pane)
         .init_resource::<party_voice::Fallen>()
         .add_observer(party_voice::react_to_losses)
         .init_resource::<notices::TextLog>()

@@ -510,7 +510,10 @@ fn press(
     mut buttons: Query<(&mut SlotButton, &ChildOf)>,
     art: Query<&MemberArt>,
     roster: Single<Ref<PartyRoster>>,
-    targeting: crate::game::magic::castable::SpellSources,
+    (targeting, occasion): (
+        crate::game::magic::castable::SpellSources,
+        crate::game::magic::occasion::Occasion,
+    ),
     (party, held): (
         Single<Entity, With<crate::game::party::roster::PartyRoster>>,
         crate::game::items::Items,
@@ -545,7 +548,7 @@ fn press(
     // A spell for one party member is aimed by clicking their portrait
     // (retail `AimAtCharacter`).
     if let Ok((mut view, target)) = views.single_mut()
-        && view.wants_member(&targeting, target)
+        && view.wants_member(&targeting, target.is_some_and(|target| target.is_device(&occasion)))
     {
         view.aim_at(member);
         return Ok(());

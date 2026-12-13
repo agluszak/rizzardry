@@ -21,7 +21,7 @@ use crate::game::data::Catalogs;
 use crate::game::difficulty::Difficulty;
 use crate::game::party::body::PartyBody;
 use crate::game::rng::GameRng;
-use crate::game::time::{DAY_MS, GameClock};
+use crate::game::time::GameClock;
 use crate::game::world::level::InPlay;
 
 /// Past ten hours away the encounters about are rolled afresh rather than
@@ -143,13 +143,6 @@ fn jittered(interval: f32, rng: &mut GameRng) -> f32 {
     rng.below(jitter as u32 * 2 + 1) as f32 + interval - jitter
 }
 
-/// Whether it is night now: before 5:00 or after 22:00 (retail
-/// `SelectEncounterCandidates`).
-fn night(clock: &GameClock) -> bool {
-    let ms = clock.ms % DAY_MS;
-    !(ms > 18_000_000 && ms <= 79_200_000)
-}
-
 /// Retail's rarity classes.
 fn rarity_class(rarity: f32) -> u8 {
     match rarity {
@@ -208,7 +201,7 @@ fn choose_entry<'a>(
 fn group_size(kind: &Species, party_level: f32, difficulty: Difficulty, rng: &mut GameRng) -> u32 {
     let dice: Dice = kind.group_size;
     let fewest = (dice.base + dice.count).max(0) as u32;
-    let most = (dice.base + dice.count * dice.sides).max(0) as u32;
+    let most = dice.maximum();
     let middle = (fewest + most) as f32 * 0.5;
     let mut rolled = rng.roll(dice);
     if f32::from(kind.display_level) / party_level >= 1.2 {
@@ -555,7 +548,7 @@ fn spawn_encounter(
         (calling.level(), companion)
     }));
     let table = &encounters.tables[generator.table];
-    let Some(chosen) = choose_entry(table, party_level, night(&clock), &mut rng) else {
+    let Some(chosen) = choose_entry(table, party_level, !clock.is_day(), &mut rng) else {
         return Ok(());
     };
     let species = &content.species;

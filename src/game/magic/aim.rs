@@ -97,13 +97,12 @@ pub enum Area {
 pub struct About {
     pub body: Option<Entity>,
     pub spot: Vec3,
-    pub origin: Vec3,
 }
 
 impl About {
     /// About a spot, with no body.
     pub fn spot(spot: Vec3) -> Self {
-        Self { body: None, spot, origin: spot }
+        Self { body: None, spot }
     }
 }
 
@@ -152,7 +151,7 @@ impl Reaching<'_, '_> {
     /// About a body, at its feet.
     pub fn about(&self, body: Entity) -> About {
         let feet = self.place(body).feet;
-        About { body: Some(body), spot: feet, origin: feet }
+        About { body: Some(body), spot: feet }
     }
 
     /// The friend an aim from `whose` takes: the body aimed at, if it is
@@ -235,7 +234,7 @@ impl Reaching<'_, '_> {
             }
             Shape::Blast => {
                 let blast =
-                    Area::Blast { spot: about.spot, origin: about.origin, radius: extent.radius };
+                    Area::Blast { spot: about.spot, origin: about.spot, radius: extent.radius };
                 self.takes(blast, whose, against)
             }
             Shape::Reached => self.takes(Area::Reached { reach: extent.reach }, whose, against),

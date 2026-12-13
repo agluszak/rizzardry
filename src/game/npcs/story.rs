@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::conversation::{Begin, Conversation, PartyRemark, Script as TalkScript, carry_on};
 use super::population::GreetsOnArrival;
-use super::trade::Delivery;
+use super::trade::{Deliveries, Delivery};
 use super::{ActorId, Alias, CompanionOf, Embodied, Npc, NpcAssets, People, Whereabouts};
 use crate::content::characters::{Attribute, Profession, Race, Skill};
 use crate::content::factions::Faction;
@@ -1008,7 +1008,7 @@ pub(super) fn befalls_someone(
     conversations: Query<(Entity, &Conversation)>,
     (spots, places): (PlayedLevel, Places),
     (content, clock): (Res<Catalogs>, Res<GameClock>),
-    (assets, deliveries): (Res<NpcAssets>, Query<(Entity, &Delivery)>),
+    (assets, deliveries, pending): (Res<NpcAssets>, Query<&Delivery>, Query<&Deliveries>),
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
 ) -> Result {
@@ -1162,11 +1162,10 @@ pub(super) fn befalls_someone(
         // What they were yet to get, they do not.
         PersonAct::Unstock(kind, item) => {
             if let Some((merchant, _)) = of_kind(kind, &people) {
-                let due = deliveries.iter().filter(|(_, delivery)| {
-                    delivery.merchant == merchant && delivery.item == ItemId(*item)
-                });
-                for (delivery, _) in due {
-                    commands.entity(delivery).despawn();
+                for delivery in pending.get(merchant).into_iter().flat_map(Deliveries::iter) {
+                    if deliveries.get(delivery).is_ok_and(|due| due.item == ItemId(*item)) {
+                        commands.entity(delivery).despawn();
+                    }
                 }
             }
         }

@@ -365,8 +365,7 @@ fn project_modes(
     views: ViewScope,
     mut commands: Commands,
     (sessions, speaking): (Query<&Conversation>, Query<(), With<Speaking>>),
-    npcs: Query<(&crate::game::npcs::ActorId, &Npc)>,
-    catalogs: If<Res<Catalogs>>,
+    npcs: Query<(&Npc, Has<trade::MerchantStock>)>,
     clock: Res<crate::game::time::GameClock>,
     mut panels: Query<
         (&mut Node, Option<&ModePanel>, Has<QuoteBubble>, Has<MenuPanel>),
@@ -387,8 +386,7 @@ fn project_modes(
         };
         crate::presentation::screen_art::display_if(&mut node, visible);
     }
-    let Ok((id, npc)) = npcs.get(c.actor) else { return };
-    let merchant = catalogs.npcs[id.npc()].owns_stock;
+    let Ok((npc, merchant)) = npcs.get(c.actor) else { return };
     for (entity, button, disabled, was_selected) in &controls {
         use DialogueButton::*;
         let enabled = match *button {
@@ -428,8 +426,7 @@ fn activate_control(
     buttons: Query<&DialogueButton, Without<InteractionDisabled>>,
     view: Single<(&ConversationView, &mut DialogueState)>,
     sessions: Query<crate::game::npcs::conversation::DialogueReadOnly>,
-    npcs: Query<&crate::game::npcs::ActorId>,
-    catalogs: Res<Catalogs>,
+    merchants: Query<(), With<trade::MerchantStock>>,
     selected: Res<SelectedMember>,
     roster: Single<&PartyRoster>,
     art: Res<crate::presentation::main_screen::magic_view::MagicViewArt>,
@@ -441,7 +438,7 @@ fn activate_control(
         DialogueButton::Approach(approach) => commands.trigger(Sway { conversation, approach }),
         DialogueButton::Trade => {
             let talk = sessions.get(conversation)?;
-            let merchant = catalogs.npcs[npcs.get(talk.conversation.actor)?.npc()].owns_stock;
+            let merchant = merchants.contains(talk.conversation.actor);
             state.set_mode(if merchant { Mode::Buy } else { Mode::Give });
         }
         DialogueButton::Mode(mode) => state.set_mode(mode),

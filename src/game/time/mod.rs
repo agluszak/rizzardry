@@ -40,6 +40,10 @@ impl Default for GameClock {
     }
 }
 
+/// Retail's sunrise and sunset, shared by encounter selection and the sky.
+pub const DAWN_MS: u64 = 5 * HOUR_MS;
+pub const DUSK_MS: u64 = 22 * HOUR_MS;
+
 /// Game milliseconds per real millisecond while exploring.
 pub const EXPLORATION_RATE: u64 = 12;
 /// Game milliseconds per real millisecond while camping.
@@ -62,10 +66,18 @@ impl GameClock {
         GameClock { ms, nanos: 0 }
     }
 
+    pub fn time_of_day(&self) -> u64 {
+        self.ms % DAY_MS
+    }
+
+    pub fn is_day(&self) -> bool {
+        (DAWN_MS + 1..=DUSK_MS).contains(&self.time_of_day())
+    }
+
     /// The time of day as 0..=255: 0 is midnight, 128 noon (retail
     /// `((ms / 1000) << 8) / 86400`).
     pub fn phase(&self) -> u8 {
-        (((self.ms % DAY_MS) / 1000) * 256 / 86_400) as u8
+        ((self.time_of_day() / 1000) * 256 / 86_400) as u8
     }
 
     /// Pass `real` time at `rate` game milliseconds per real one, keeping

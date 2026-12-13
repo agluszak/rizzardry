@@ -16,9 +16,10 @@ pub(super) enum Figure {
     Price(bool),
     Weight(bool),
 }
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub(super) enum Control {
     Accept,
+    Cancel,
     Adjust(i32),
 }
 
@@ -155,15 +156,19 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         ))
         .id();
     world.entity_mut(panel).insert(Draft { view, source: q.offer.source, input });
-    for (at, first, delta, answer) in [
-        (Vec2::new(217., 90.), 9, -1, None),
-        (Vec2::new(190., 90.), 4, 1, None),
-        (Vec2::new(237., 149.), 0, 0, Some(true)),
-        (Vec2::new(273., 149.), 5, 0, Some(false)),
+    for (at, first, control) in [
+        (Vec2::new(217., 90.), 9, Control::Adjust(-1)),
+        (Vec2::new(190., 90.), 4, Control::Adjust(1)),
+        (Vec2::new(237., 149.), 0, Control::Accept),
+        (Vec2::new(273., 149.), 5, Control::Cancel),
     ] {
-        let path = if answer.is_some() { "popup_confirmationbuttons" } else { "popup_splititem" };
-        let button = world
+        let path = match control {
+            Control::Adjust(_) => "popup_splititem",
+            _ => "popup_confirmationbuttons",
+        };
+        world
             .spawn((
+                control,
                 crate::presentation::retail_controls::button_art(
                     assets.load(format!("retail://data/dialogs/{path}.sti")),
                     at,
@@ -171,23 +176,7 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
                 ),
                 ChildOf(panel),
             ))
-            .observe(move |_: On<Activate>, mut commands: Commands| {
-                commands.queue(move |world: &mut World| {
-                    if let Some(accept) = answer {
-                        finish(world, panel, accept);
-                    } else if let Some(mut input) = world.get_mut::<EditableText>(input) {
-                        let n = (i64::from(count(&input).unwrap_or(1)) + i64::from(delta)).max(1);
-                        input.clear();
-                        input.queue_edit(TextEdit::Insert(n.to_string().into()));
-                    }
-                });
-            })
-            .id();
-        if answer == Some(true) {
-            world.entity_mut(button).insert(Control::Accept);
-        } else if answer.is_none() {
-            world.entity_mut(button).insert(Control::Adjust(delta));
-        }
+            .observe(press);
     }
     world.entity_mut(overlay).observe(
         move |mut event: On<FocusedInput<KeyboardInput>>, mut commands: Commands| {
@@ -200,6 +189,31 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
             }
         },
     );
+}
+
+fn press(
+    event: On<Activate>,
+    buttons: Query<(&Control, &ChildOf), Without<InteractionDisabled>>,
+    drafts: Query<&Draft>,
+    mut inputs: Query<&mut EditableText>,
+    mut commands: Commands,
+) -> Result {
+    let (&control, parent) = buttons.get(event.entity)?;
+    let panel = parent.parent();
+    match control {
+        Control::Accept | Control::Cancel => {
+            commands.queue(move |world: &mut World| {
+                finish(world, panel, matches!(control, Control::Accept))
+            });
+        }
+        Control::Adjust(delta) => {
+            let mut input = inputs.get_mut(drafts.get(panel)?.input)?;
+            let n = (i64::from(count(&input).unwrap_or(1)) + i64::from(delta)).max(1);
+            input.clear();
+            input.queue_edit(TextEdit::Insert(n.to_string().into()));
+        }
+    }
+    Ok(())
 }
 
 fn finish(world: &mut World, panel: Entity, accept: bool) {
@@ -254,6 +268,7 @@ pub(super) fn sync(
         for &button in children {
             let Ok((kind, disabled)) = buttons.get(button) else { continue };
             let enabled = match kind {
+                Control::Cancel => true,
                 Control::Accept => split.is_some_and(|offer| {
                     !matches!(d.source, TradeSource::Stock(_))
                         || purse.as_ref().is_some_and(|p| p.gold >= offer.gold)

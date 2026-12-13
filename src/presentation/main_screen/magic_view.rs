@@ -134,8 +134,8 @@ impl MagicView {
     /// Whether a portrait click now aims the spell rather than selects, for
     /// a view not casting at a device: a source is chosen whose spell is
     /// cast at one party member, and none is chosen yet.
-    pub(super) fn wants_member(&self, targeting: &SpellSources, at: Option<&CastsAt>) -> bool {
-        at.and_then(CastsAt::attempt).is_none()
+    pub(super) fn wants_member(&self, targeting: &SpellSources, at_device: bool) -> bool {
+        !at_device
             && self.choice.is_some_and(|choice| {
                 choice.member.is_none()
                     && targeting
@@ -151,32 +151,27 @@ impl MagicView {
     }
 }
 
-/// What a chosen source's spell is cast at, read from the caster's items,
-/// the party pool and the catalogs as they are now.
-/// The requested target is a draft; the view retains the actual relationship.
+/// The requested endpoint, validated when the view is opened.
 #[derive(Clone, Copy)]
 pub enum ViewTarget {
     Device(Entity),
     Conversation(Entity),
 }
+
 /// The view closes with the device attempt or conversation it was opened for.
 #[derive(Component)]
 #[relationship(relationship_target = CastingView)]
-pub struct CastsAt {
-    #[relationship]
-    target: Entity,
-    device: bool,
+pub struct CastsAt(Entity);
+
+impl CastsAt {
+    pub(super) fn is_device(&self, occasion: &Occasion) -> bool {
+        occasion.at_device(self.0)
+    }
 }
 
 #[derive(Component)]
 #[relationship_target(relationship = CastsAt, linked_spawn)]
 pub struct CastingView(Entity);
-
-impl CastsAt {
-    fn attempt(&self) -> Option<Entity> {
-        self.device.then_some(self.target)
-    }
-}
 
 #[derive(Component, Clone, Copy)]
 pub(super) struct RealmButton(Realm);
@@ -331,11 +326,10 @@ fn spawn_view(
         ))
         .id();
     if let Some(target) = target {
-        let (target, device) = match target {
-            ViewTarget::Device(entity) => (entity, true),
-            ViewTarget::Conversation(entity) => (entity, false),
+        let entity = match target {
+            ViewTarget::Device(entity) | ViewTarget::Conversation(entity) => entity,
         };
-        commands.entity(root).insert(CastsAt { target, device });
+        commands.entity(root).insert(CastsAt(entity));
     }
     let picture = |commands: &mut Commands, sheet: &Handle<SpriteSheet>, frame, at| {
         commands
@@ -506,8 +500,11 @@ struct Offer<'a> {
 fn fits(target: Option<&CastsAt>, occasion: &Occasion) -> bool {
     match target {
         None => true,
-        Some(target) if target.device => occasion.at_device(target.target),
-        Some(_) => occasion.context() == UseContext::Conversation && occasion.spoken_to(),
+        Some(target) => {
+            occasion.at_device(target.0)
+                || (occasion.context() == UseContext::Conversation
+                    && occasion.in_conversation(target.0))
+        }
     }
 }
 
@@ -648,7 +645,7 @@ pub(super) fn follow_caster(
     occasion: Occasion,
 ) {
     let (root, mut view, target) = view.into_inner();
-    let attempt = target.and_then(CastsAt::attempt);
+    let attempt = target.map(|target| target.0).filter(|&entity| occasion.at_device(entity));
     if let Some(member) = selected.member(&roster)
         && member != view.caster
     {
@@ -884,6 +881,7 @@ pub(super) fn commit_magic_choice(
     learned: SpellSources,
     conversations: Query<crate::game::npcs::conversation::DialogueReadOnly>,
     actors: crate::game::npcs::access::NpcActors,
+    occasion: Occasion,
     mut requests: MessageWriter<MagicRequest>,
 ) -> Result {
     let (root, view, target) = *view;
@@ -895,15 +893,19 @@ pub(super) fn commit_magic_choice(
         (false, Some(power), _) => power,
         _ => return Ok(()),
     };
-    let attempt = target.and_then(CastsAt::attempt);
-    let aim = if let Some(relation) = target.filter(|t| !t.device) {
-        let conversation = conversations.get(relation.target)?;
-        let Some(body) = actors.active_body(conversation.conversation.actor) else {
-            return Ok(());
-        };
-        Aim::Body(body)
-    } else if let Some(attempt) = attempt {
-        Aim::Device(attempt)
+    if !fits(target, &occasion) {
+        return Ok(());
+    }
+    let aim = if let Some(&CastsAt(entity)) = target {
+        if occasion.at_device(entity) {
+            Aim::Device(entity)
+        } else {
+            let conversation = conversations.get(entity)?;
+            let Some(body) = actors.active_body(conversation.conversation.actor) else {
+                return Ok(());
+            };
+            Aim::Body(body)
+        }
     } else {
         match spell.targeting {
             Targeting::Point => {
