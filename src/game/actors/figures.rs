@@ -20,7 +20,7 @@ use crate::game::characters::{
 };
 use crate::game::items::Redressed;
 use crate::game::items::{Burden, Items};
-use crate::game::magic::castable::Repertoire;
+use crate::game::magic::castable::{SpellbookInputs, Spellbooks};
 use crate::game::magic::{SpellPoints, max_points};
 
 /// One who trained has the traits of their race and the profession they
@@ -75,16 +75,23 @@ pub(super) fn skills(
 /// The skills one who trained may use (retail `IsCharacterSkillAvailable`)
 /// follow their calling, abilities, traits and the spells they know.
 pub(super) fn usable_skills(
-    mut trained: Query<
-        (&Calling, &Abilities, &Traits, &Repertoire, &mut UsableSkills),
-        Or<(Changed<Calling>, Changed<Abilities>, Changed<Traits>, Changed<Repertoire>)>,
-    >,
+    mut trained: Query<(
+        Entity,
+        Ref<Calling>,
+        Ref<Abilities>,
+        Ref<Traits>,
+        SpellbookInputs,
+        &mut UsableSkills,
+    )>,
+    spells: Spellbooks,
 ) {
-    for (calling, abilities, traits, learned, mut written) in &mut trained {
-        let trained = (calling, abilities, traits.0);
+    for (actor, calling, abilities, traits, input, mut written) in &mut trained {
+        let changed = calling.is_changed() || abilities.is_changed() || traits.is_changed();
+        let Some(known) = spells.summarize(actor, input, changed) else { continue };
+        let trained = (&*calling, &*abilities, traits.0);
         let usable = EnumSet::all()
             .iter()
-            .filter(|&skill| crate::game::magic::skill_available(trained, learned, skill))
+            .filter(|&skill| crate::game::magic::skill_available(trained, &known, skill))
             .collect();
         written.set_if_neq(UsableSkills(usable));
     }
@@ -93,13 +100,20 @@ pub(super) fn usable_skills(
 /// The most spell points each realm can hold, by the spells learned
 /// ([`crate::game::magic::max_points`]); what is spent stays spent.
 pub(super) fn spell_points(
-    mut casters: Query<
-        (&Repertoire, &Level, &Attributes, &Skills, &mut SpellPoints),
-        Or<(Changed<Repertoire>, Changed<Level>, Changed<Attributes>, Changed<Skills>)>,
-    >,
+    mut casters: Query<(
+        Entity,
+        SpellbookInputs,
+        Ref<Level>,
+        Ref<Attributes>,
+        Ref<Skills>,
+        &mut SpellPoints,
+    )>,
+    spells: Spellbooks,
 ) {
-    for (learned, level, a, skills, mut points) in &mut casters {
-        let most = max_points(level.0, a[Attribute::Piety], |skill| skills[skill], learned);
+    for (actor, input, level, a, skills, mut points) in &mut casters {
+        let changed = level.is_changed() || a.is_changed() || skills.is_changed();
+        let Some(known) = spells.summarize(actor, input, changed) else { continue };
+        let most = max_points(level.0, a[Attribute::Piety], |skill| skills[skill], &known);
         if EnumSet::<Realm>::all().iter().any(|realm| points.most(realm) != most[realm]) {
             points.set_most(most);
         }

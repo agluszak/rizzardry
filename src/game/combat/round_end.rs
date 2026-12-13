@@ -59,6 +59,7 @@ pub(super) fn end_the_round(world: &mut World, fight: Entity) -> Result {
     let () = world.run_system_cached_with(look_again, fight)?;
     if let Some(mut round) = world.get_mut::<Round>(fight) {
         round.moment = None;
+        round.party_move = super::PartyMove::None;
     }
     for monster in leaving {
         if let Ok(mut monster) = world.get_entity_mut(monster) {

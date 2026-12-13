@@ -436,7 +436,6 @@ pub struct Birth {
     crate::game::actors::arm::Arms,
     crate::game::items::Burden,
     crate::game::magic::castable::Learned,
-    crate::game::magic::castable::Repertoire,
     crate::game::magic::SpellPoints
 )]
 pub struct Calling {

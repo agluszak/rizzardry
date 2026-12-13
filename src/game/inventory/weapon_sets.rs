@@ -138,7 +138,7 @@ pub struct SwapAllWeapons;
 fn swap_as_asked(
     mut one: MessageReader<SwapWeapons>,
     mut all: MessageReader<SwapAllWeapons>,
-    fight: Option<Single<(&crate::game::combat::Round, &crate::game::combat::PartyMove)>>,
+    fight: Option<Single<&crate::game::combat::Round, With<crate::game::combat::Battle>>>,
     roster: Single<&PartyRoster, With<Party>>,
     mut news: MessageWriter<ItemNews>,
     mut commands: Commands,
@@ -148,10 +148,7 @@ fn swap_as_asked(
     if asked.peek().is_none() && !everyone {
         return;
     }
-    let between_rounds = fight.is_some_and(|fight| {
-        let (round, party_move) = *fight;
-        !round.executing() && !matches!(party_move, crate::game::combat::PartyMove::Moving { .. })
-    });
+    let between_rounds = fight.is_some_and(|round| !round.executing());
     if between_rounds {
         asked.for_each(drop);
         news.write(ItemNews::SwapsBlocked);

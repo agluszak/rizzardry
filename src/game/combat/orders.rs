@@ -66,27 +66,33 @@ pub(super) fn give_orders(
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CyclePartyMove;
 
-/// The party's move this round, on the fight.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub enum PartyMove {
+/// The party's accepted move, including its pace after it ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum PartyMove {
     #[default]
     None,
     /// Waiting for its phase; members do not act before it.
-    Pending { pace: PartyPace, phase: u32 },
+    Pending {
+        pace: PartyPace,
+        phase: u32,
+    },
     /// Under way: metres allowed and covered (retail `GetPartyMovementSpeed`:
     /// 10000 units walking, 15000 running).
-    Moving { pace: PartyPace, budget: f32, moved: f32, last: Vec3 },
+    Moving {
+        pace: PartyPace,
+        budget: f32,
+        moved: f32,
+        last: Vec3,
+    },
+    Done(PartyPace),
 }
 
 impl PartyMove {
-    /// Whether the party may walk: in a fight, only during its own move.
-    pub fn under_way(&self) -> bool {
-        matches!(self, PartyMove::Moving { .. })
-    }
-
-    /// Whether the party's move is a run.
-    pub fn running(&self) -> bool {
-        matches!(self, PartyMove::Moving { pace: PartyPace::Run, .. })
+    pub(super) fn pace(self) -> Option<PartyPace> {
+        match self {
+            Self::None => None,
+            Self::Pending { pace, .. } | Self::Moving { pace, .. } | Self::Done(pace) => Some(pace),
+        }
     }
 }
 
@@ -127,11 +133,11 @@ pub(super) fn control_combat(
 /// move when it is spent.
 pub fn track_party_move(
     mut commands: Commands,
-    mut party_move: Single<&mut PartyMove, With<Battle>>,
+    mut round: Single<&mut Round, With<Battle>>,
     position: Single<&avian3d::prelude::Position, With<crate::game::party::body::PartyBody>>,
     mut news: MessageWriter<CombatNews>,
 ) {
-    let PartyMove::Moving { budget, moved, last, .. } = &mut **party_move else {
+    let PartyMove::Moving { budget, moved, last, .. } = &mut round.party_move else {
         return;
     };
     *moved += last.with_y(0.0).distance(position.0.with_y(0.0));
@@ -174,7 +180,7 @@ pub struct PartyMoveEnds;
 pub(super) fn end_party_move(
     _: On<PartyMoveEnds>,
     mut commands: Commands,
-    fight: Single<(&Round, &mut PartyMove), With<Battle>>,
+    mut round: Single<&mut Round, With<Battle>>,
     roster: Single<&PartyRoster>,
     mut members: Query<(
         Option<&mut super::turn::NextMoment>,
@@ -182,9 +188,8 @@ pub(super) fn end_party_move(
     )>,
     mut rng: ResMut<GameRng>,
 ) -> Result {
-    let (round, mut party_move) = fight.into_inner();
-    let PartyMove::Moving { pace, budget, moved, .. } = *party_move else { return Ok(()) };
-    *party_move = PartyMove::None;
+    let PartyMove::Moving { pace, budget, moved, .. } = round.party_move else { return Ok(()) };
+    round.party_move = PartyMove::Done(pace);
     let mut spent = (moved / budget.max(0.01) * 100.0).min(100.0);
     if pace == PartyPace::Run {
         spent *= 1.5;

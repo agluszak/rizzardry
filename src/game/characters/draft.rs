@@ -1002,14 +1002,23 @@ mod tests {
         assert_eq!(allotted.attributes[Attribute::Strength], 3, "no more than 3 an attribute");
         crate::game::actors::settle(world);
         let usable = world.get::<UsableSkills>(draft).unwrap().0;
+        assert!(usable.contains(Realm::Divine.skill()), "the preview sees the member's spell");
+        let preview_points = |world: &World| {
+            world.get::<crate::game::magic::SpellPoints>(draft).unwrap().most(Realm::Divine)
+        };
+        assert!(preview_points(world) > 0);
         for skill in usable.iter().take(3) {
             for _ in 0..3 {
                 world.trigger(Allot { draft, what: Allotment::Skill(skill), up: true });
             }
         }
+        world.flush();
+        crate::game::actors::settle(world);
+        let before_pick = preview_points(world);
         world.trigger(Pick { draft, spell: SpellId(6) });
         world.flush();
         crate::game::actors::settle(world);
+        assert!(preview_points(world) > before_pick, "pending spells raise the live preview");
 
         world.trigger(Accept { draft });
         world.flush();

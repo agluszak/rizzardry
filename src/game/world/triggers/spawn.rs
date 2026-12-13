@@ -111,7 +111,7 @@ pub fn spawn_devices(
             device.insert(Guarded::new(lock));
         }
         if definition.place.is_some() {
-            state.walk_volumes.push((index, device.id()));
+            state.walk_volumes.push(device.id());
         }
     }
     commands.entity(level).insert((state, LightActivation::default(), names));

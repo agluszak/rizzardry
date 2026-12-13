@@ -159,7 +159,7 @@ impl Combatants {
 /// Exists only while there is one. A fight ends by removing the resource,
 /// and its entity goes with it, and with that every combatant's place in it.
 #[derive(Resource, Debug, Default)]
-#[require(Transform, Round, Spoils, PartyMove, Pause)]
+#[require(Transform, Round, Spoils, Pause)]
 #[component(on_remove = over)]
 pub struct Battle {
     pub round: u32,
@@ -176,13 +176,25 @@ pub struct Round {
     /// The moment the round has come to, 1 to 100: 0 while it is accepted
     /// and not begun, past 100 once no moment is left.
     moment: Option<u32>,
-    /// How the party moves this round.
-    pub pace: Option<PartyPace>,
+    party_move: PartyMove,
     /// Someone has attacked this round.
     attacked: bool,
 }
 
 impl Round {
+    /// Whether the party may walk: only during its own move.
+    pub fn party_moving(&self) -> bool {
+        matches!(self.party_move, PartyMove::Moving { .. })
+    }
+
+    pub fn party_running(&self) -> bool {
+        matches!(self.party_move, PartyMove::Moving { pace: PartyPace::Run, .. })
+    }
+
+    fn party_runs_this_round(&self) -> bool {
+        self.party_move.pace() == Some(PartyPace::Run)
+    }
+
     /// A round is accepted or running, including its pacing delay.
     pub fn executing(&self) -> bool {
         self.moment.is_some()
@@ -452,7 +464,7 @@ fn credit_death(
 pub fn begin_round(
     mut commands: Commands,
     time: Res<Time>,
-    fight: Single<(&mut Battle, &Round, &mut Pause, &PartyMove)>,
+    fight: Single<(&mut Battle, &Round, &mut Pause)>,
     settings: Res<CombatSettings>,
     in_flight: Query<(), With<crate::game::hits::Deed>>,
     moving: Query<(), With<approach::CombatMove>>,
@@ -460,9 +472,9 @@ pub fn begin_round(
     mut moves: MessageReader<CyclePartyMove>,
     mut news: MessageWriter<CombatNews>,
 ) {
-    let (mut battle, round, mut pause, party_move) = fight.into_inner();
+    let (mut battle, round, mut pause) = fight.into_inner();
     let start = starts.read().count() > 0;
-    if start && matches!(party_move, PartyMove::Moving { .. }) {
+    if start && round.party_moving() {
         commands.trigger(PartyMoveEnds);
         news.write(CombatNews::PartyStops);
     }
@@ -495,9 +507,7 @@ pub fn begin_round(
 /// no moment is left the timeline is over and the round ends.
 fn next_moment(
     mut commands: Commands,
-    fight: Option<
-        Single<(Entity, &mut Round, &mut PartyMove, &Pause, Option<&Combatants>), With<Battle>>,
-    >,
+    fight: Option<Single<(Entity, &mut Round, &Pause, Option<&Combatants>), With<Battle>>>,
     roster: Single<&PartyRoster>,
     places: crate::game::actors::Places,
     laid: crate::game::actors::Laid,
@@ -506,8 +516,7 @@ fn next_moment(
     moving: Query<(), With<approach::CombatMove>>,
     mut news: MessageWriter<CombatNews>,
 ) {
-    let Some((fight, mut round, mut party_move, pause, combatants)) = fight.map(Single::into_inner)
-    else {
+    let Some((fight, mut round, pause, combatants)) = fight.map(Single::into_inner) else {
         return;
     };
     let combatants = combatants.map_or(&[][..], Combatants::entities);
@@ -515,19 +524,19 @@ fn next_moment(
         || !pause.0.is_finished()
         || !in_flight.is_empty()
         || !moving.is_empty()
-        || matches!(*party_move, PartyMove::Moving { .. })
+        || round.party_moving()
     {
         return;
     }
     // Nobody in the party acts while its move is still to come.
-    let party_waits = matches!(*party_move, PartyMove::Pending { .. });
+    let party_waits = matches!(round.party_move, PartyMove::Pending { .. });
     let next = combatants
         .iter()
         .copied()
         .filter(|actor| !party_waits || !roster.contains(actor))
         .filter_map(|actor| Some((actor, turns.get(actor).ok()?.0)))
         .min_by_key(|&(_, when)| when);
-    if let PartyMove::Pending { pace, phase } = *party_move
+    if let PartyMove::Pending { pace, phase } = round.party_move
         && next.is_none_or(|(_, when)| phase <= when)
     {
         round.moment = round.moment.max(Some(phase));
@@ -541,7 +550,7 @@ fn next_moment(
             })
             .map_or(0.0, |sum| (sum / roster.len() as u32) as f32 * 0.2);
         let last = roster.first().map_or(Vec3::ZERO, |&member| places.of(member).centre);
-        *party_move =
+        round.party_move =
             PartyMove::Moving { pace, budget: pace.combat_budget() + haste, moved: 0.0, last };
         news.write(CombatNews::PartyMoves);
         return;

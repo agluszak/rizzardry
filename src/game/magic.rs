@@ -44,9 +44,9 @@ use crate::game::combat::Battle;
 use crate::game::rng::GameRng;
 
 /// Skill eligibility combines profile rules with the actual learned spell set.
-pub fn skill_available(
+pub(crate) fn skill_available(
     (calling, abilities, traits): (&Calling, &crate::game::actors::Abilities, EnumSet<Trait>),
-    known: &castable::Repertoire,
+    known: &EnumMap<Realm, castable::Known>,
     skill: Skill,
 ) -> bool {
     let can_use = |skill| crate::game::characters::skill_available(calling, abilities, skill);
@@ -60,7 +60,7 @@ pub fn skill_available(
         if !calling.profession.row().books.iter().any(|book| can_use(book_skill(book))) {
             return false;
         }
-        return known.0[realm].count > 0;
+        return known[realm].count > 0;
     }
     can_use(skill)
 }
@@ -309,11 +309,11 @@ pub fn starting_picks(profession: Profession) -> usize {
 /// level + 1)`, rounded, where `books` is the best magic skill, half the
 /// next, a quarter and an eighth of the others, at most 125; none in a realm
 /// without a learned spell, and never under its dearest learned spell.
-pub fn max_points(
+pub(crate) fn max_points(
     level: u32,
     piety: u32,
     skill: impl Fn(Skill) -> u32,
-    known: &castable::Repertoire,
+    known: &EnumMap<Realm, castable::Known>,
 ) -> EnumMap<Realm, u32> {
     let mut books = [Skill::Wizardry, Skill::Divinity, Skill::Alchemy, Skill::Psionics].map(&skill);
     books.sort_unstable_by(|a, b| b.cmp(a));
@@ -321,7 +321,7 @@ pub fn max_points(
         (books[0] as f32 + (books[1] / 2) as f32 + (books[2] / 4) as f32 + (books[3] / 8) as f32)
             .min(125.0);
     EnumMap::from_fn(|realm| {
-        let castable::Known { count, dearest } = known.0[realm];
+        let castable::Known { count, dearest } = known[realm];
         if count == 0 {
             return 0;
         }

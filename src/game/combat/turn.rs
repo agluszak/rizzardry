@@ -158,7 +158,7 @@ pub fn clear_fight(left: On<Remove<Combatant>>, mut commands: Commands) {
 /// combatant take up its turn in order, and places the party's move.
 /// Pacing delays only its execution.
 pub(super) fn accept(
-    fight: Single<(&mut Battle, &mut Round, &mut PartyMove, Option<&super::Combatants>)>,
+    fight: Single<(&mut Battle, &mut Round, Option<&super::Combatants>)>,
     actors: Query<(Has<crate::game::actors::CanFight>, &Initiative, &Arms)>,
     orders: Query<(&Order, &crate::game::actors::Traits, &Calling, &Conditions)>,
     roster: Single<&PartyRoster>,
@@ -166,11 +166,11 @@ pub(super) fn accept(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) -> Result {
-    let (mut battle, mut round, mut movement, combatants) = fight.into_inner();
+    let (mut battle, mut round, combatants) = fight.into_inner();
     battle.round += 1;
     commands.trigger(super::RoundBegan);
     let surprised = battle.opening.take().is_some();
-    round.pace = if surprised { None } else { battle.party_pace };
+    let pace = if surprised { None } else { battle.party_pace };
     round.attacked = false;
     round.moment = Some(0);
     for &actor in combatants.map_or(&[][..], super::Combatants::entities) {
@@ -196,7 +196,7 @@ pub(super) fn accept(
             _ => {}
         }
     }
-    *movement = if let Some(pace) = round.pace {
+    round.party_move = if let Some(pace) = pace {
         let mut latest = None;
         for member in roster.iter() {
             let (vitals, own) = members.get(member)?;

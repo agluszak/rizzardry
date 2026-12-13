@@ -130,7 +130,7 @@ fn practise(
 /// Whether one is on the move, its guard down to blows that close in: a
 /// member while the party runs, anyone else walking this round.
 fn moving(member: bool, walking: bool, round: &Round) -> bool {
-    if member { round.pace == Some(super::PartyPace::Run) } else { walking }
+    if member { round.party_runs_this_round() } else { walking }
 }
 
 pub(super) fn begin(

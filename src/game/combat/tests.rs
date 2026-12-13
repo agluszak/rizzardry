@@ -171,6 +171,24 @@ fn play(world: &mut World, fight: Entity, moment: u32) {
 }
 
 #[test]
+fn finishing_a_run_stops_movement_but_keeps_its_combat_effect_for_the_round() {
+    let (mut app, _, _) = app();
+    let world = app.world_mut();
+    let fight = world.spawn(Battle { party_pace: Some(PartyPace::Run), ..default() }).id();
+    let (): () = world.run_system_cached(turn::accept).unwrap();
+    let round = world.get::<Round>(fight).unwrap();
+    assert!(!round.party_moving());
+    assert!(round.party_runs_this_round());
+
+    world.run_system_cached(next_moment).unwrap();
+    assert!(world.get::<Round>(fight).unwrap().party_running());
+    world.trigger(PartyMoveEnds);
+    let round = world.get::<Round>(fight).unwrap();
+    assert!(!round.party_moving());
+    assert!(round.party_runs_this_round());
+}
+
+#[test]
 fn an_ordered_melee_attack_lands_and_costs_stamina() {
     use crate::game::actors::arm::Arms;
     use crate::game::inventory::WeaponSlot;

@@ -4,7 +4,7 @@
 use avian3d::prelude::Position;
 use bevy::prelude::*;
 
-use super::{Activate, By, HurtParty, LevelState};
+use super::{Activate, By, Device, HurtParty, LevelState};
 use crate::content::items::Dice;
 use crate::game::party::body::PartyBody;
 use crate::game::world::level::{InPlay, PlayedLevel};
@@ -33,6 +33,7 @@ pub(crate) fn walk(
     party: Single<&Position, With<PartyBody>>,
     level: Single<(Entity, &mut LevelState), With<InPlay>>,
     levels: PlayedLevel,
+    volumes: Query<&Device>,
     mut zones: Query<&mut ActiveDamageZone>,
     mut commands: Commands,
 ) {
@@ -43,8 +44,9 @@ pub(crate) fn walk(
     if previous != Some(eye) {
         level.previous_eye = Some(eye);
     }
-    for &(index, device) in &level.walk_volumes {
-        let place = &definition.triggers[index];
+    for &device in &level.walk_volumes {
+        let Ok(volume) = volumes.get(device) else { continue };
+        let place = volume.in_definition(definition).expect("a walking trigger has a definition");
         let centre = place.place.expect("a walking trigger has a place");
         let within = |eye: Vec3| (place.range.0..place.range.1).contains(&eye.distance(centre));
         let inside = within(eye);

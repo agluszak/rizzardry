@@ -49,8 +49,15 @@ impl Device {
     ) -> Result<&'a crate::content::level::TriggerDefinition> {
         definitions
             .of(owner.0)
-            .and_then(|level| level.triggers.get(self.0))
+            .and_then(|level| self.in_definition(level))
             .ok_or_else(|| "a device has a definition".into())
+    }
+
+    fn in_definition<'a>(
+        &self,
+        level: &'a crate::content::level::LevelDefinition,
+    ) -> Option<&'a crate::content::level::TriggerDefinition> {
+        level.triggers.get(self.0)
     }
 }
 
@@ -90,7 +97,7 @@ pub struct LevelState {
     variables: HashMap<VariableName, i32>,
     ambient_sounds: HashMap<String, bool>,
     previous_eye: Option<Vec3>,
-    walk_volumes: Vec<(usize, Entity)>,
+    walk_volumes: Vec<Entity>,
 }
 
 /// Current named light activation, with its own rendering change boundary.

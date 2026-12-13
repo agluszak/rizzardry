@@ -58,7 +58,6 @@ pub(super) fn plugin(app: &mut App) {
             settle_vitals,
             crate::game::items::weigh.run_if(not(resource_exists::<crate::game::combat::Battle>)),
             figures::follow_calling,
-            crate::game::magic::castable::repertoire,
             (figures::attributes, figures::usable_skills),
             crate::game::characters::draft::revise_training,
             figures::skills,
