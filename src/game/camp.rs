@@ -109,7 +109,8 @@ pub(crate) fn advance_camp(
     able: Query<(), With<crate::game::actors::CanAct>>,
     mut news: MessageWriter<CampNews>,
 ) {
-    let anyone_able = roster.iter().any(|member| able.contains(member));
+    let anyone_able =
+        matches!(**camp, Camp::UntilAble) && roster.iter().any(|member| able.contains(member));
     if let Some(outcome) = camp.outcome(clock.ms, anyone_able) {
         news.write(outcome);
         commands.remove_resource::<Camp>();

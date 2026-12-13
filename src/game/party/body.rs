@@ -258,7 +258,7 @@ pub struct TurnParty {
 pub struct Turning {
     from: Vec2,
     to: Vec2,
-    smooth: bool,
+    duration: f32,
     elapsed: f32,
 }
 
@@ -271,16 +271,8 @@ fn wrapped(angle: f32) -> f32 {
 }
 
 impl Turning {
-    fn duration(&self) -> f32 {
-        if self.smooth {
-            (self.to - self.from).abs().max_element() * SECONDS_PER_RADIAN
-        } else {
-            0.0
-        }
-    }
-
     fn angle(&self) -> Vec2 {
-        let share = (self.elapsed / self.duration().max(f32::EPSILON)).min(1.0);
+        let share = (self.elapsed / self.duration).min(1.0);
         let eased = (1.0 - (share * std::f32::consts::PI).cos()) / 2.0;
         self.from + (self.to - self.from) * eased
     }
@@ -307,7 +299,12 @@ pub fn turn_party(
                 body.yaw + wrapped(request.to.x - body.yaw),
                 request.to.y.clamp(-MAX_PITCH, MAX_PITCH),
             );
-            Turning { from: now, to, smooth: request.smooth, elapsed: 0.0 }
+            let duration = if request.smooth {
+                (to - now).abs().max_element() * SECONDS_PER_RADIAN
+            } else {
+                0.0
+            };
+            Turning { from: now, to, duration: duration.max(f32::EPSILON), elapsed: 0.0 }
         }
         None => match turning.as_deref() {
             Some(&turn) => turn,
@@ -322,7 +319,7 @@ pub fn turn_party(
         turn.elapsed += time.delta_secs();
         let wanted = turn.angle();
         (body.yaw, body.pitch) = (wanted.x, wanted.y);
-        if turn.elapsed >= turn.duration().max(f32::EPSILON) {
+        if turn.elapsed >= turn.duration {
             commands.entity(entity).remove::<Turning>();
             return;
         }

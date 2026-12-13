@@ -104,13 +104,13 @@ pub struct LightActivation {
 
 impl LightActivation {
     pub fn light_enabled(&self, name: &str, initial: bool) -> bool {
-        self.lights.get(&name.to_uppercase()).copied().unwrap_or(initial)
+        self.lights.get(name).copied().unwrap_or(initial)
     }
 }
 
 impl LevelState {
     pub fn ambient_sound_enabled(&self, name: &str) -> bool {
-        self.ambient_sounds.get(&name.to_uppercase()).copied().unwrap_or(true)
+        self.ambient_sounds.get(name).copied().unwrap_or(true)
     }
 
     /// Rebase walk-in detection after teleporting, without firing destination
@@ -542,9 +542,8 @@ fn perform(
         Lights { sources, change } if !sources.is_empty() && environment.lights.contains(level) => {
             let mut lights = environment.lights.get_mut(level)?;
             for (name, initial) in sources {
-                let key = name.to_uppercase();
-                let next = change.apply(lights.lights.get(&key).copied().unwrap_or(*initial));
-                lights.lights.insert(key, next);
+                let active = lights.lights.entry(name.clone()).or_insert(*initial);
+                *active = change.apply(*active);
             }
             None
         }
@@ -567,9 +566,8 @@ fn perform(
         {
             let mut state = environment.state.get_mut(level)?;
             for name in names {
-                let key = name.to_uppercase();
-                let next = change.apply(state.ambient_sounds.get(&key).copied().unwrap_or(true));
-                state.ambient_sounds.insert(key, next);
+                let active = state.ambient_sounds.entry(name.clone()).or_insert(true);
+                *active = change.apply(*active);
             }
             None
         }

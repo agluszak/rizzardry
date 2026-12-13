@@ -128,8 +128,9 @@ impl Aiming<'_, '_> {
                 } else {
                     Stance::Hostile
                 };
+                let from = self.places.of(monster);
                 for View { body, stance, .. } in viewed.iter().filter(|view| view.seen) {
-                    if stance == side && self.places.gap(monster, body) <= range {
+                    if stance == side && from.gap(&self.places.of(body)) <= range {
                         propose(Aim::Body(body), body);
                     }
                 }
@@ -141,10 +142,20 @@ impl Aiming<'_, '_> {
                 self.groups(&mut aims, (spell, breath, monster), viewed, range);
             }
             Targeting::AllEnemies => {
-                let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile);
-                if foes().any(|view| view.seen && self.places.gap(monster, view.body) <= range) {
-                    let taken = foes().map(|view| view.body);
-                    self.propose(&mut aims, (spell, breath, monster), Aim::Ahead, taken);
+                let from = self.places.of(monster);
+                let mut reachable = false;
+                let foes: Vec<_> = viewed
+                    .iter()
+                    .filter(|view| view.stance == Stance::Hostile)
+                    .map(|view| {
+                        reachable |= !reachable
+                            && view.seen
+                            && from.gap(&self.places.of(view.body)) <= range;
+                        view.body
+                    })
+                    .collect();
+                if reachable {
+                    self.propose(&mut aims, (spell, breath, monster), Aim::Ahead, foes.into_iter());
                 }
             }
             _ => {}

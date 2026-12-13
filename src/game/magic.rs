@@ -95,8 +95,9 @@ impl SpellPoints {
 
     /// The points of every realm together, and the most they could be.
     pub fn total(&self) -> (u32, u32) {
-        let have = self.most.iter().map(|(realm, _)| self.available(realm)).sum();
-        (have, self.most.values().sum())
+        self.most.iter().fold((0, 0), |(have, total), (realm, &most)| {
+            (have + (most as i32 - self.spent[realm]).max(0) as u32, total + most)
+        })
     }
 
     pub fn drain_realm(&mut self, realm: Realm, amount: u32) -> u32 {
@@ -128,14 +129,18 @@ impl SpellPoints {
     /// `RestoreCharacterSpellPointsEvenly`). Ties keep the initial deficit order
     /// (initial ties use realm order). Excess is wasted; recovery fractions stay.
     pub fn restore_evenly(&mut self, amount: u32) -> u32 {
-        let mut realms: [_; 6] = std::array::from_fn(|i| Realm::try_from(i as u8).unwrap());
-        realms.sort_by_key(|&realm| std::cmp::Reverse(self.spent[realm].max(0)));
+        let realms: [_; 6] = std::array::from_fn(|i| {
+            let realm = Realm::try_from(i as u8).unwrap();
+            (realm, self.spent[realm].max(0))
+        });
         let mut restored = 0;
         for _ in 0..amount {
-            let Some(realm) = realms.into_iter().rev().max_by_key(|&realm| self.spent[realm])
-            else {
-                break;
-            };
+            let (realm, _) = realms
+                .into_iter()
+                .max_by_key(|&(realm, initial)| {
+                    (self.spent[realm], initial, std::cmp::Reverse(realm as u8))
+                })
+                .unwrap();
             if self.spent[realm] <= 0 {
                 break;
             }
@@ -376,14 +381,15 @@ pub fn accept_magic(
     spells: castable::SpellSources,
 ) {
     for &MagicRequest { caster, choice } in requests.read() {
-        let Some(spell) = spells.spell(choice.castable) else {
-            commands.trigger(casting::Refused { caster, refusal: may::Refusal::NoItem });
-            continue;
+        let at_once = if battle.is_none() || matches!(choice.aim, reach::Aim::Device(_)) {
+            true
+        } else {
+            let Some(spell) = spells.spell(choice.castable) else {
+                commands.trigger(casting::Refused { caster, refusal: may::Refusal::NoItem });
+                continue;
+            };
+            spell.facts.working.is_some_and(|working| !working.at_a_spot())
         };
-        let working = spell.facts.working;
-        let at_once = battle.is_none()
-            || working.is_some_and(|working| !working.at_a_spot())
-            || matches!(choice.aim, reach::Aim::Device(_));
         if at_once {
             commands.trigger(casting::Cast { caster, choice, again: false });
         } else {

@@ -84,6 +84,7 @@ pub struct LevelLighting {
 /// A level light with retail's linear falloff and authored activation.
 #[derive(Clone, Debug)]
 pub struct PointLightSource {
+    /// Canonical name shared with lighting triggers.
     pub name: String,
     pub runtime: bool,
     pub enabled: bool,
@@ -129,17 +130,15 @@ pub struct LevelDefinition {
 }
 
 impl LevelDefinition {
-    /// The way a named spot faces.
-    pub fn aim(&self, name: &str) -> Option<Dir3> {
-        let named = self.spots.iter().find(|spot| spot.name.eq_ignore_ascii_case(name));
-        named.map(|spot| spot.aim)
+    /// A named spot and its orientation, unlike an unorientated device.
+    pub fn oriented_spot(&self, name: &str) -> Option<&Spot> {
+        self.spots.iter().find(|spot| spot.name.eq_ignore_ascii_case(name))
     }
 
     /// Where a named spot is. A device is one by its own name: where it
     /// stands, or the middle of the prop it is on.
     pub fn spot(&self, name: &str) -> Option<Vec3> {
-        let named = self.spots.iter().find(|spot| spot.name.eq_ignore_ascii_case(name));
-        named.map(|spot| spot.position).or_else(|| {
+        self.oriented_spot(name).map(|spot| spot.position).or_else(|| {
             let device = self.triggers.iter().rposition(|t| t.name.eq_ignore_ascii_case(name))?;
             self.triggers[device].place.or_else(|| {
                 let prop = self.props.iter().find(|prop| prop.trigger == Some(device));
@@ -334,6 +333,7 @@ pub struct ItemPlacement {
 /// A sound a place makes (retail ambient sound).
 #[derive(Clone, Debug)]
 pub struct AmbientSoundModel {
+    /// Canonical name shared with ambient-sound triggers.
     pub name: String,
     /// Retail path under `data/sound`.
     pub path: String,

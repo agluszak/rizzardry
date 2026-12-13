@@ -60,6 +60,7 @@ pub enum Arrival {
 pub struct EncounterGenerator {
     pub enabled: bool,
     pub timer: Timer,
+    interval: f32,
     definition: usize,
     table_override: Option<usize>,
 }
@@ -108,7 +109,8 @@ pub fn spawn_generators(
         if definition.table.is_none() {
             continue;
         }
-        let duration = jittered(interval(encounters, definition), rng);
+        let interval = interval(encounters, definition);
+        let duration = jittered(interval, rng);
         let mut timer = Timer::from_seconds(duration, TimerMode::Once);
         timer.set_elapsed(std::time::Duration::from_secs_f32(
             definition.progress.max(0.0) * duration,
@@ -118,6 +120,7 @@ pub fn spawn_generators(
             EncounterGenerator {
                 enabled: definition.enabled && !definition.disabled,
                 timer,
+                interval,
                 definition: index,
                 table_override: None,
             },
@@ -184,16 +187,17 @@ fn choose_entry<'a>(
         EncounterTime::Night => night,
         EncounterTime::Day => !night,
     };
-    let eligible = || table.entries.iter().filter(|entry| timely(entry.time));
-    let mut candidates: Vec<_> = eligible()
-        .filter(|entry| {
-            let off = (1.0 - f32::from(entry.challenge) / party_level).abs();
-            off < 0.5 && rarity_class(f32::from(entry.rarity) * (1.0 - off * 1.8)) == drawn
-        })
-        .collect();
-    if candidates.is_empty() {
-        candidates.extend(eligible().filter(|entry| entry.rarity == drawn));
+    let mut candidates = Vec::new();
+    let mut fallback = Vec::new();
+    for entry in table.entries.iter().filter(|entry| timely(entry.time)) {
+        let off = (1.0 - f32::from(entry.challenge) / party_level).abs();
+        if off < 0.5 && rarity_class(f32::from(entry.rarity) * (1.0 - off * 1.8)) == drawn {
+            candidates.push(entry);
+        } else if candidates.is_empty() && entry.rarity == drawn {
+            fallback.push(entry);
+        }
     }
+    let candidates = if candidates.is_empty() { fallback } else { candidates };
     match candidates[..] {
         [] => None,
         [only] => Some(only),
@@ -405,9 +409,8 @@ fn poll_generators(
     } else {
         for (entity, mut generator, owner) in &mut generators {
             if owner.0 == root && generator.timer.tick(time.delta()).is_finished() {
-                let duration = interval(&level.encounters, generator.authored(&level.encounters));
                 generator.timer =
-                    Timer::from_seconds(jittered(duration, &mut rng), TimerMode::Once);
+                    Timer::from_seconds(jittered(generator.interval, &mut rng), TimerMode::Once);
                 commands.run_system_cached_with(admit_and_retire, (entity, false));
             }
         }

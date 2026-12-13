@@ -153,10 +153,6 @@ impl Voices<'_, '_> {
         self.speakers.best().map_or(0, |(_, skill)| skill)
     }
 
-    fn best(&self) -> Option<Entity> {
-        self.speakers.best().map(|(speaker, _)| speaker)
-    }
-
     fn fit(&self) -> impl Iterator<Item = (Entity, u8)> + '_ {
         self.speakers.roster.iter().filter_map(|m| {
             let (level, can_fight) = self.members.get(m).ok()?;
@@ -225,7 +221,7 @@ pub(super) struct Regard<'a> {
     charm: u32,
     turned: bool,
     factions: &'a Factions,
-    skill: u32,
+    speaker: Option<(Entity, u32)>,
 }
 
 impl<'a> Regard<'a> {
@@ -242,7 +238,7 @@ impl<'a> Regard<'a> {
             charm: talk.conversation.charm(),
             turned: actors.turned(actor),
             factions,
-            skill: voices.skill(),
+            speaker: voices.speakers.best(),
         })
     }
 
@@ -253,7 +249,7 @@ impl<'a> Regard<'a> {
     /// A gift of some worth: when it uses up what they still want, one who
     /// is not a friend becomes one, and wants as much again.
     fn bribe(&self, npc: &mut Npc, worth: u32) {
-        if debit(npc, worth, self.skill) {
+        if debit(npc, worth, self.speaker.map_or(0, |(_, skill)| skill)) {
             if self.band(npc) != Stance::Friendly {
                 npc.disposition = 75;
             }
@@ -617,9 +613,9 @@ pub(super) fn sway(
     if !approach_ready(last, clock.ms) {
         return Ok(());
     }
-    let Some(member) = voices.best() else { return Ok(()) };
+    let Some((member, skill)) = regard.speaker else { return Ok(()) };
     let scale = i32::from(scale);
-    let mut delta = scale + voices.skill() as i32 * (scale.abs() / 5) / 100;
+    let mut delta = scale + skill as i32 * (scale.abs() / 5) / 100;
     if approach == Approach::Charm && delta > 0 {
         delta = (voices.level() * delta as u32 / actors.species_level(actor)) as i32;
     }

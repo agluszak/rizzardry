@@ -359,6 +359,18 @@ pub struct Items<'w, 's> {
     hidden: Query<'w, 's, (), With<Hidden>>,
 }
 
+pub(crate) fn item_name(
+    definition: &ItemDefinition,
+    identified: bool,
+    units: Option<u16>,
+) -> String {
+    let name = definition.known_name(identified);
+    match units {
+        Some(units) if units > 1 => format!("{name} ({units})"),
+        _ => name.to_owned(),
+    }
+}
+
 impl Items<'_, '_> {
     /// What a member wears in a slot.
     pub fn worn(&self, member: Entity, slot: EquipSlot) -> Option<Entity> {
@@ -529,11 +541,17 @@ impl Items<'_, '_> {
     /// What an item is called, as far as the party knows it.
     pub fn name(&self, item: Entity, count: bool) -> Option<String> {
         let (&Item(id), count_of, _, known) = self.items.get(item).ok()?;
-        let name = self.catalog.as_ref()?.items.get(id)?.known_name(known.identified);
-        Some(match count_of {
-            Some(Count { of, .. }) if count && *of > 1 => format!("{name} ({of})"),
-            _ => name.to_owned(),
-        })
+        let definition = self.catalog.as_ref()?.items.get(id)?;
+        Some(item_name(
+            definition,
+            known.identified,
+            count.then_some(count_of).flatten().map(|count| count.of),
+        ))
+    }
+
+    pub(crate) fn label_parts(&self, item: Entity) -> Option<(Known, Option<u16>, Option<u16>)> {
+        let (_, count, charges, known) = self.items.get(item).ok()?;
+        Some((*known, count.map(|count| count.of), charges.map(|charges| charges.left)))
     }
 
     /// Whether two are stacks of the same thing, which meet by joining (if
@@ -579,7 +597,7 @@ fn fits<'a>(
 ) -> bool {
     use EquipClass::*;
     use EquipSlot as Slot;
-    let worn = |slot| worn(slot).filter(|_| !vacating.contains(&slot));
+    let worn = |slot| if vacating.contains(&slot) { None } else { worn(slot) };
     let main = matches!(slot, Slot::Primary | Slot::AlternatePrimary);
     let off = matches!(slot, Slot::Secondary | Slot::AlternateSecondary);
     let off_free = || off && worn(slot.partner().unwrap()).is_none_or(|main| !main.two_handed);

@@ -44,7 +44,10 @@ pub struct Level {
 impl Level {
     /// The level at a retail `.pvl` path, with its gameplay prerequisites.
     pub fn load(path: &str, assets: &AssetServer) -> Self {
-        let info = LevelInfo::for_path(path);
+        Self::load_known(path, LevelInfo::for_path(path), assets)
+    }
+
+    fn load_known(path: &str, info: Option<&LevelInfo>, assets: &AssetServer) -> Self {
         Level {
             path: path.to_owned(),
             definition: assets.load(crate::content::paths::retail(path)),
@@ -176,7 +179,7 @@ pub fn travel(
     let start = PartyStart { entrance: Some(entrance.to_owned()), ..default() };
     commands.spawn((
         Name::new(path.clone()),
-        Destination::new(Level::load(&path, &assets), start, Entry::Travel),
+        Destination::new(Level::load_known(&path, Some(info), &assets), start, Entry::Travel),
     ));
 }
 

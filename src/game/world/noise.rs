@@ -160,10 +160,11 @@ pub(super) fn investigate(
         let leader = leader.member();
         // Whether the way to it is walked, decided once, by the leader.
         let mut heard = heard;
+        let leader_at = walkers.get(leader).ok().map(|(at, ..)| at.0);
         if let Some(heard) = heard.as_deref_mut()
             && heard.walks.is_none()
         {
-            let from = walkers.get(leader).map(|(at, ..)| at.0).unwrap_or(heard.at);
+            let from = leader_at.unwrap_or(heard.at);
             let archipelago = bodies.get(leader).ok().zip(navigation.as_deref()).and_then(
                 |(body, navigation)| {
                     archipelagos.get(navigation.archipelago_for(body.body.radius)).ok()
@@ -195,10 +196,8 @@ pub(super) fn investigate(
             }));
         }
         let heard = heard.as_deref().copied();
-        let leader_at = walkers.get(leader).ok();
-        let been = heard
-            .zip(leader_at)
-            .is_some_and(|(heard, (at, ..))| at.0.distance(heard.at) < AT_THE_NOISE);
+        let been =
+            heard.zip(leader_at).is_some_and(|(heard, at)| at.distance(heard.at) < AT_THE_NOISE);
         if been {
             commands.entity(group).remove::<Heard>();
         }

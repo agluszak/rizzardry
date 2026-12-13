@@ -52,6 +52,7 @@ pub fn companion(commands: &mut Commands, person: Entity, t: &NpcCharacter, cont
         ..default()
     };
     let training = crate::game::characters::Training(t.skills);
+    let abilities = crate::game::actors::Abilities(t.attributes);
     let calm = crate::game::characters::Conditions::default();
     let skills = crate::game::actors::Skills::affected(&training, &calling, &calm);
     let traits = crate::game::characters::traits_of(t.race, &calling);
@@ -75,8 +76,8 @@ pub fn companion(commands: &mut Commands, person: Entity, t: &NpcCharacter, cont
             Nature::of_race(t.race),
             crate::game::actors::armour::born(t.race),
             (identity, crate::game::characters::Birth { race: t.race, gender: t.gender }),
-            Vitals::born(&calling, &crate::game::actors::Abilities(t.attributes)),
-            (calling, crate::game::actors::Abilities(t.attributes), training, experience),
+            Vitals::born(&calling, &abilities),
+            (calling, abilities, training, experience),
             SpellPoints::default(),
             crate::game::magic::castable::Learned(learnable),
             Disabled,

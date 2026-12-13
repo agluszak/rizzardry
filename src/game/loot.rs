@@ -43,23 +43,29 @@ fn table_items(
     wanted: u32,
     rng: &mut GameRng,
 ) -> Vec<ItemId> {
-    let mut items: Vec<ItemId> =
-        entries.iter().filter(|(_, w)| *w == 0).map(|(item, _)| *item).collect();
+    let mut items = Vec::new();
     let fits = |item: ItemId, party_level: u32| {
         let value = catalog[item].value;
         LEVEL_SCALE
             .iter()
             .any(|&(level, low, high)| level <= party_level && low <= value && value < high)
     };
-    let mut candidates: Vec<(ItemId, u8)> = entries
-        .iter()
-        .filter(|(item, weight)| *weight != 0 && scaled_for.is_none_or(|level| fits(*item, level)))
-        .copied()
-        .collect();
-    if scaled_for.is_some() && candidates.len() < wanted as usize {
-        candidates = entries.to_vec();
+    let mut candidates = Vec::new();
+    let (mut total, mut original) = (0, 0);
+    for &(item, weight) in entries {
+        original += u32::from(weight);
+        if weight == 0 {
+            items.push(item);
+        } else if scaled_for.is_none_or(|level| fits(item, level)) {
+            candidates.push((item, weight));
+            total += u32::from(weight);
+        }
     }
-    let total: u32 = candidates.iter().map(|(_, w)| u32::from(*w)).sum();
+    if scaled_for.is_some() && candidates.len() < wanted as usize {
+        candidates.clear();
+        candidates.extend_from_slice(entries);
+        total = original;
+    }
     let mut taken = 0;
     while taken < wanted && !candidates.is_empty() {
         let pick = rng.below(candidates.len() as u32) as usize;

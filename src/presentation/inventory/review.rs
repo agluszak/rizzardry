@@ -438,9 +438,10 @@ pub(super) fn refresh(
     let show_items = info.as_ref().is_some_and(|info| info.items);
     let catalog = &content.items;
     let worn = |slot| held.worn(member, slot);
-    let unidentified = worn(EquipSlot::Primary)
-        .and_then(|item| held.known(item))
-        .is_some_and(|known| !known.identified);
+    let main = worn(EquipSlot::Primary);
+    let unarmed = main.is_none() && worn(EquipSlot::Secondary).is_none();
+    let unidentified =
+        main.and_then(|item| held.known(item)).is_some_and(|known| !known.identified);
     let table = strings.table();
     let spell_catalog = &content.spells;
     let string = |id| table.and_then(|table| table.get(id)).unwrap_or("");
@@ -479,7 +480,7 @@ pub(super) fn refresh(
             {
                 continue;
             }
-            effects.push((held.name(item, false).unwrap_or_default(), true));
+            effects.push((definition.name.clone(), true));
             if definition.hit_bonus != 0 {
                 effects.push((format!("{} {:+}", string(0x8b7), definition.hit_bonus), false));
             }
@@ -550,10 +551,12 @@ pub(super) fn refresh(
         );
     }
     for (field, mut text) in &mut fields {
+        let effect = match *field {
+            Field::Effect(index) => effects.get(index + offset),
+            _ => None,
+        };
         let palette = match *field {
-            Field::Effect(index)
-                if effects.get(index + offset).is_some_and(|(_, heading)| *heading) =>
-            {
+            Field::Effect(_) if effect.is_some_and(|(_, heading)| *heading) => {
                 Some(art.green.clone())
             }
             Field::SkillName(skill) => {
@@ -600,21 +603,21 @@ pub(super) fn refresh(
                     string(0x8c5)
                 )
             }
-            Field::Effect(index) => {
-                effects.get(index + offset).map(|(value, _)| value.clone()).unwrap_or_default()
+            Field::Effect(_) => {
+                let value = effect.map_or("", |(value, _)| value.as_str());
+                if text.value != value {
+                    text.value = value.to_owned();
+                }
+                continue;
             }
             Field::HandName(_) if armour_view => String::new(),
-            Field::HandName(left) => {
-                let empty =
-                    worn(EquipSlot::Primary).is_none() && worn(EquipSlot::Secondary).is_none();
-                string(match (empty, left) {
-                    (true, true) => 0x8b5,
-                    (true, false) => 0x8b4,
-                    (false, true) => 0x8b2,
-                    (false, false) => 0x8b3,
-                })
-                .to_owned()
-            }
+            Field::HandName(left) => string(match (unarmed, left) {
+                (true, true) => 0x8b5,
+                (true, false) => 0x8b4,
+                (false, true) => 0x8b2,
+                (false, false) => 0x8b3,
+            })
+            .to_owned(),
             Field::CombatValue(_) if armour_view => String::new(),
             Field::CombatValue(index) => {
                 if unidentified && index != 8 {

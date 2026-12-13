@@ -165,10 +165,19 @@ impl Conditions {
         self.list.is_empty()
     }
 
-    /// A timed condition has only `left` to run, as a partial cure leaves it.
-    pub fn shorten(&mut self, condition: Condition, left: u32) {
-        if let Some(lasting) = self.lasting_mut(condition) {
-            *lasting = Lasting::Rounds(left);
+    /// Change one condition where it was found, lifting it if no duration remains.
+    pub(crate) fn change_lasting(
+        &mut self,
+        condition: Condition,
+        change: impl FnOnce(Lasting) -> Option<Lasting>,
+    ) -> bool {
+        let Some(index) = self.list.iter().position(|&(c, _)| c == condition) else { return false };
+        if let Some(lasting) = change(self.list[index].1) {
+            self.list[index].1 = lasting;
+            false
+        } else {
+            self.list.remove(index);
+            true
         }
     }
 

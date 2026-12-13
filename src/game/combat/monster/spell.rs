@@ -35,21 +35,28 @@ impl Spells<'_, '_> {
     ) -> impl Iterator<Item = (u32, &'a SpellDefinition, Vec<crate::game::magic::reach::Aim>)> + 'a
     {
         self.casters.get(monster).ok().into_iter().flat_map(move |(body, _, _, conditions)| {
-            let kind = &self.content.species[body.species];
-            super::slot::ready((kind, &self.content.spells))
-                .filter(move |_| kind.magic.chance != 0)
-                .filter_map(move |(weight, spell)| {
-                    if silenced(
-                        spell,
-                        conditions,
-                        crate::game::magic::castable::keeps_alchemy(kind.kind),
-                    ) {
-                        return None;
-                    }
-                    let aims = aiming.aims(spell, false, monster, views);
-                    (!aims.is_empty()).then_some((weight, spell, aims))
-                })
+            self.slots(monster, &self.content.species[body.species], conditions, views, aiming)
         })
+    }
+
+    fn slots<'a>(
+        &'a self,
+        monster: Entity,
+        kind: &'a crate::content::species::Species,
+        conditions: &'a Conditions,
+        views: &'a Views,
+        aiming: &'a Aiming,
+    ) -> impl Iterator<Item = (u32, &'a SpellDefinition, Vec<crate::game::magic::reach::Aim>)> + 'a
+    {
+        let alchemy = crate::game::magic::castable::keeps_alchemy(kind.kind);
+        super::slot::ready((kind, &self.content.spells))
+            .filter(move |(_, spell)| {
+                kind.magic.chance != 0 && !silenced(spell, conditions, alchemy)
+            })
+            .filter_map(move |(weight, spell)| {
+                let aims = aiming.aims(spell, false, monster, views);
+                (!aims.is_empty()).then_some((weight, spell, aims))
+            })
     }
 
     pub(super) fn choose(
@@ -60,18 +67,19 @@ impl Spells<'_, '_> {
         aiming: &Aiming,
         rng: &mut GameRng,
     ) -> Option<Attempt> {
-        let (body, reach, &SpellBudget(budget), ..) = self.casters.get(monster).ok()?;
-        let usable: Vec<_> = self.offers(monster, views, aiming).collect();
-        let chance = if reach.reaches(gap) {
-            u32::from(self.content.species[body.species].magic.chance)
-        } else {
-            100
-        };
+        let (body, reach, &SpellBudget(budget), conditions) = self.casters.get(monster).ok()?;
+        let kind = &self.content.species[body.species];
+        let mut total = 0;
+        let usable: Vec<_> = self
+            .slots(monster, kind, conditions, views, aiming)
+            .inspect(|(weight, ..)| total += weight)
+            .collect();
+        let chance = if reach.reaches(gap) { u32::from(kind.magic.chance) } else { 100 };
         if usable.is_empty() || rng.below(100) >= chance {
             return None;
         }
-        let weights = || usable.iter().map(|(weight, ..)| *weight);
-        let which = weighted(rng.below(weights().sum()), weights()).unwrap_or(usable.len() - 1);
+        let which = weighted(rng.below(total), usable.iter().map(|(weight, ..)| *weight))
+            .unwrap_or(usable.len() - 1);
         let (_, spell, aims) = &usable[which];
         let aim = aims[rng.below(aims.len() as u32) as usize];
         let power = power(rng, budget, spell);

@@ -12,14 +12,15 @@ pub fn aimed(spell: &SpellDefinition) -> bool {
     )
 }
 
+pub(crate) fn playable(spell: &SpellDefinition) -> bool {
+    spell.monsters_cast && aimed(spell) && crate::game::hits::definitions::row(spell).is_some()
+}
+
 pub fn ready<'a>(
     (kind, spells): (&Species, &'a SpellCatalog),
 ) -> impl Iterator<Item = (u32, &'a SpellDefinition)> {
     kind.magic.spells.into_iter().zip(WEIGHTS).filter_map(|(id, weight)| {
         let spell = spells.get(id?)?;
-        (spell.monsters_cast
-            && aimed(spell)
-            && crate::game::hits::definitions::row(spell).is_some())
-        .then_some((weight, spell))
+        playable(spell).then_some((weight, spell))
     })
 }

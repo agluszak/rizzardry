@@ -161,12 +161,14 @@ impl Means<'_, '_> {
         item: Option<&ItemDefinition>,
     ) -> Option<Refusal> {
         let source = choice.castable;
+        let kind =
+            self.monsters.get(caster).ok().and_then(|body| self.content.species.kind(body.species));
         let known = match source {
             Source::Learned(id) => self.known.get(caster).is_ok_and(|known| known.0.contains(&id)),
-            Source::Monster(id) => self.monsters.get(caster).is_ok_and(|monster| {
-                let kind = &self.content.species[monster.species];
-                crate::game::combat::monster::slot::ready((kind, &self.content.spells))
-                    .any(|(_, spell)| spell.id == id)
+            Source::Monster(id) => kind.is_some_and(|kind| {
+                spell.id == id
+                    && kind.magic.spells.contains(&Some(id))
+                    && crate::game::combat::monster::slot::playable(spell)
             }),
             Source::Item(_) => true,
         };
@@ -180,12 +182,8 @@ impl Means<'_, '_> {
         if !can_fight || (!monster && !member) {
             return Some(Refusal::CannotAct);
         }
-        let natural = self
-            .monsters
-            .get(caster)
-            .ok()
-            .and_then(|body| self.content.species.kind(body.species))
-            .is_some_and(|kind| crate::game::magic::castable::keeps_alchemy(kind.kind));
+        let natural =
+            kind.is_some_and(|kind| crate::game::magic::castable::keeps_alchemy(kind.kind));
         let silenced =
             silenced(spell, conditions, natural || (member && skills[Skill::Alchemy] > 0));
         let context = self.context();
@@ -455,13 +453,10 @@ pub fn resolvable(spell: &SpellDefinition) -> bool {
 /// effect the game resolves. The cast itself checks what the party is doing.
 pub fn usable_item(
     (user, attributes, skills): ((&Calling, &Birth), &crate::game::actors::Attributes, &Skills),
-    item: Entity,
-    held: &Items,
+    (definition, worn, charges): (&ItemDefinition, bool, Option<u16>),
     spell: &SpellDefinition,
 ) -> bool {
-    let worn = held.slot(item).is_some_and(|slot| slot.is_active());
-    held.casts(item)
-        .is_some_and(|definition| may::activates(definition, worn, user, attributes, skills))
-        && held.charges(item) != Some(0)
+    may::activates(definition, worn, user, attributes, skills)
+        && charges != Some(0)
         && resolvable(spell)
 }

@@ -322,19 +322,28 @@ fn open_battle(
     let shadow_hound = laid.bonus(the_party).warns;
     let searching = search.on(false);
     let view = crate::game::world::perception::View { eye, forward, far, searching };
-    let members = || members.iter_many(roster.iter()).matched();
-    let seen = joined.iter().any(|&entity| {
-        let (monster, vitals, level) = monsters.get(entity).unwrap();
-        view.sees(
-            members(),
-            shadow_hound,
-            (monster, vitals),
-            (*level, content.species[monster.species].camouflage),
-            places.of(entity).feet,
-            false,
-            &obstacles,
-        )
-    });
+    let members: Vec<_> = members.iter_many(roster.iter()).matched().collect();
+    let mut seen = false;
+    let mut nearest = None;
+    for &entity in &joined {
+        let feet = places.of(entity).feet;
+        if !seen {
+            let (monster, vitals, level) = monsters.get(entity).unwrap();
+            seen = view.sees(
+                members.iter().copied(),
+                shadow_hound,
+                (monster, vitals),
+                (*level, content.species[monster.species].camouflage),
+                feet,
+                false,
+                &obstacles,
+            );
+        }
+        let distance = feet.distance(eye);
+        if nearest.is_none_or(|(_, best): (_, f32)| distance.total_cmp(&best).is_lt()) {
+            nearest = Some((entity, distance));
+        }
+    }
     let opening = opening_surprise(
         seen,
         shadow_hound,
@@ -350,11 +359,7 @@ fn open_battle(
     // The nearest of them, which the view may turn to (retail `StartCombat`
     // hands it to `PointCameraAtMonster`); the party's facing is the
     // player's.
-    let nearest = joined
-        .iter()
-        .map(|&m| (m, places.of(m).feet.distance(eye)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(m, _)| m);
+    let nearest = nearest.map(|(monster, _)| monster);
     let battle = commands
         .spawn((Name::new("Battle"), Battle { opening, ..default() }, LevelOwned(root)))
         .id();

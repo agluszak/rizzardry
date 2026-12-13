@@ -488,6 +488,12 @@ fn spawn_view(
 struct Offer<'a> {
     source: Source,
     spell: &'a SpellDefinition,
+    item: Option<(
+        &'a crate::content::items::ItemDefinition,
+        crate::game::items::Known,
+        Option<u16>,
+        Option<u16>,
+    )>,
     state: OfferState,
 }
 
@@ -581,7 +587,8 @@ impl Sources<'_, '_> {
     fn offer(&self, view: &MagicView, source: Source, context: UseContext) -> Option<Offer<'_>> {
         let (user, conditions, attributes, skills, points, known) =
             self.members.get(view.caster).ok()?;
-        let spell = self.spells.spell(source)?;
+        let (spell, definition) = self.spells.resolve(source)?;
+        let mut item_state = None;
         let suits = usable_now(spell, context);
         let restricted =
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
@@ -592,12 +599,18 @@ impl Sources<'_, '_> {
                 } else {
                     self.held.bearer(item) == Some(view.caster)
                 };
-                if !there || !usable_item((user, attributes, skills), item, &self.held, spell) {
+                if !there {
                     return None;
                 }
+                let definition = definition?;
+                let (known, count, charges) = self.held.label_parts(item)?;
+                let worn = self.held.slot(item).is_some_and(|slot| slot.is_active());
+                if !usable_item((user, attributes, skills), (definition, worn, charges), spell) {
+                    return None;
+                }
+                item_state = Some((definition, known, count, charges));
                 let silenced = conditions.has(Condition::Silenced)
-                    && self.held.casts(item)?.use_type
-                        == crate::content::items::UseType::Instrument;
+                    && definition.use_type == crate::content::items::UseType::Instrument;
                 let state = OfferState::for_cast(silenced, suits);
                 if (restricted || context == UseContext::Camp) && state != OfferState::Ready {
                     return None;
@@ -621,21 +634,19 @@ impl Sources<'_, '_> {
             }
             _ => return None,
         };
-        Some(Offer { source, spell, state })
+        Some(Offer { source, spell, item: item_state, state })
     }
 
-    fn label(&self, offer: &Offer) -> String {
-        if let Some(source) = offer.source.item()
-            && let Some(known) = self.held.known(source)
-        {
-            if let Some(uses) = self.held.charges(source) {
-                let name = self.held.name(source, false).unwrap_or_default();
+    fn label(offer: &Offer) -> String {
+        match offer.item {
+            Some((definition, known, _, Some(uses))) => {
+                let name = definition.known_name(known.identified);
                 if known.identified { format!("{name} ({uses})") } else { format!("{name} (?)") }
-            } else {
-                self.held.name(source, true).unwrap_or_default()
             }
-        } else {
-            format!("{} {}", glyph(offer.spell.targeting), offer.spell.name)
+            Some((definition, known, count, None)) => {
+                crate::game::items::item_name(definition, known.identified, count)
+            }
+            None => format!("{} {}", glyph(offer.spell.targeting), offer.spell.name),
         }
     }
 }
@@ -784,7 +795,8 @@ pub(super) fn draw_magic_view(
             None
         }
     };
-    let spell = offers.iter().find(|o| chosen(o)).map(|o| o.spell);
+    let selected = offers.iter().find(|o| chosen(o));
+    let spell = selected.map(|o| o.spell);
     let power = view.choice.and_then(|choice| choice.power);
     for (&caption, parent, mut label) in &mut captions {
         let (value, colour) = match caption {
@@ -816,7 +828,7 @@ pub(super) fn draw_magic_view(
                     || (String::new(), None),
                     |(offer, hovered)| {
                         let value = match (cost, view.items()) {
-                            (false, _) => sources.label(offer),
+                            (false, _) => Sources::label(offer),
                             (true, false) => offer.spell.cost.to_string(),
                             (true, true) => String::new(),
                         };
@@ -830,7 +842,11 @@ pub(super) fn draw_magic_view(
     // Pips: as many lit as the chosen power, rated by failure chance;
     // auto pips only where retail offers them.
     if !view.items() {
-        let trained = figures.get(view.caster).ok();
+        let failure = figures
+            .get(view.caster)
+            .ok()
+            .zip(spell)
+            .map(|(trained, spell)| trained.failure_for(spell, trained.level(spell)));
         let affordable = spell.map_or(0, |spell| affordable(spell, points));
         for (pip, hovered, mut picture, mut visibility) in &mut pips {
             let index = pip.0 as usize;
@@ -842,13 +858,11 @@ pub(super) fn draw_magic_view(
             };
             visibility.set_if_neq(visible_if(shown));
             let frame = match spell {
-                Some(spell) if pip.0 >= 7 || pip.0 < affordable => {
+                Some(_) if pip.0 >= 7 || pip.0 < affordable => {
                     let rated = if pip.0 >= 7 {
                         0
                     } else {
-                        rating(
-                            trained.as_ref().map_or(0, |trained| trained.failure(spell, pip.0 + 1)),
-                        )
+                        rating(failure.as_ref().map_or(0, |failure| failure(pip.0 + 1)))
                     };
                     let lit = match power {
                         Some(AUTO_POWER) => pip.0 >= 7,
@@ -870,10 +884,13 @@ pub(super) fn draw_magic_view(
             }
         }
     } else {
-        let icon = view
-            .choice
-            .and_then(|choice| choice.source.item())
-            .and_then(|item| sources.held.definition(item));
+        let icon = selected
+            .and_then(|offer| offer.item.map(|(definition, ..)| definition))
+            .or_else(|| {
+                view.choice
+                    .and_then(|choice| choice.source.item())
+                    .and_then(|item| sources.held.definition(item))
+            });
         for (mut picture, mut visibility) in &mut items_shown {
             visibility.set_if_neq(visible_if(icon.is_some()));
             if let Some(definition) = icon {

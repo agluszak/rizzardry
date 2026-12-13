@@ -53,13 +53,17 @@ pub fn trimesh(
 /// closed shape (each part at its first pose), for walkers' links while it
 /// is open.
 pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, door: bool) {
-    let closed = |part: &crate::content::level::PropModelPart| {
-        part.keys.first().copied().unwrap_or(part.transform)
-    };
+    let initialized: Vec<_> = prop
+        .parts
+        .iter()
+        .map(|part| {
+            let at = part.keys.first().copied().unwrap_or(part.transform);
+            (part, at)
+        })
+        .collect();
     let doorway = door
         .then(|| {
-            DoorLink::around(prop.parts.iter().flat_map(|part| {
-                let at = closed(part);
+            DoorLink::around(initialized.iter().flat_map(|(part, at)| {
                 part.collision.vertices.iter().map(move |&v| at.transform_point(v))
             }))
         })
@@ -74,8 +78,7 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
         entity.insert(doorway);
     }
     entity.with_children(|parts| {
-        for (part_index, part) in prop.parts.iter().enumerate() {
-            let at = closed(part);
+        for (part_index, (part, at)) in initialized.into_iter().enumerate() {
             let mut part_entity = parts.spawn((PropPart { part: part_index }, at));
             // Only a camera-facing walk-through sprite has no fixed shape.
             if prop.face_camera && !prop.collidable {

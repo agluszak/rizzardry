@@ -241,7 +241,7 @@ fn ambient_sound(name: &str, sound: &AmbientSound) -> AmbientSoundModel {
     let volume = |v: i32| or(v, 127).clamp(0, 127) as f32 / 127.0;
     let seconds = |ms: i32| ms.max(0) as f32 / 1000.0;
     AmbientSoundModel {
-        name: name.into(),
+        name: name.to_uppercase(),
         path: sound_path(&sound.wave),
         position: retail_position(sound.position),
         radius: sound.radius / UNITS_PER_METRE,
@@ -681,7 +681,7 @@ impl AssetLoader for PvlDefinitionLoader {
         let sections = read_sections(&mut Bytes::new(&data[compiled_level_end(&data)?..]))?;
         let level_path = context.path().path().to_string_lossy();
         let level_index =
-            crate::content::levels::LEVELS.iter().position(|level| level.path() == level_path);
+            crate::content::levels::LevelInfo::at_path(&level_path).map(|(index, _)| index);
         let filter_path = AssetPath::from("retail://data/automap/mapfilters.txt");
         // Retail draws every layer when the filter file is missing
         // (`AutomapScreen.cpp`).

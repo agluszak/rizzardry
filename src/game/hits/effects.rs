@@ -216,11 +216,7 @@ fn land_row(
             Effect::Inflicted { victim, condition: Condition::Missing }
         }
         K::Cure { conditions: ref cures, outright } => {
-            let strength = strike.strength;
-            if cures.contains(&Condition::Poisoned) {
-                conditions.weaken_poison(defences::cure_rounds(strength), &mut rng);
-            }
-            defences::cure(&mut rng, &mut conditions, cures, strength, outright)
+            defences::cure(&mut rng, &mut conditions, cures, strike.strength, outright)
                 .map_or(Effect::Nothing { victim }, |condition| Effect::Cured { victim, condition })
         }
         K::Cleanse => {

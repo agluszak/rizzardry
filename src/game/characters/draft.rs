@@ -61,8 +61,11 @@ impl Allotted {
 
     pub fn may_raise_attribute(&self, abilities: &Abilities, attribute: Attribute) -> bool {
         self.attributes_left() > 0
-            && abilities.0[attribute] < 100
-            && self.forced[attribute] + self.attributes[attribute] < step(self.attribute_points)
+            && self.attribute_fits(abilities, attribute, step(self.attribute_points))
+    }
+
+    fn attribute_fits(&self, abilities: &Abilities, attribute: Attribute, limit: u32) -> bool {
+        abilities.0[attribute] < 100 && self.forced[attribute] + self.attributes[attribute] < limit
     }
 
     pub fn may_raise_skill(
@@ -71,17 +74,28 @@ impl Allotted {
         skill: Skill,
     ) -> bool {
         self.skills_left() > 0
-            && training.0[skill] < 75
-            && self.skills[skill] < step(self.skill_points)
-            && usable.0.contains(skill)
+            && self.skill_fits((training, usable), skill, step(self.skill_points))
+    }
+
+    fn skill_fits(
+        &self,
+        (training, usable): (&Training, &UsableSkills),
+        skill: Skill,
+        limit: u32,
+    ) -> bool {
+        training.0[skill] < 75 && self.skills[skill] < limit && usable.0.contains(skill)
     }
 
     pub fn attributes_done(&self, abilities: &Abilities) -> bool {
-        !EnumSet::<Attribute>::all().iter().any(|a| self.may_raise_attribute(abilities, a))
+        let limit = step(self.attribute_points);
+        self.attributes_left() == 0
+            || !EnumSet::<Attribute>::all().iter().any(|a| self.attribute_fits(abilities, a, limit))
     }
 
     pub fn skills_done(&self, sheet: (&Training, &UsableSkills)) -> bool {
-        !EnumSet::<Skill>::all().iter().any(|s| self.may_raise_skill(sheet, s))
+        let limit = step(self.skill_points);
+        self.skills_left() == 0
+            || !sheet.1.0.iter().any(|skill| self.skill_fits(sheet, skill, limit))
     }
 }
 
@@ -731,7 +745,10 @@ pub(crate) fn revise_training(
         if usable.is_changed() {
             for skill in EnumSet::<Skill>::all() - usable.0 {
                 if allotted.skills[skill] != 0 {
-                    training.0[skill] -= std::mem::take(&mut allotted.skills[skill]);
+                    let points = std::mem::take(&mut allotted.skills[skill]);
+                    if !newborn {
+                        training.0[skill] -= points;
+                    }
                 }
             }
         }
@@ -759,13 +776,13 @@ fn pick_first(
     if let Some(at) = picked.0.iter().position(|&spell| spell == id) {
         picked.0.remove(at);
     } else {
-        let learnable =
-            content.spells.get(id).is_some_and(|spell| may_pick_first(calling, granted, spell));
-        if !learnable {
+        let Some(spell) =
+            content.spells.get(id).filter(|spell| may_pick_first(calling, granted, spell))
+        else {
             return Ok(());
-        }
+        };
         let fits = picks_left(granted, calling, &picked.0, &content)
-            .is_some_and(|mut left| left.spend(calling, content.spells[id].books));
+            .is_some_and(|left| left.can_spend(calling, spell.books));
         if !fits {
             let before_last = picked.0.len().saturating_sub(1);
             let Some((at, _)) = picked.0[..before_last].iter().enumerate().min_by_key(|(_, s)| s.0)
@@ -866,7 +883,7 @@ fn join(
         picks,
         crate::game::party::roster::PartyMember(party),
     ));
-    crate::game::party::roster::outfit(&mut commands, draft, &starting, &content);
+    crate::game::party::roster::outfit(&mut commands, draft, starting, &content);
     Ok(())
 }
 

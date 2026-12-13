@@ -122,7 +122,7 @@ pub fn starting_items(
     race: crate::content::characters::Race,
     profession: crate::content::characters::Profession,
     skills: &crate::game::actors::Skills,
-) -> Vec<ItemId> {
+) -> impl Iterator<Item = ItemId> + use<> {
     let row = profession.row();
     let set = race.row().starting_items.as_deref().unwrap_or(&row.starting_items);
     let extra = row.extra_item.map(|extra| match extra {
@@ -131,13 +131,18 @@ pub fn starting_items(
             if skills[skill] > skills[over] { then } else { otherwise }
         }
     });
-    set.iter().copied().chain(extra).collect()
+    set.iter().copied().chain(extra)
 }
 
 /// A new member's starting equipment, made at full quantity, identified and
 /// worn where it fits, in the set's order.
-pub fn outfit(commands: &mut Commands, member: Entity, items: &[ItemId], content: &Catalogs) {
-    for &id in items {
+pub fn outfit(
+    commands: &mut Commands,
+    member: Entity,
+    items: impl IntoIterator<Item = ItemId>,
+    content: &Catalogs,
+) {
+    for id in items {
         let definition = &content.items[id];
         let item = make(commands, definition, definition.full_quantity(), true);
         commands.trigger(Outfit { member, item });
@@ -180,14 +185,17 @@ mod tests {
         training.0[Skill::Sword] = 3;
         let skills = crate::game::actors::Skills::affected(&training, &fighter, &calm);
         assert_eq!(
-            starting_items(Race::Human, Profession::Fighter, &skills),
+            starting_items(Race::Human, Profession::Fighter, &skills).collect::<Vec<_>>(),
             [143, 153, 203, 246, 18].map(ItemId),
             "an axe fighter gets the battle axe"
         );
         training.0[Skill::Axe] = 3;
         let skills = crate::game::actors::Skills::affected(&training, &fighter, &calm);
-        assert_eq!(starting_items(Race::Human, Profession::Fighter, &skills)[4], ItemId::LONGSWORD);
-        let faerie = starting_items(Race::Faerie, Profession::Mage, &skills);
+        assert_eq!(
+            starting_items(Race::Human, Profession::Fighter, &skills).nth(4).unwrap(),
+            ItemId::LONGSWORD
+        );
+        let faerie: Vec<_> = starting_items(Race::Faerie, Profession::Mage, &skills).collect();
         assert_eq!(faerie, [63, 169, 196, 335, 358, 0].map(ItemId));
     }
 }

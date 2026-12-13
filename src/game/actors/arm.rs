@@ -254,8 +254,7 @@ pub(super) fn write_hands<'a>(
     held: impl Fn(EquipSlot) -> Option<(Entity, &'a ItemDefinition, Option<u16>)>,
 ) {
     let Arms::Hands(hands) = &*arms else { return };
-    let mut next = (**hands).clone();
-    let [main, off] = &mut next;
+    let [main, off] = [hands[0].hand, hands[1].hand];
     let get = |slot: WeaponSlot| {
         let (entity, definition, charges) = held(slot.equip())?;
         Some(HeldWeapon {
@@ -304,11 +303,11 @@ pub(super) fn write_hands<'a>(
     let single_swing = main_weapon
         .and_then(|w| WEAPONS.kind(w.definition.kind))
         .is_some_and(|row| row.single_swing);
-    for (hand, grip, item, partner, other) in [
+    let next = [
         (main, main_grip, main_item, off_item, off_weapon),
         (off, off_grip, off_item, main_item, main_weapon),
-    ] {
-        let slot = hand.hand;
+    ]
+    .map(|(slot, grip, item, partner, other)| {
         let primary = slot == WeaponSlot::Primary;
         let item = item.filter(|_| grip.weapon().is_some());
         let weapon = item.map(|item| item.definition);
@@ -407,7 +406,7 @@ pub(super) fn write_hands<'a>(
         }
         .map(|skill| skills[skill]);
         let thrown_criticals = traits.has(Trait::ThrownCriticals);
-        let now = Arm {
+        Arm {
             hand: slot,
             grip: Some(grip),
             reach,
@@ -437,9 +436,8 @@ pub(super) fn write_hands<'a>(
             sure_throw: thrown_criticals && ranged && skill == Skill::ThrowingAndSling && !sling,
             sound: weapon.map_or(Some(FIST_SOUND), |w| w.sound_class),
             ..default()
-        };
-        *hand = now;
-    }
+        }
+    });
     if *hands.as_ref() != next
         && let Arms::Hands(hands) = &mut *arms
     {

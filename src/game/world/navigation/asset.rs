@@ -190,12 +190,13 @@ fn remove_superseded(current: &Path) {
     };
     let Some((input, _)) = name.split_once('.') else { return };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let suffix = format!(".{NAVMESH_EXTENSION}");
     for entry in entries.flatten() {
         let other = entry.file_name();
         let Some(other) = other.to_str() else { continue };
         if other != name
             && other.strip_prefix(input).is_some_and(|rest| rest.starts_with('.'))
-            && other.ends_with(&format!(".{NAVMESH_EXTENSION}"))
+            && other.ends_with(&suffix)
         {
             let _ = std::fs::remove_file(entry.path());
         }

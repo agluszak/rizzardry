@@ -246,12 +246,10 @@ pub(super) fn follow_spell(
     };
     let alive = |body: Entity| vitals.get(body).is_ok_and(|(v, never)| !never && !v.is_dead());
     let is_member = |victim: Entity| reaching.party().any(|member| member == victim);
-    let order = [true, false]
-        .into_iter()
-        .flat_map(|party| made.aimed_at().filter(move |&victim| is_member(victim) == party));
-    let Some((charged, eye)) = order
+    let Some((charged, (eye, _))) = made
+        .aimed_at()
         .filter(|&victim| alive(victim))
-        .filter_map(|victim| Some((victim, laying.turns_back(victim)?)))
+        .filter_map(|victim| Some((victim, (laying.turns_back(victim)?, is_member(victim)))))
         .reduce(|best, eye| if eye.1 > best.1 { eye } else { best })
     else {
         return;
@@ -262,7 +260,8 @@ pub(super) fn follow_spell(
     let &TurnsBack { from: set_out, aim } = turns;
     let owner = made.strike.by.expect("reflection has an original caster");
     let first = reaching.party().find(|&member| fighters.contains(member)).unwrap_or(owner);
-    let party_eye = reaching.party().next().map_or(set_out, |m| reaching.place(m).eye);
+    let party_place = reaching.party().next().map(|m| reaching.place(m));
+    let party_eye = party_place.map_or(set_out, |p| p.eye);
     let eye_of = |body: Entity| match vitals.contains(body) {
         true => reaching.place(body).eye,
         false => party_eye,
@@ -283,7 +282,7 @@ pub(super) fn follow_spell(
         Returns::Owner | Returns::NoOne => None,
         Returns::Group => Some(Area::Group(owner)),
         Returns::Blast => {
-            let party = reaching.party().next().map_or(set_out, |m| reaching.place(m).feet);
+            let party = party_place.map_or(set_out, |p| p.feet);
             let centre = match vitals.contains(owner) {
                 true => reaching.place(owner).feet,
                 false => party,

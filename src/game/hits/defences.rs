@@ -89,21 +89,20 @@ pub fn cure(
     outright: bool,
 ) -> Option<Condition> {
     let per = cure_rounds(strength);
+    if cured.contains(&Condition::Poisoned) {
+        conditions.weaken_poison(per, rng);
+    }
     let mut first = None;
     for &condition in cured {
-        let Some(lasting) = conditions.lasting(condition) else { continue };
-        match lasting {
-            _ if outright => {}
-            Lasting::Rounds(left) if left <= per => {}
-            Lasting::Rounds(left) => {
-                conditions.shorten(condition, left - per);
-                continue;
-            }
-            Lasting::Indefinite if rng.below(100) < strength.power * 15 => {}
-            Lasting::Indefinite => continue,
+        if conditions.change_lasting(condition, |lasting| match lasting {
+            _ if outright => None,
+            Lasting::Rounds(left) if left <= per => None,
+            Lasting::Rounds(left) => Some(Lasting::Rounds(left - per)),
+            Lasting::Indefinite if rng.below(100) < strength.power * 15 => None,
+            Lasting::Indefinite => Some(lasting),
+        }) {
+            first.get_or_insert(condition);
         }
-        conditions.lift(condition);
-        first.get_or_insert(condition);
     }
     first
 }

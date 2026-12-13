@@ -288,10 +288,8 @@ pub(super) fn shoots(
     let (at, roster) = *party;
     let dice = Dice { count: dice.0, sides: dice.1, base: dice.2 };
     for launcher in from {
-        let (Some(start), Some(aim)) = (definition.spot(&launcher), definition.aim(&launcher))
-        else {
-            continue;
-        };
+        let Some(spot) = definition.oriented_spot(&launcher) else { continue };
+        let (start, aim) = (spot.position, spot.aim);
         let path = "data/sound/combat/blow_gun_attack_01.wav".to_owned();
         effects.write(TriggerEffect::Sound { path, volume: 1.0, at: Some(start) });
         // The nearest the missile comes to the party's middle.
