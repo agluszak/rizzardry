@@ -1,5 +1,5 @@
 //! What follows once all of a deed of magic has landed: the telling of it
-//! ([`Magical`]), a drain's share ([`Leech`]), Boiling Blood's bursts
+//! ([`LetGo`]), a drain's share ([`Leech`]), Boiling Blood's bursts
 //! ([`Bursts`]) and Eye for an Eye ([`TurnsBack`]), its caster's practice
 //! ([`practise`]) and an auto recast ([`recast`]). Each is put beside the
 //! deed as it is let go; a burst or a reflection is a deed of its own.
@@ -22,19 +22,12 @@ use crate::game::party::roster::PartyRoster;
 use crate::game::world::hostility::{Sides, StandingBody};
 use crate::game::world::population::{SpellBudget, Untargetable};
 
-/// A deed of magic: what it did is told once all of it has landed
-/// ([`tell`]), its own observer from the moment it is made, before it
-/// lands.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Magical;
-
 /// The share of Lifesteal's damage that heals, in percent.
 const LIFESTEAL_SHARE: u32 = 70;
 
 /// A leeching deed: what its damage drained goes to its caster's side once
 /// all of it has landed.
 #[derive(Component, Clone, Copy, Debug)]
-#[require(Magical)]
 pub struct Leech {
     pub caster: Entity,
     pub gives: Leeches,
@@ -43,7 +36,6 @@ pub struct Leech {
 /// A deed of a cast, which counts as an attack in a fight: whom it was let
 /// go at.
 #[derive(Component, Clone, Debug)]
-#[require(Magical)]
 pub struct LetGo;
 
 /// Each of a deed's victims it killed bursts where it fell, once all of it
@@ -157,22 +149,20 @@ pub fn drain_back(
 #[derive(Component, Clone, Copy, Debug)]
 pub struct TurnedBackBy(pub Entity);
 
-/// What a deed of magic did is told as it lands; a spell turned back is told
-/// so on its own first, after whatever burst before it was turned.
+/// Move the finished report to the log. Follow-up rules read the outcome,
+/// never the report's text or effects.
 pub(super) fn tell(
-    landed: On<Landed>,
-    magic: Query<(), With<Magical>>,
-    turned: Query<&TurnedBackBy>,
+    mut landed: On<Landed>,
+    spells: Query<Option<&TurnedBackBy>, With<LetGo>>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    if !magic.contains(landed.deed) {
-        return;
-    }
-    if let Ok(&TurnedBackBy(victim)) = turned.get(landed.deed) {
+    let Ok(reflected) = spells.get(landed.deed) else { return };
+    if let Some(&TurnedBackBy(victim)) = reflected {
         news.write(MagicNews::Landed { effects: vec![Effect::Reflected { victim }] });
     }
-    if !landed.effects.is_empty() {
-        news.write(MagicNews::Landed { effects: landed.effects.clone() });
+    let effects = std::mem::take(&mut landed.event_mut().effects);
+    if !effects.is_empty() {
+        news.write(MagicNews::Landed { effects });
     }
 }
 
@@ -196,7 +186,7 @@ pub(crate) fn report(world: &mut World, effects: Vec<Effect>) {
 /// the deed beside its [`Practice`].
 pub fn practise(landed: On<Landed>, deeds: Query<&Practice>, mut commands: Commands) {
     let Ok(practice) = deeds.get(landed.deed) else { return };
-    if practice.sure || landed.affected() {
+    if practice.sure || landed.affected {
         for &(skill, usage) in &practice.skills {
             commands.trigger(Practise { member: practice.caster, skill, usage });
         }

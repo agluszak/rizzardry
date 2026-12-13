@@ -395,3 +395,30 @@ fn primary_press(event: On<bevy::picking::events::PointerPress>, mut commands: C
         commands.entity(event.entity).remove::<Pressed>();
     }
 }
+
+/// Keep existing rows (and their focus) by key; the child order follows the projection.
+pub(super) fn reconcile_rows<K: PartialEq, T>(
+    commands: &mut Commands,
+    parent: Entity,
+    children: Option<&Children>,
+    rows: &[(K, T)],
+    old: impl Fn(Entity) -> Option<K>,
+    mut render: impl FnMut(&mut Commands, Option<Entity>, &(K, T)) -> Entity,
+) {
+    let old: Vec<_> = children.into_iter().flatten().filter_map(|&e| Some((e, old(e)?))).collect();
+    for (entity, key) in &old {
+        if !rows.iter().any(|(wanted, _)| wanted == key) {
+            commands.entity(*entity).despawn();
+        }
+    }
+    let ordered: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let entity = old.iter().find(|(_, key)| *key == row.0).map(|&(e, _)| e);
+            render(commands, entity, row)
+        })
+        .collect();
+    if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
+        commands.entity(parent).replace_children(&ordered);
+    }
+}

@@ -528,12 +528,42 @@ pub(super) fn refresh(
             .map(|font| crate::presentation::notices::wrap(font, string(id), width))
             .unwrap_or_default()
     };
-    let help = [0xe5, 0xe8, 0xe9, 0xea].map(|id| {
-        sheets
-            .get(&art.font)
-            .map(|f| crate::presentation::notices::wrap(f, string(id), 180))
+    let mut paragraphs = bevy::platform::collections::HashMap::<_, _>::default();
+    let mut line = |id, width, i: usize| {
+        paragraphs
+            .entry((id, width))
+            .or_insert_with(|| wrap(id, width))
+            .get(i)
+            .cloned()
             .unwrap_or_default()
+    };
+    let errors = sheets.get(&art.font).map_or_else(Vec::new, |font| {
+        crate::presentation::notices::wrap(font, &session.message, 180)
     });
+    let race_chosen = session.choices.race;
+    let profession_chosen = session.choices.profession;
+    let complete = race_chosen && profession_chosen;
+    let profession_row = profession.row();
+    let bonus = session.choices.profession.then(|| {
+        format!(
+            "{} {}",
+            string(crate::content::ui::SKILL_NAMES + profession_row.bonus_skill as usize),
+            string(0xb2)
+        )
+    });
+    let traits = (if profession_chosen { profession_row.traits } else { EnumSet::empty() })
+        | (if race_chosen { race.row().traits } else { EnumSet::empty() });
+    let traits =
+        bonus
+            .into_iter()
+            .chain(traits.iter().map(|ability| {
+                string(crate::content::ui::ABILITY_NAMES + ability as usize).to_owned()
+            }))
+            .collect::<Vec<_>>();
+    let skill_name = |skill: Skill| string(crate::content::ui::SKILL_NAMES + skill as usize);
+    let when = |show: bool, value: &dyn Fn() -> String| {
+        if show { value() } else { String::new() }
+    };
     for (field, mut label) in &mut labels {
         let value = match *field {
             Value::String(0) => "-".to_owned(),
@@ -546,30 +576,22 @@ pub(super) fn refresh(
                 Page::Party => 0xcf,
             })
             .to_owned(),
-            Value::Help(page, i) => help[match page {
-                Page::Identity => 0,
-                Page::Magic => 3,
-                Page::Skills => 1,
-                _ => 2,
-            }]
-            .get(i)
-            .cloned()
-            .unwrap_or_default(),
-            Value::LimitLabel(page, line) => {
-                wrap(if page == Page::Skills { 0xe3 } else { 0xe2 }, 130)
-                    .get(line)
-                    .cloned()
-                    .unwrap_or_default()
+            Value::Help(page, i) => line(
+                match page {
+                    Page::Identity => 0xe5,
+                    Page::Magic => 0xea,
+                    Page::Skills => 0xe8,
+                    _ => 0xe9,
+                },
+                180,
+                i,
+            ),
+            Value::LimitLabel(page, i) => {
+                line(if page == Page::Skills { 0xe3 } else { 0xe2 }, 130, i)
             }
-            Value::TotalLabel(line) => wrap(0xe4, 130).get(line).cloned().unwrap_or_default(),
-            Value::Error(line) => sheets
-                .get(&art.font)
-                .map(|font| crate::presentation::notices::wrap(font, &session.message, 180))
-                .and_then(|lines| lines.get(line).cloned())
-                .unwrap_or_default(),
-            Value::Wrapped(id, line, width) => {
-                wrap(id, u32::from(width)).get(line).cloned().unwrap_or_default()
-            }
+            Value::TotalLabel(i) => line(0xe4, 130, i),
+            Value::Error(i) => errors.get(i).cloned().unwrap_or_default(),
+            Value::Wrapped(id, i, width) => line(id, u32::from(width), i),
             Value::Profession => string(if session.choices.profession {
                 crate::content::ui::PROFESSION_NAMES + profession as usize
             } else {
@@ -588,32 +610,12 @@ pub(super) fn refresh(
                 0x91
             })
             .to_owned(),
-            Value::Attribute(a) => {
-                if session.choices.race {
-                    attributes[a].to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::Allocated(a) => {
-                if session.choices.race {
-                    allotted.attributes[a].to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::SkillName(skill) => {
-                string(crate::content::ui::SKILL_NAMES + skill as usize).to_owned()
-            }
+            Value::Attribute(a) => when(race_chosen, &|| attributes[a].to_string()),
+            Value::Allocated(a) => when(race_chosen, &|| allotted.attributes[a].to_string()),
+            Value::SkillName(skill) => skill_name(skill).to_owned(),
             Value::Skill(skill) => training.0[skill].to_string(),
             Value::AllocatedSkill(skill) => allotted.skills[skill].to_string(),
-            Value::Remaining => {
-                if session.choices.profession && session.choices.race {
-                    attributes_left.to_string()
-                } else {
-                    String::new()
-                }
-            }
+            Value::Remaining => when(complete, &|| attributes_left.to_string()),
             Value::Limit(Page::Skills) => "5".into(),
             Value::Limit(_) => {
                 if session.choices.profession && session.choices.race {
@@ -644,50 +646,16 @@ pub(super) fn refresh(
                 _ => format!("{} 1 (Novice)", string(0x6b9)),
             },
             Value::Health => {
-                if session.choices.race && session.choices.profession {
-                    vitals.health.max.to_string()
-                } else if session.choices.race {
-                    "0".into()
-                } else {
-                    String::new()
-                }
+                when(race_chosen, &|| if complete { vitals.health.max } else { 0 }.to_string())
             }
-            Value::Stamina => {
-                if session.choices.race {
-                    vitals.stamina.max.to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::Capacity => {
-                if session.choices.race {
-                    (crate::game::characters::capacity(&attributes, nature.carry_factor) / 10)
-                        .to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::Armour => {
-                if session.choices.race {
-                    armour.average.to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::SpellPoints => {
-                if session.choices.race {
-                    spell_points.total().1.to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::SkillTotal => {
-                if session.choices.profession {
-                    "15".into()
-                } else {
-                    String::new()
-                }
-            }
+            Value::Stamina => when(race_chosen, &|| vitals.stamina.max.to_string()),
+            Value::Capacity => when(race_chosen, &|| {
+                (crate::game::characters::capacity(&attributes, nature.carry_factor) / 10)
+                    .to_string()
+            }),
+            Value::Armour => when(race_chosen, &|| armour.average.to_string()),
+            Value::SpellPoints => when(race_chosen, &|| spell_points.total().1.to_string()),
+            Value::SkillTotal => when(profession_chosen, &|| points.skills.to_string()),
             Value::Resistance(realm) => {
                 let amount = if session.choices.race || session.choices.profession {
                     resistances.realms[realm] - 25
@@ -696,58 +664,29 @@ pub(super) fn refresh(
                 };
                 if amount == 0 { "-".into() } else { format!("{amount:+}") }
             }
-            Value::Trait(i) => {
-                let mut lines = Vec::new();
-                if session.choices.profession {
-                    lines.push(format!(
-                        "{} {}",
-                        string(
-                            crate::content::ui::SKILL_NAMES + profession.row().bonus_skill as usize
-                        ),
-                        string(0xb2)
-                    ));
-                }
-                let mut abilities = enumset::EnumSet::empty();
-                if session.choices.profession {
-                    abilities |= profession.row().traits;
-                }
-                if session.choices.race {
-                    abilities |= race.row().traits;
-                }
-                lines.extend(abilities.iter().map(|ability| {
-                    string(crate::content::ui::ABILITY_NAMES + ability as usize).to_owned()
-                }));
-                lines.get(i).cloned().unwrap_or_default()
-            }
-            Value::ProfessionSkill(i) => {
-                if !session.choices.profession {
-                    String::new()
+            Value::Trait(i) => traits.get(i).cloned().unwrap_or_default(),
+            Value::ProfessionSkill(i) => when(profession_chosen, &|| {
+                if i == 0 {
+                    Some(profession_row.bonus_skill)
                 } else {
-                    let skill = if i == 0 {
-                        Some(profession.row().bonus_skill)
-                    } else {
-                        profession.row().skills.get(i - 1).copied()
-                    };
-                    skill
-                        .map(|s| string(crate::content::ui::SKILL_NAMES + s as usize).to_owned())
-                        .unwrap_or_default()
+                    profession_row.skills.get(i - 1).copied()
                 }
-            }
+                .map(skill_name)
+                .unwrap_or_default()
+                .to_owned()
+            }),
         };
         if label.value != value {
             label.value = value;
         }
-        if let Value::SkillName(skill) = *field {
-            let palette = (skill == profession.row().bonus_skill).then(|| art.blue.clone());
-            if label.palette != palette {
-                label.palette = palette;
-            }
-        }
-        if matches!(*field, Value::ProfessionSkill(0)) {
-            let palette = Some(art.blue.clone());
-            if label.palette != palette {
-                label.palette = palette;
-            }
+        let blue = match *field {
+            Value::SkillName(skill) => skill == profession_row.bonus_skill,
+            Value::ProfessionSkill(0) => true,
+            _ => continue,
+        };
+        let palette = blue.then(|| art.blue.clone());
+        if label.palette != palette {
+            label.palette = palette;
         }
     }
     for (icon, mut picture) in &mut icons {

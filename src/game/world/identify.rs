@@ -177,23 +177,17 @@ pub fn recognition(
 /// `FormatMonsterHealth`): its best Mythology, less three for each level the
 /// monster shows above the party's average, tells the current health from
 /// 10 and the most from 5; otherwise "?" ("12/20", "?/20", "?/?"). The
-/// party is in roster order, each member's level with whether they can act
-/// and whether they are a recruited NPC.
+/// party's Mythology and level are read from the same roster.
 pub fn health_known(
-    party: &[(u8, &crate::game::actors::Skills, bool, bool)],
+    party: impl IntoIterator<Item = (u8, u32, bool)>,
     health: crate::game::characters::Pool,
     display_level: u8,
 ) -> String {
-    // The best Mythology among those who can act (retail
-    // `GetBestPartySkillLevel`).
-    let mythology = party
-        .iter()
-        .filter(|(_, _, can_act, _)| *can_act)
-        .map(|(_, skills, ..)| skills[Skill::Mythology])
-        .max()
-        .unwrap_or(0);
-    let average =
-        crate::game::party::mean_level(party.iter().map(|&(level, _, _, npc)| (level, npc)));
+    let mut mythology = 0;
+    let average = crate::game::party::mean_level(party.into_iter().map(|(level, myth, npc)| {
+        mythology = mythology.max(myth);
+        (level, npc)
+    }));
     let level = i32::from(display_level);
     let knowledge = if (average as i32) < level {
         (mythology as f32 - (level as f32 - average) * 3.0 + 0.5).max(0.0) as u32

@@ -144,15 +144,9 @@ pub(crate) fn strike_now(world: &mut World, strike: Strike, victim: Entity) -> R
 pub struct Landed {
     #[event_target]
     pub deed: Entity,
+    pub affected: bool,
     pub effects: Vec<Effect>,
     pub harm: u32,
-}
-
-impl Landed {
-    /// Whether it did anything to anyone.
-    pub fn affected(&self) -> bool {
-        affected(&self.effects)
-    }
 }
 
 pub(crate) fn affected(effects: &[Effect]) -> bool {
@@ -201,7 +195,12 @@ fn arrive(world: &mut World, id: Entity, delta: std::time::Duration) -> Result {
             deed.party_reached = party_reached;
         }
     } else if world.get::<Deed>(id).is_some() {
-        world.trigger(Landed { deed: id, effects: report.effects, harm: report.harm });
+        world.trigger(Landed {
+            deed: id,
+            affected: affected(&report.effects),
+            effects: report.effects,
+            harm: report.harm,
+        });
         world.despawn(id);
     }
     result

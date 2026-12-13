@@ -134,7 +134,7 @@ pub enum Reading {
     /// At least so many of these hold.
     AtLeast(usize, Vec<Reading>),
     /// A variable of the level was never made.
-    Unset(String),
+    Unset(crate::content::level::VariableName),
     /// The party stands on a named device of the level: within its
     /// bounds, seen from above.
     On(String),
@@ -155,7 +155,7 @@ pub enum Reading {
     /// The party is in a level, by its number.
     Level(u8),
     /// A variable of the level the party is in holds a number.
-    LevelVar(String, i32),
+    LevelVar(crate::content::level::VariableName, i32),
 }
 
 /// Authored consequences are immutable, even when held by a running scene.
@@ -819,6 +819,35 @@ pub(super) fn befalls_the_story(
     Ok(())
 }
 
+/// A story row puts an item on the ground, to be found like any other.
+fn leave_item(
+    commands: &mut Commands,
+    spots: &PlayedLevel,
+    (content, rng): (&Catalogs, &mut GameRng),
+    item: u16,
+    at: Option<Vec3>,
+    identified: bool,
+) {
+    if let (Some(level), Some(at)) = (spots.entity(), at) {
+        let definition = &content.items[ItemId(item)];
+        let item = make(commands, definition, roll_amount(definition, rng, true), identified);
+        commands.trigger(Put { item, at: Place::Ground { level, at } });
+    }
+}
+
+/// The body plays one cycle; a scripted continuation is attached to it.
+fn show(commands: &mut Commands, body: Option<Entity>, cycle: &str, then: Option<&Rows>) {
+    if let Some(body) = body {
+        let mut body = commands.entity(body);
+        let cycle = Cycle(cycle.to_owned());
+        if let Some(rows) = then {
+            body.insert((cycle, After(rows.clone())));
+        } else {
+            body.insert(cycle);
+        }
+    }
+}
+
 /// What befalls the level the party is in: a device run, switched or
 /// unlocked, a variable set, and what happens to the first group of a
 /// species there: it turns, follows a script, or its leader is moved,
@@ -861,12 +890,14 @@ pub(super) fn befalls_the_level(
         // is.
         LevelAct::GroupDrops(species, item) => {
             let at = first(species).and_then(|(leader, ..)| positions.get(leader).ok());
-            if let (Some(at), Some(level)) = (at, spots.entity()) {
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, false);
-                commands.trigger(Put { item, at: Place::Ground { level, at: at.0 } });
-            }
+            leave_item(
+                &mut commands,
+                &spots,
+                (&content, &mut rng),
+                *item,
+                at.map(|at| at.0),
+                false,
+            );
         }
         // Every group of a faction's kind leaves the level.
         LevelAct::FactionGone(faction) => {
@@ -882,15 +913,10 @@ pub(super) fn befalls_the_level(
                 commands.entity(leader).insert(Position(at));
             }
         }
-        LevelAct::GroupShows(species, cycle) => {
-            if let Some((body, ..)) = first(species) {
-                commands.entity(body).insert(Cycle(cycle.clone()));
-            }
-        }
-        LevelAct::GroupShowsThen(species, cycle, rows) => {
-            if let Some((body, ..)) = first(species) {
-                commands.entity(body).insert((Cycle(cycle.clone()), After(rows.clone())));
-            }
+        LevelAct::GroupShows(species, cycle) | LevelAct::GroupShowsThen(species, cycle, _) => {
+            let after =
+                if let LevelAct::GroupShowsThen(_, _, rows) = &row { Some(rows) } else { None };
+            show(&mut commands, first(species).map(|(body, ..)| body), cycle, after);
         }
         // Its leader dies, as anything killed does.
         LevelAct::GroupDies(species) => {
@@ -1004,12 +1030,7 @@ pub(super) fn befalls_the_level(
                 LevelAct::SpawnItem(_, spot) => spots.spot(spot),
                 _ => unreachable!(),
             };
-            if let (Some(at), Some(level)) = (at, spots.entity()) {
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, true);
-                commands.trigger(Put { item, at: Place::Ground { level, at } });
-            }
+            leave_item(&mut commands, &spots, (&content, &mut rng), *item, at, true);
         }
     }
 }
@@ -1060,12 +1081,7 @@ pub(super) fn befalls_someone(
         PersonAct::Drops(kind, item, spot) => {
             let body = of_kind(kind, &people).and_then(|(_, body)| body);
             let at = body.map(|body| places.of(body).feet).or_else(|| spots.spot(spot));
-            if let (Some(at), Some(level)) = (at, spots.entity()) {
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, true);
-                commands.trigger(Put { item, at: Place::Ground { level, at } });
-            }
+            leave_item(&mut commands, &spots, (&content, &mut rng), *item, at, true);
         }
         PersonAct::SelfGone => {
             if let Ok((_, talk)) = conversations.single() {
@@ -1122,15 +1138,9 @@ pub(super) fn befalls_someone(
                 });
             }
         }
-        PersonAct::Shows(kind, cycle) => {
-            if let Some((_, Some(body))) = of_kind(kind, &people) {
-                commands.entity(body).insert(Cycle(cycle.clone()));
-            }
-        }
-        PersonAct::ShowsThen(kind, cycle, rows) => {
-            if let Some((_, Some(body))) = of_kind(kind, &people) {
-                commands.entity(body).insert((Cycle(cycle.clone()), After(rows.clone())));
-            }
+        PersonAct::Shows(kind, cycle) | PersonAct::ShowsThen(kind, cycle, _) => {
+            let after = if let PersonAct::ShowsThen(_, _, rows) = &row { Some(rows) } else { None };
+            show(&mut commands, of_kind(kind, &people).and_then(|(_, body)| body), cycle, after);
         }
         PersonAct::Mark(kind) => {
             if let Some((actor, _)) = of_kind(kind, &people) {
@@ -1439,10 +1449,7 @@ impl Readings<'_, '_> {
             Reading::AtLeast(count, readings) => {
                 readings.iter().filter(|reading| so(reading)).count() >= *count
             }
-            Reading::Unset(name) => {
-                let name = name.as_str().into();
-                !self.levels.iter().any(|(_, state)| state.made(&name))
-            }
+            Reading::Unset(name) => !self.levels.iter().any(|(_, state)| state.made(name)),
             Reading::Holding(item) => {
                 let held = self.held.held(self.party.0);
                 held.and_then(|held| self.held.id(held)) == Some(ItemId(*item))
@@ -1469,8 +1476,7 @@ impl Readings<'_, '_> {
                 self.levels.iter().any(|(level, _)| Some(&level.path) == asked.as_ref())
             }
             Reading::LevelVar(name, value) => {
-                let name = name.as_str().into();
-                self.levels.iter().any(|(_, state)| state.value(&name) == *value)
+                self.levels.iter().any(|(_, state)| state.value(name) == *value)
             }
             Reading::Killed(kind) => self.whereabouts.iter().any(|(id, whereabouts)| {
                 *whereabouts == Whereabouts::Killed

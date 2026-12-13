@@ -6,6 +6,7 @@ mod speech;
 mod trade_view;
 mod transcript;
 use super::main_screen::SelectedMember;
+use super::retail_controls::reconcile_rows;
 use super::retail_controls::{ControlSkin, FocusRing, set_enabled};
 use super::screen_art::{BitmapInk, BitmapText, BitmapWrap, Picture, absolute};
 use crate::content::npcs::TopicCategory;
@@ -754,33 +755,6 @@ fn sync_choices(
                 commands.entity(entity).insert((Choice(index), layout));
             }
         }
-    }
-}
-
-/// Keep existing rows (and their focus) by key; the child order follows the projection.
-fn reconcile_rows<K: PartialEq, T>(
-    commands: &mut Commands,
-    parent: Entity,
-    children: Option<&Children>,
-    rows: &[(K, T)],
-    old: impl Fn(Entity) -> Option<K>,
-    mut render: impl FnMut(&mut Commands, Option<Entity>, &(K, T)) -> Entity,
-) {
-    let old: Vec<_> = children.into_iter().flatten().filter_map(|&e| Some((e, old(e)?))).collect();
-    for (entity, key) in &old {
-        if !rows.iter().any(|(wanted, _)| wanted == key) {
-            commands.entity(*entity).despawn();
-        }
-    }
-    let ordered: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let entity = old.iter().find(|(_, key)| *key == row.0).map(|&(e, _)| e);
-            render(commands, entity, row)
-        })
-        .collect();
-    if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
-        commands.entity(parent).replace_children(&ordered);
     }
 }
 

@@ -313,43 +313,34 @@ fn sync_loot_rows(
     let (panel_of, mut panel) = panel.into_inner();
     let (list, existing) = *list;
     let Ok(on) = attempts.get(panel_of.0) else { return };
-    let existing: Vec<(Entity, Entity)> = existing
-        .map(|c| c.iter().filter_map(|r| rows.get(r).ok().map(|row| (r, row.0))).collect())
-        .unwrap_or_default();
     let stacks = held.stowed(on.0);
-    if existing.iter().map(|(_, id)| *id).eq(stacks.iter().copied()) {
-        return;
-    }
-    if panel.chosen.iter().any(|(id, _)| !stacks.contains(id)) {
-        panel.chosen.retain(|(id, _)| stacks.contains(id));
-    }
+    let id_of = |e| rows.get(e).ok().map(|row| row.0);
+    panel.chosen.retain(|(id, _)| stacks.contains(id));
     let focused = focus.as_ref().and_then(|f| f.get());
-    let mut lost_focus_at = None;
-    for (index, &(row, id)) in existing.iter().enumerate() {
-        if !stacks.contains(&id) {
-            let holds_focus =
-                focused.is_some_and(|f| f == row || children.iter_descendants(row).any(|d| d == f));
-            if holds_focus {
-                lost_focus_at = Some(index);
-            }
-            commands.entity(row).despawn();
-        }
-    }
-    let mut ordered = Vec::with_capacity(stacks.len());
-    for &id in stacks {
-        match existing.iter().find(|(_, existing)| *existing == id) {
-            Some(&(row, _)) => ordered.push(row),
-            None => {
+    let lost_focus_at = focused.and_then(|focused| {
+        existing?.iter().filter_map(|row| Some((row, id_of(row)?))).position(|(row, id)| {
+            !stacks.contains(&id)
+                && (focused == row || children.iter_descendants(row).any(|e| e == focused))
+        })
+    });
+    let wanted: Vec<_> = stacks.iter().map(|&id| (id, ())).collect();
+    super::retail_controls::reconcile_rows(
+        &mut commands,
+        list,
+        existing,
+        &wanted,
+        id_of,
+        |commands, row, &(id, ())| {
+            row.unwrap_or_else(|| {
                 let row =
                     commands.spawn((LootRow(id), Node { column_gap: px(4), ..default() })).id();
-                button(&mut commands, row, &art.font, Control::Less(id));
-                button(&mut commands, row, &art.font, Control::More(id));
-                button(&mut commands, row, &art.font, Control::Row(id));
-                ordered.push(row);
-            }
-        }
-    }
-    commands.entity(list).replace_children(&ordered);
+                for control in [Control::Less(id), Control::More(id), Control::Row(id)] {
+                    button(commands, row, &art.font, control);
+                }
+                row
+            })
+        },
+    );
     if let (Some(at), Some(focus)) = (lost_focus_at, focus.as_mut()) {
         // The stack that now stands where the focused one stood, if any.
         let survivor = stacks

@@ -198,23 +198,15 @@ impl Aiming<'_, '_> {
             _ => None,
         };
         let own = group_of(monster).map(|(group, _)| group);
-        let foes: Vec<(Entity, (Entity, bool))> = viewed
-            .iter()
-            .filter(|view| view.stance == Stance::Hostile)
-            .filter_map(|view| Some((view.body, group_of(view.body)?)))
-            .filter(|&(_, (group, _))| Some(group) != own)
-            .collect();
-        let mut groups_seen: Vec<Entity> = Vec::new();
-        for &(_, (group, party)) in &foes {
-            if groups_seen.contains(&group) {
+        let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile).map(|v| v.body);
+        let mut considered = bevy::ecs::entity::EntityHashSet::default();
+        for foe in foes() {
+            let Some((group, party)) = group_of(foe) else { continue };
+            if Some(group) == own || (party && !sees_party) || !considered.insert(group) {
                 continue;
             }
-            groups_seen.push(group);
-            let members = || foes.iter().filter(move |foe| foe.1.0 == group).map(|foe| foe.0);
-            let reached = (sees_party || !party)
-                .then(|| members().find(|&body| self.places.gap(monster, body) <= range))
-                .flatten();
-            if let Some(first) = reached {
+            let members = || foes().filter(|&body| group_of(body) == Some((group, party)));
+            if let Some(first) = members().find(|&body| self.places.gap(monster, body) <= range) {
                 self.propose(aims, (spell, breath, monster), Aim::Body(first), members());
             }
         }

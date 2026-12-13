@@ -116,14 +116,17 @@ pub fn show_tooltip(
                 .ok()
                 .and_then(|m| groups.get(m.0).ok())
                 .is_some_and(|g| g.identified);
-            let party: Vec<(u8, &crate::game::actors::Skills, bool, bool)> = members
-                .iter_many(roster.iter())
-                .matched()
-                .map(|(level, skills, can_act, companion)| {
-                    (level.0 as u8, skills, can_act, companion)
-                })
-                .collect();
-            let health = health_known(&party, vitals.health, kind.display_level);
+            let party = members.iter_many(roster.iter()).matched().map(
+                |(level, skills, can_act, companion)| {
+                    let myth = if can_act {
+                        skills[crate::content::characters::Skill::Mythology]
+                    } else {
+                        0
+                    };
+                    (level.0 as u8, myth, companion)
+                },
+            );
+            let health = health_known(party, vitals.health, kind.display_level);
             format!("{} ({health})", kind.shown_name(identified, 1))
         } else {
             return None;
