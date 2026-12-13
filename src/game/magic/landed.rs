@@ -176,7 +176,7 @@ pub(super) fn finish_cast(
 ) {
     let Ok((deed, reflected, follow)) = deeds.get(landed.deed) else { return };
     let effects = std::mem::take(&mut landed.event_mut().effects);
-    let practise = deed.had_missile() || crate::game::hits::affected(&effects);
+    let practise = deed.had_missile || crate::game::hits::affected(&effects);
     if reflected {
         let victim = deed.strike.by.expect("a reflection has a caster");
         news.write(MagicNews::Landed { effects: vec![Effect::Reflected { victim }] });

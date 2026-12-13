@@ -87,7 +87,7 @@ fn leave_fight(
     sides: super::hostility::Sides,
     grouped: Query<&crate::game::world::identify::GroupMember>,
     making_out: Query<(), With<super::monster::sight::MakesOutParty>>,
-    reinforcing: Query<(), With<super::monster::sight::Reinforces>>,
+    reinforcing: super::monster::sight::Reinforcement,
     bodies: Query<(&Vitals, crate::game::world::hostility::StandingBody)>,
     eyesight: super::monster::sight::Eyesight,
 ) -> Result<Vec<Entity>> {
@@ -119,7 +119,7 @@ fn leave_fight(
             continue;
         };
         let (stays, engages) = match side {
-            Stance::Neutral => (fellows().any(|m| reinforcing.contains(m)), false),
+            Stance::Neutral => (fellows().any(|m| reinforcing.contains(m, &sides)), false),
             Stance::Hostile => {
                 let engages = fellows().any(|m| making_out.contains(m));
                 (engages || fellows().any(&sees_foe), engages)

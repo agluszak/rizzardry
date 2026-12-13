@@ -100,15 +100,6 @@ pub struct MakesOutParty;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct InPartyView;
 
-/// It stands with the fight (retail `MonsterGroupHasReinforcement`): in the
-/// party's view, not of a kind that keeps hidden and within 50 m of the
-/// party, it stands between the party and a hostile fighting in the party's
-/// view: the way from the party by it to the hostile is under 1.15 times the
-/// hostile's own gap, and it is nearer the party, or nearer the hostile,
-/// than the hostile is to the party.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Reinforces;
-
 /// What each living monster makes out of the party, and whether the party
 /// has it in view, follow where they stand.
 pub fn look(
@@ -130,37 +121,38 @@ pub fn look(
     }
 }
 
-/// Whether each monster stands with the fight follows where it and the
-/// hostiles fighting stand.
-pub fn reinforce(
-    sides: Sides,
-    monsters: Query<(Entity, &Monster, Has<InPartyView>, Has<Reinforces>)>,
-    content: Res<crate::game::data::Catalogs>,
+/// A visible, non-camouflaged monster can reinforce if it is near the party
+/// and lies on a short detour toward a hostile combatant the party can see
+/// (retail `MonsterGroupHasReinforcement`). Only engagement and round end need this.
+#[derive(SystemParam)]
+pub(in crate::game::combat) struct Reinforcement<'w, 's> {
+    monsters: Query<'w, 's, &'static Monster, With<InPartyView>>,
     fighting: Query<
-        (Entity, &Vitals, Allegiances),
+        'w,
+        's,
+        (Entity, &'static Vitals, Allegiances),
         (With<InPartyView>, With<crate::game::combat::Combatant>),
     >,
-    party: Single<Entity, With<Party>>,
-    places: Places,
-    mut commands: Commands,
-) {
-    let hostiles: Vec<Entity> = fighting
-        .iter()
-        .filter(|(_, vitals, side)| !vitals.is_dead() && sides.own(side) == Stance::Hostile)
-        .map(|(hostile, ..)| hostile)
-        .collect();
-    let party_gap = |body| places.gap(body, *party);
-    for (monster, body, in_view, was) in &monsters {
-        let gap = party_gap(monster);
-        let feet = places.of(monster).feet;
-        let now = in_view
-            && !content.species[body.species].temper.camouflaged
-            && gap <= ENGAGEMENT_RANGE
-            && hostiles.iter().filter(|&&h| h != monster).any(|&hostile| {
-                let theirs = party_gap(hostile);
-                let between = feet.distance(places.of(hostile).feet);
-                between + gap < theirs * REINFORCEMENT_SLACK && (gap < theirs || between < theirs)
-            });
-        crate::game::actors::mark::<Reinforces>(&mut commands.entity(monster), was, now);
+    party: Single<'w, 's, Entity, With<Party>>,
+    places: Places<'w, 's>,
+    content: Res<'w, crate::game::data::Catalogs>,
+}
+
+impl Reinforcement<'_, '_> {
+    pub fn contains(&self, monster: Entity, sides: &Sides) -> bool {
+        let Ok(body) = self.monsters.get(monster) else { return false };
+        let gap = self.places.gap(monster, *self.party);
+        if self.content.species[body.species].temper.camouflaged || gap > ENGAGEMENT_RANGE {
+            return false;
+        }
+        let feet = self.places.of(monster).feet;
+        self.fighting.iter().any(|(hostile, vitals, side)| {
+            if hostile == monster || vitals.is_dead() || sides.own(&side) != Stance::Hostile {
+                return false;
+            }
+            let theirs = self.places.gap(hostile, *self.party);
+            let between = feet.distance(self.places.of(hostile).feet);
+            between + gap < theirs * REINFORCEMENT_SLACK && (gap < theirs || between < theirs)
+        })
     }
 }

@@ -7,7 +7,7 @@ use bevy_landmass::prelude::AgentTarget3d;
 use super::bidden::Orders;
 use super::facing;
 use super::hostility::Stance;
-use super::identify::{GroupMember, GroupMembers, Leader, MonsterGroup};
+use super::identify::{GroupMembers, Leader, MonsterGroup};
 use super::population::Monster;
 use super::pursuit::Charging;
 use super::search::Search;
@@ -56,16 +56,12 @@ pub struct Investigating;
 pub(super) fn hear(
     noise: On<Noise>,
     sides: super::hostility::Sides,
-    groups: Query<(&Leader, Option<&Heard>), With<MonsterGroup>>,
+    groups: Query<(Entity, &Leader, Option<&Heard>), With<MonsterGroup>>,
     leaders: Query<(
-        (
-            Entity,
-            &GroupMember,
-            &Monster,
-            &Position,
-            crate::game::world::hostility::Allegiances,
-            &crate::game::actors::Nature,
-        ),
+        &Monster,
+        &Position,
+        crate::game::world::hostility::Allegiances,
+        &crate::game::actors::Nature,
         Option<&Orders>,
         Has<Combatant>,
     )>,
@@ -73,11 +69,10 @@ pub(super) fn hear(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    for ((body, &GroupMember(group), monster, at, side, nature), orders, fighting) in &leaders {
-        let Ok((leader, heard)) = groups.get(group) else { continue };
-        if leader.member() != body {
+    for (group, leader, heard) in &groups {
+        let Ok((monster, at, side, nature, orders, fighting)) = leaders.get(leader.member()) else {
             continue;
-        }
+        };
         let deaf = orders.is_some_and(|orders| orders.authored.deaf);
         let passes = match noise.to {
             Hearers::Hostile => sides.own(&side) != Stance::Hostile,

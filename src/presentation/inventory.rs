@@ -45,41 +45,23 @@ const CELL: Vec2 = Vec2::new(46.0, 54.0);
 /// Pool cells shown at once.
 const POOL_CELLS: usize = 8;
 
-/// Equipment cells on the paper doll, by equipment slot: position and size.
-fn equipment_cell(slot: EquipSlot) -> Rect {
-    let (x, y, width, height) = match slot {
-        EquipSlot::Head => (188.0, 176.0, 45.0, 57.0),
-        EquipSlot::Misc1 => (431.0, 198.0, 40.0, 40.0),
-        EquipSlot::Misc2 => (431.0, 241.0, 40.0, 40.0),
-        EquipSlot::Cloak => (376.0, 176.0, 38.0, 73.0),
-        EquipSlot::Torso => (134.0, 241.0, 57.0, 58.0),
-        EquipSlot::Hands => (387.0, 257.0, 35.0, 43.0),
-        EquipSlot::Primary => (158.0, 308.0, 34.0, 101.0),
-        EquipSlot::Secondary => (400.0, 308.0, 34.0, 72.0),
-        EquipSlot::AlternatePrimary => (121.0, 308.0, 34.0, 101.0),
-        EquipSlot::AlternateSecondary => (437.0, 308.0, 34.0, 72.0),
-        EquipSlot::Legs => (203.0, 359.0, 34.0, 77.0),
-        EquipSlot::Feet => (362.0, 378.0, 26.0, 58.0),
+/// Paper doll position, size, and first highlight frame, by equipment slot.
+fn equipment_art(slot: EquipSlot) -> (Rect, usize) {
+    let (x, y, width, height, rim) = match slot {
+        EquipSlot::Head => (188.0, 176.0, 45.0, 57.0, 0),
+        EquipSlot::Misc1 => (431.0, 198.0, 40.0, 40.0, 40),
+        EquipSlot::Misc2 => (431.0, 241.0, 40.0, 40.0, 36),
+        EquipSlot::Cloak => (376.0, 176.0, 38.0, 73.0, 44),
+        EquipSlot::Torso => (134.0, 241.0, 57.0, 58.0, 4),
+        EquipSlot::Hands => (387.0, 257.0, 35.0, 43.0, 32),
+        EquipSlot::Primary => (158.0, 308.0, 34.0, 101.0, 12),
+        EquipSlot::Secondary => (400.0, 308.0, 34.0, 72.0, 24),
+        EquipSlot::AlternatePrimary => (121.0, 308.0, 34.0, 101.0, 8),
+        EquipSlot::AlternateSecondary => (437.0, 308.0, 34.0, 72.0, 28),
+        EquipSlot::Legs => (203.0, 359.0, 34.0, 77.0, 16),
+        EquipSlot::Feet => (362.0, 378.0, 26.0, 58.0, 20),
     };
-    Rect::new(x, y, x + width, y + height)
-}
-
-/// The slot's highlight rim, its first frame in the highlights sheet.
-fn equipment_rim(slot: EquipSlot) -> usize {
-    match slot {
-        EquipSlot::Head => 0,
-        EquipSlot::Misc1 => 40,
-        EquipSlot::Misc2 => 36,
-        EquipSlot::Cloak => 44,
-        EquipSlot::Torso => 4,
-        EquipSlot::Hands => 32,
-        EquipSlot::Primary => 12,
-        EquipSlot::Secondary => 24,
-        EquipSlot::AlternatePrimary => 8,
-        EquipSlot::AlternateSecondary => 28,
-        EquipSlot::Legs => 16,
-        EquipSlot::Feet => 20,
-    }
+    (Rect::new(x, y, x + width, y + height), rim)
 }
 
 /// Where a backpack (left) or pool (right) cell is: two columns of four.
@@ -382,7 +364,7 @@ impl Cell {
     /// Where the cell is and its size.
     fn area(self) -> Rect {
         match self {
-            Cell::Slot(slot) => equipment_cell(slot),
+            Cell::Slot(slot) => equipment_art(slot).0,
             Cell::Pack(i) => Rect::from_corners(grid(11.0, i), grid(11.0, i) + CELL),
             Cell::Pool(i) => Rect::from_corners(grid(512.0, i), grid(512.0, i) + CELL),
         }
@@ -541,7 +523,7 @@ fn cell_controls(cell: Cell, art: &InventoryArt) -> impl Scene {
     let font = art.font.clone();
     let node = absolute(area.min, size + 1.0);
     let rim = match cell {
-        Cell::Slot(slot) => equipment_rim(slot) + 3,
+        Cell::Slot(slot) => equipment_art(slot).1 + 3,
         _ => 0,
     };
     bsn! {

@@ -9,13 +9,15 @@ use super::monster::special;
 use super::*;
 use crate::game::world::navigation::walking_distance;
 
-use super::monster::sight::{ENGAGEMENT_RANGE, Eyesight, InPartyView, MakesOutParty, Reinforces};
+use super::monster::sight::{
+    ENGAGEMENT_RANGE, Eyesight, InPartyView, MakesOutParty, Reinforcement,
+};
 use crate::game::actors::{Level, Places};
 use crate::game::npcs::Embodies;
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::Party;
 use crate::game::world::hostility::{Allegiances, Sides, Stand};
-use crate::game::world::identify::{GroupMember, Leader};
+use crate::game::world::identify::Leader;
 use crate::game::world::obstacles::WorldObstacles;
 use avian3d::prelude::Position;
 use bevy::ecs::{entity::EntityHashSet, system::InMut};
@@ -26,29 +28,26 @@ use bevy::ecs::{entity::EntityHashSet, system::InMut};
 /// one and one hostile already are not stirred.
 fn alert_factions(
     sides: Sides,
-    leading: Query<
-        (Entity, &GroupMember, &Vitals, Allegiances, Has<Combatant>, &LevelOwned),
-        With<Monster>,
-    >,
-    leaders_of: Query<&Leader>,
+    groups: Query<(Entity, &Leader, &LevelOwned)>,
+    bodies: Query<(&Vitals, Allegiances, Has<Combatant>), With<Monster>>,
     eyesight: Eyesight,
     level: PlayedLevel,
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
     let leaders = || {
-        leading.iter().filter(|&(body, group, vitals, _, _, owner)| {
-            owner.0 == root
-                && !vitals.is_dead()
-                && leaders_of.get(group.0).is_ok_and(|leader| leader.member() == body)
+        groups.iter().filter_map(|(group, leader, owner)| {
+            let body = leader.member();
+            let (vitals, side, fighting) = bodies.get(body).ok()?;
+            (owner.0 == root && !vitals.is_dead()).then_some((body, group, side, fighting))
         })
     };
-    for (leader, &GroupMember(group), _, side, _, _) in leaders() {
+    for (leader, group, side, _) in leaders() {
         let Some(allegiance) = sides.species(&side) else { continue };
         let stirred = allegiance.npc.is_none()
             && allegiance.faction != crate::game::factions::UNALIGNED
             && sides.own(&side) != Stance::Hostile
-            && leaders().any(|(theirs, &GroupMember(other), _, their_side, fighting, _)| {
+            && leaders().any(|(theirs, other, their_side, fighting)| {
                 other != group
                     && fighting
                     && sides.own(&their_side) == Stance::Hostile
@@ -156,7 +155,7 @@ fn admit_groups(
     sides: Sides,
     groups: Query<(Entity, &GroupMembers, &LevelOwned, Option<&Leader>), With<MonsterGroup>>,
     monsters: Query<Fighter, Eligible>,
-    (making_out, reinforcing): (Query<(), With<MakesOutParty>>, Query<(), With<Reinforces>>),
+    (making_out, reinforcing): (Query<(), With<MakesOutParty>>, Reinforcement),
     bodies: Query<(
         &Monster,
         &crate::game::actors::arm::Arms,
@@ -240,7 +239,7 @@ fn admit_groups(
                     .unwrap_or(first.entity);
                 (sees_party() && in_reach(leader)) || fighters().any(near_in_view)
             }
-            (Stance::Neutral, true) => fighters().any(|m| reinforcing.contains(m)),
+            (Stance::Neutral, true) => fighters().any(|m| reinforcing.contains(m, &sides)),
             _ => false,
         };
         if enters {

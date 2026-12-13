@@ -155,7 +155,6 @@ fn is_laid(world: &mut World, bearer: Entity, spell: SpellId) -> bool {
 fn engage(world: &mut World) {
     use crate::game::combat::monster::sight;
     world.run_system_cached(sight::look).unwrap();
-    world.run_system_cached(sight::reinforce).unwrap();
     engage::engage(world).unwrap();
 }
 

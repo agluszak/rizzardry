@@ -248,7 +248,7 @@ pub(super) fn befalls_the_party(
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
 ) {
-    match &row {
+    match row {
         PartyAct::PickMember => {
             commands.spawn(MemberPick);
         }
@@ -272,7 +272,7 @@ pub(super) fn befalls_the_party(
         PartyAct::ChosenRemarks(event) => {
             let chosen = roster.iter().find(|&m| members.get(m).expect("a member").2);
             if let Some(speaker) = chosen {
-                remarks.write(PartyRemark { event: *event, after: 0.0, speaker: Some(speaker) });
+                remarks.write(PartyRemark { event, after: 0.0, speaker: Some(speaker) });
             }
         }
         PartyAct::Returns => {
@@ -291,7 +291,7 @@ pub(super) fn befalls_the_party(
             };
             let mut least = Vec::new();
             let mut lowest = u32::MAX;
-            for member in roster.iter().skip(*spares) {
+            for member in roster.iter().skip(spares) {
                 let score = score(member);
                 if score < lowest {
                     lowest = score;
@@ -310,10 +310,10 @@ pub(super) fn befalls_the_party(
         PartyAct::Every(seconds, reading, rows) => {
             commands.spawn(story::Due {
                 when: story::When::Repeat {
-                    timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
-                    reading: reading.clone(),
+                    timer: Timer::from_seconds(seconds, TimerMode::Repeating),
+                    reading,
                 },
-                rows: rows.clone(),
+                rows,
             });
         }
         // One living member at random, for so many rounds and up to so
@@ -325,9 +325,9 @@ pub(super) fn befalls_the_party(
                 .collect();
             if !living.is_empty() {
                 let one = living[rng.below(living.len() as u32) as usize];
-                let lasts = Lasting::Rounds(*rounds + rng.below(*spread));
+                let lasts = Lasting::Rounds(rounds + rng.below(spread));
                 let (_, (_, mut conditions), _) = members.get_mut(one).expect("a member");
-                conditions.afflict(*condition, lasts);
+                conditions.afflict(condition, lasts);
             }
         }
         // Every living member's spell points, in full (retail
@@ -344,22 +344,19 @@ pub(super) fn befalls_the_party(
             for member in roster.iter() {
                 let Ok((_, (mut vitals, _), _)) = members.get_mut(member) else { continue };
                 if matches!(row, PartyAct::Heal(_)) {
-                    vitals.heal(*amount);
+                    vitals.heal(amount);
                 } else {
-                    vitals.rest(*amount);
+                    vitals.rest(amount);
                 }
             }
         }
         PartyAct::AfterTalk(rows) => {
-            commands.spawn(story::Due {
-                when: story::When::AfterTalk { begun: false },
-                rows: rows.clone(),
-            });
+            commands.spawn(story::Due { when: story::When::AfterTalk { begun: false }, rows });
         }
         PartyAct::AfterBattle(reading, rows) => {
             commands.spawn(story::Due {
-                when: story::When::AfterBattle { reading: reading.clone(), begun: false },
-                rows: rows.clone(),
+                when: story::When::AfterBattle { reading, begun: false },
+                rows,
             });
         }
     }

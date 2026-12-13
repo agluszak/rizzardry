@@ -105,16 +105,13 @@ impl Plugin for CombatPlugin {
             // frame's engagement and the fixed step's fighting and charging.
             .add_systems(
                 Update,
-                (monster::sight::look, monster::sight::reinforce)
-                    .chain()
+                monster::sight::look
                     .in_set(GameplaySet::Bodies)
                     .run_if(crate::game::world::level::level_active),
             )
             .add_systems(
                 FixedPreUpdate,
-                (monster::sight::look, monster::sight::reinforce)
-                    .chain()
-                    .run_if(crate::game::world::level::level_active),
+                monster::sight::look.run_if(crate::game::world::level::level_active),
             )
             .add_systems(
                 FixedPreUpdate,

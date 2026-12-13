@@ -468,39 +468,35 @@ pub(super) fn follow(
             Follows::Always(rows) => Some(rows),
             _ => None,
         });
-    unfold(rows.flat_map(|rows| rows.iter()), Some(fact), &readings, &story, &factions, |row| {
-        row.clone().apply(&mut commands)
-    });
+    unfold(
+        rows.flat_map(|rows| rows.iter()),
+        Some(fact),
+        (&readings, &story, &factions),
+        &mut commands,
+    );
 }
 
-/// Visit consequences using the same view of the world throughout.
+/// Run matching branches against one view of the world. Return whether
+/// a branch asked a departing person to stay.
 fn unfold<'a>(
     rows: impl IntoIterator<Item = &'a Consequence>,
     fact: Option<&FactDefinition>,
-    readings: &Readings,
-    story: &StoryFacts,
-    factions: &Factions,
-    mut visit: impl FnMut(&'a Consequence),
-) {
-    fn open<'a>(
-        row: &'a Consequence,
-        passes: &impl Fn(&Reading) -> bool,
-        visit: &mut impl FnMut(&'a Consequence),
-    ) {
+    (readings, story, factions): (&Readings, &StoryFacts, &Factions),
+    commands: &mut Commands,
+) -> bool {
+    let mut stays = false;
+    for row in rows {
         match row {
-            Consequence::Flow(Flow::If(reading, rows)) if passes(reading) => {
-                for row in rows.iter() {
-                    open(row, passes, visit);
+            Consequence::Flow(Flow::If(reading, rows)) => {
+                if readings.answer(reading, fact, story, factions) != 0 {
+                    stays |= unfold(rows.iter(), fact, (readings, story, factions), commands);
                 }
             }
-            Consequence::Flow(Flow::If(..)) => {}
-            row => visit(row),
+            Consequence::Flow(Flow::Stays) => stays = true,
+            row => row.clone().apply(commands),
         }
     }
-    let passes = |r: &Reading| readings.answer(r, fact, story, factions) != 0;
-    for row in rows {
-        open(row, &passes, &mut visit);
-    }
+    stays
 }
 
 /// What befalls one body: it leaves, follows a script, falls asleep,
@@ -589,9 +585,7 @@ fn befalls_if(
     mut commands: Commands,
 ) {
     if readings.answer(&reading, None, &story, &factions) != 0 {
-        unfold(rows.iter(), None, &readings, &story, &factions, |row| {
-            row.clone().apply(&mut commands)
-        });
+        unfold(rows.iter(), None, (&readings, &story, &factions), &mut commands);
     }
 }
 
@@ -616,7 +610,7 @@ pub(super) fn slain(
     // The story speaks only of monsters' deaths.
     let Some(monster) = monsters.get(died.entity)? else { return Ok(()) };
     let rows = FACTS.slain.get(&monster.species).into_iter().flat_map(|rows| rows.iter());
-    unfold(rows, None, &readings, &story, &factions, |row| row.clone().apply(&mut commands));
+    unfold(rows, None, (&readings, &story, &factions), &mut commands);
     Ok(())
 }
 
@@ -629,7 +623,7 @@ pub(super) fn taken_up(
     mut commands: Commands,
 ) {
     let rows = FACTS.taken.get(&taken.0.0).into_iter().flat_map(|rows| rows.iter());
-    unfold(rows, None, &readings, &story, &factions, |row| row.clone().apply(&mut commands));
+    unfold(rows, None, (&readings, &story, &factions), &mut commands);
 }
 
 /// Every hostile monster of the level dies, as anything killed does.
@@ -1189,11 +1183,8 @@ fn depart(
 ) {
     let kind = content.npcs[people.get(actor).expect("a marked person").id.0].kind;
     let rows = u16::try_from(kind).ok().and_then(|kind| FACTS.marked.get(&kind));
-    let mut stays = false;
-    unfold(rows.into_iter().flat_map(|rows| rows.iter()), None, readings, story, factions, |row| {
-        stays |= matches!(row, Consequence::Flow(Flow::Stays));
-        row.clone().apply(commands);
-    });
+    let stays =
+        rows.is_some_and(|rows| unfold(rows.iter(), None, (readings, story, factions), commands));
     if !stays {
         leave(actor, people, commands);
     }
