@@ -69,14 +69,11 @@ pub(super) fn charge(
         let recent = sees || saw.is_some_and(|saw| clock.ms - saw.0.min(clock.ms) <= RECENT_MS);
         for member in members.iter() {
             let Ok((mut target, charging)) = walkers.get_mut(member) else { continue };
-            let pursues = recent
-                && bodies
-                    .get(member)
-                    .is_ok_and(|(.., fit, side)| fit && sides.own(&side) == Stance::Hostile);
-            let hurt = bodies.get(member).is_ok_and(|(vitals, ..)| {
-                vitals.health.current * 100 <= vitals.health.max * TOO_HURT
-            });
-            if pursues {
+            if recent
+                && let Ok((vitals, _, true, side)) = bodies.get(member)
+                && sides.own(&side) == Stance::Hostile
+            {
+                let hurt = vitals.health.current * 100 <= vitals.health.max * TOO_HURT;
                 // The hurt keep their distance, closing only when it grows
                 // past theirs.
                 let closes = !hurt || places.gap(member, party) > eyesight.far() * SHADOWS_WITHIN;

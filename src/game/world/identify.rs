@@ -279,67 +279,62 @@ impl GroupRecognition<'_, '_> {
                 }
                 species_id.get_or_insert(monster.species);
                 count += 1;
-                in_view |= view.sees(
-                    members
-                        .iter_many(roster.iter())
-                        .matched()
-                        .filter(|(_, (_, can_fight, _), ..)| *can_fight)
-                        .map(|((traits, _), (conditions, ..), attributes, skills, _)| {
-                            (traits, conditions, attributes, skills)
-                        }),
-                    shadow_hound,
-                    (monster, vitals),
-                    (*level, catalog[monster.species].camouflage),
-                    super::navigation::feet(at.translation(), walker),
-                    combatants.is_some(),
-                    obstacles,
-                );
+                in_view = in_view
+                    || view.sees(
+                        members
+                            .iter_many(roster.iter())
+                            .matched()
+                            .filter(|(_, (_, can_fight, _), ..)| *can_fight)
+                            .map(|((traits, _), (conditions, ..), attributes, skills, _)| {
+                                (traits, conditions, attributes, skills)
+                            }),
+                        shadow_hound,
+                        (monster, vitals),
+                        (*level, catalog[monster.species].camouflage),
+                        super::navigation::feet(at.translation(), walker),
+                        combatants.is_some(),
+                        obstacles,
+                    );
             }
             if !in_view {
                 continue;
             }
             let Some(species_id) = species_id else { continue };
             let species = &catalog[species_id];
-            let lucid = || {
-                members
-                    .iter_many(roster.iter())
-                    .matched()
-                    .filter(|(_, (conditions, _, vitals), ..)| conditions.lucid(vitals))
-            };
-            if lucid().next().is_some() {
+            let mut best = None;
+            let mut encountered = false;
+            for ((_, identity), (conditions, _, vitals), attributes, skills, mut knowledge) in
+                members.iter_many_unique_mut(roster.iter()).matched()
+            {
+                if !conditions.lucid(vitals) {
+                    continue;
+                }
+                encountered = true;
+                if !known {
+                    let score =
+                        recognition(skills, attributes, &knowledge, species_id, species.level);
+                    let margin = score - rng.below(100) as i32;
+                    if margin > best.as_ref().map_or(0, |(_, margin)| *margin) {
+                        best = Some((identity, margin));
+                    }
+                }
+                if !counted {
+                    *knowledge.seen.entry(species_id).or_default() += count as u32;
+                }
+            }
+            if encountered {
                 self.factions.encounter(species.faction);
             }
-            if !known {
-                let found = lucid()
-                    .filter_map(|((_, identity), _, attributes, skills, knowledge)| {
-                        let score =
-                            recognition(skills, attributes, knowledge, species_id, species.level);
-                        let margin = score - rng.below(100) as i32;
-                        (margin > 0).then_some((identity, margin))
-                    })
-                    .reduce(|best, next| if best.1 >= next.1 { best } else { next });
-                if let Some((member, _)) = found {
-                    news.write(Identified {
-                        member: member.name.clone(),
-                        looks_like: species.shown_name(false, count).to_owned(),
-                        is: species.shown_name(true, count).to_owned(),
-                        count,
-                    });
-                    group.identified = true;
-                }
+            if let Some((member, _)) = best {
+                news.write(Identified {
+                    member: member.name.clone(),
+                    looks_like: species.shown_name(false, count).to_owned(),
+                    is: species.shown_name(true, count).to_owned(),
+                    count,
+                });
+                group.identified = true;
             }
-            if !counted {
-                group.counted = true;
-                for (_, (conditions, _, vitals), _, _, mut knowledge) in
-                    members.iter_many_unique_mut(roster.iter()).matched()
-                {
-                    if !conditions.lucid(vitals) {
-                        continue;
-                    }
-                    let seen = knowledge.seen.entry(species_id).or_default();
-                    *seen += count as u32;
-                }
-            }
+            group.counted = true;
         }
     }
 }

@@ -67,7 +67,8 @@ impl View {
         in_combat: bool,
         obstacles: &WorldObstacles,
     ) -> bool {
-        if body.is_dead() || !in_view((self.eye, self.far), monster, feet, obstacles) {
+        let gap = party_distance(self.eye, monster, feet);
+        if body.is_dead() || !(gap <= self.far && obstacles.clear(self.eye, monster.eye(feet))) {
             return false;
         }
         let angle = if shadow_hound {
@@ -76,7 +77,6 @@ impl View {
             self.forward.with_y(0.0).angle_between((feet - self.eye).with_y(0.0))
         };
         let concealment = if in_combat { 0 } else { u32::from(camouflage) };
-        let gap = party_distance(self.eye, monster, feet);
         let level = level.0 as i32;
         members.any(|(profile, conditions, attributes, skills)| {
             notices(&Noticing {

@@ -51,16 +51,16 @@ impl Shelf {
 
 /// A merchant's shelves, in the order its stock came in. Each row points
 /// to the first actual item it represents.
-pub fn shelves(held: &Items, merchant: Entity) -> Vec<(Entity, u32)> {
+pub fn shelves<'a>(held: &'a Items, merchant: Entity) -> Vec<(Entity, &'a ItemDefinition, u32)> {
     let mut positions = std::collections::HashMap::new();
-    let mut shelves: Vec<(Entity, u32)> = Vec::new();
+    let mut shelves = Vec::new();
     for &item in held.stowed(merchant) {
         let Some(definition) = held.definition(item) else { continue };
         let row = *positions.entry(Shelf::of(item, definition)).or_insert_with(|| {
-            shelves.push((item, 0));
+            shelves.push((item, definition, 0));
             shelves.len() - 1
         });
-        shelves[row].1 += held.units(item);
+        shelves[row].2 += held.units(item);
     }
     shelves
 }
@@ -125,7 +125,7 @@ pub enum TradeError {
     Rejected,
     Busy,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TradeSource {
     /// Something of the merchant's stock, which names its shelf.
     Stock(Entity),
@@ -263,6 +263,15 @@ pub struct Pricing<'w, 's> {
 }
 impl Pricing<'_, '_> {
     pub fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
+        self.terms_with(merchant, source, |_, _| {})
+    }
+
+    fn terms_with(
+        &self,
+        merchant: Entity,
+        source: TradeSource,
+        mut stock: impl FnMut(Entity, u32),
+    ) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
         let roster = *self.speakers.roster;
         let skill = self.speakers.best().map_or(0, |(_, skill)| skill);
@@ -278,8 +287,13 @@ impl Pricing<'_, '_> {
                 if item.merchant_cannot_sell {
                     return Err(TradeError::Unavailable);
                 }
-                let units =
-                    stock_for(&self.held, merchant, of, item).map(|e| self.held.units(e)).sum();
+                let units = stock_for(&self.held, merchant, of, item)
+                    .map(|e| {
+                        let units = self.held.units(e);
+                        stock(e, units);
+                        units
+                    })
+                    .sum();
                 (item, units, true)
             }
             TradeSource::Party(source) => {
@@ -331,24 +345,22 @@ enum Transfer {
 }
 
 fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> {
-    let terms = pricing.terms(q.merchant, q.source)?;
+    let mut left = q.quantity;
+    let mut sources = Vec::new();
+    let terms = pricing.terms_with(q.merchant, q.source, |source, units| {
+        let amount = left.min(units);
+        if amount > 0 {
+            left -= amount;
+            sources.push((source, amount as u16));
+        }
+    })?;
     if terms.quote(q.quantity)?.gold != q.gold {
         return Err(TradeError::PriceChanged);
     }
-    let item = terms.item;
-    let TradeSource::Stock(first) = q.source else {
-        let TradeSource::Party(source) = q.source else { unreachable!() };
-        return Ok(Transfer::Sell(source));
-    };
-    let mut left = q.quantity;
-    let sources = stock_for(&pricing.held, q.merchant, first, item)
-        .map_while(|source| {
-            let amount = left.min(pricing.held.units(source));
-            left -= amount;
-            (amount > 0).then_some((source, amount as u16))
-        })
-        .collect();
-    Ok(Transfer::Buy(sources))
+    Ok(match q.source {
+        TradeSource::Stock(_) => Transfer::Buy(sources),
+        TradeSource::Party(source) => Transfer::Sell(source),
+    })
 }
 
 pub struct Terms<'a> {

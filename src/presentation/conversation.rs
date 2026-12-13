@@ -759,16 +759,16 @@ fn sync_topic_rows(
             .map(|topic| topic.text.as_str())
             .collect();
         if state.alphabetical {
-            topics.sort_by_key(|t| t.to_lowercase());
+            topics.sort_by_cached_key(|t| t.to_lowercase());
         }
         reconcile_rows(
             &mut commands,
             list,
             children,
-            &topics,
+            topics,
             |text| *text,
             |e| labels.get(*rows.get(e).ok()?.first()?).ok().map(|label| label.value.as_str()),
-            |commands, existing, &text| {
+            |commands, existing, text| {
                 existing.unwrap_or_else(|| {
                     let (entity, _) = row_button(
                         commands,

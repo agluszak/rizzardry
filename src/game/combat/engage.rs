@@ -80,13 +80,22 @@ fn turn_by_radius(
         if owner.0 != root {
             continue;
         }
-        let fighters = || monsters.iter_many(members.iter()).matched().filter(FighterItem::present);
-        let Some(first) = fighters().next() else { continue };
+        let mut fighters =
+            monsters.iter_many(members.iter()).matched().filter(FighterItem::present);
+        let Some(first) = fighters.next() else { continue };
         let Some(radius) = sides.hostility_radius(&first.side) else { continue };
-        let nearest =
-            fighters().map(|m| places.gap(m.entity, *party)).fold(f32::INFINITY, f32::min);
-        let sees = fighters().any(|m| making_out.contains(m.entity));
-        if sides.own(&first.side) != Stance::Hostile && sees && nearest <= radius {
+        if sides.own(&first.side) == Stance::Hostile {
+            continue;
+        }
+        let party = places.of(*party);
+        let (near, sees) =
+            std::iter::once(first).chain(fighters).fold((false, false), |(near, sees), fighter| {
+                (
+                    near || places.of(fighter.entity).gap(&party) <= radius,
+                    sees || making_out.contains(fighter.entity),
+                )
+            });
+        if near && sees {
             commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
         }
     }
@@ -186,32 +195,33 @@ fn admit_groups(
     if !fighting && living().next().is_none() {
         return;
     }
+    let party_place = places.of(party);
     let in_reach = |leader| {
         let (monster, arms, nature, ..) = bodies.get(leader).expect("a fighter is a monster");
         let reach = (arms.longest().map_or(0.0, |reach| reach.metres())
             + nature.stride.unwrap_or(0.0))
         .max(ENGAGEMENT_RANGE + ENGAGEMENT_FLOOR);
-        places.gap(leader, party) <= reach
+        let place = places.of(leader);
+        place.gap(&party_place) <= reach
             && navigation
                 .as_ref()
                 .and_then(|navigation| {
                     archipelagos.get(navigation.archipelago_for(monster.body.radius)).ok()
                 })
-                .and_then(|nav| {
-                    walking_distance(nav, places.of(leader).feet, places.of(party).feet)
-                })
+                .and_then(|nav| walking_distance(nav, place.feet, party_place.feet))
                 .is_some_and(|walked| walked <= reach)
     };
     let near_in_view = |fighter| {
         let (monster, _, _, _, in_view, _) = bodies.get(fighter).expect("a fighter is a monster");
         in_view
             && !content.species[monster.species].temper.camouflaged
-            && places.gap(fighter, party) <= crate::content::species::Reach::Extreme.metres()
+            && places.of(fighter).gap(&party_place)
+                <= crate::content::species::Reach::Extreme.metres()
     };
     let can_open = |fighter| {
         let (_, arms, _, fit, _, walker) = bodies.get(fighter).expect("a fighter is a monster");
         let close = arms.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
-        fit && (arms.reaches(places.gap(fighter, party))
+        fit && (arms.reaches(places.of(fighter).gap(&party_place))
             || (close && walker.is_some_and(|walker| walker.speed > 0.0))
             || {
                 let views = perception.view(fighter, std::iter::once(fighter).chain(living()));
@@ -225,10 +235,13 @@ fn admit_groups(
         if owner.0 != root {
             continue;
         }
-        let eligible = || monsters.iter_many(members.iter()).matched().filter(FighterItem::present);
-        let candidates = || eligible().filter(|m| !joined.contains(&m.entity));
-        let Some(first) = candidates().next() else { continue };
-        let fighters = || candidates().map(|m| m.entity);
+        let candidates: Vec<_> = monsters
+            .iter_many(members.iter())
+            .matched()
+            .filter(|m| !joined.contains(&m.entity) && m.present())
+            .collect();
+        let Some(first) = candidates.first() else { continue };
+        let fighters = || candidates.iter().map(|m| m.entity);
         let sees_party = || fighters().any(|m| making_out.contains(m));
         let enters = match (sides.own(&first.side), fighting) {
             (Stance::Hostile, false) => sees_party() && fighters().any(can_open),
@@ -243,12 +256,12 @@ fn admit_groups(
             _ => false,
         };
         if enters {
-            if candidates().any(|m| {
+            if candidates.iter().any(|m| {
                 sides.own(&m.side) == Stance::Neutral && sides.hostility_radius(&m.side).is_some()
             }) {
                 commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
             }
-            joined.extend(eligible().map(|m| m.entity));
+            joined.extend(fighters());
         }
     }
 }
@@ -340,8 +353,8 @@ fn open_battle(
     // player's.
     let nearest = joined
         .iter()
-        .map(|&m| (m, places.of(m).feet))
-        .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
+        .map(|&m| (m, places.of(m).feet.distance(eye)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(m, _)| m);
     let battle = commands
         .spawn((Name::new("Battle"), Battle { opening, ..default() }, LevelOwned(root)))

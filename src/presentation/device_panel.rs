@@ -331,10 +331,10 @@ fn sync_loot_rows(
         &mut commands,
         list,
         existing,
-        stacks,
+        stacks.iter().copied(),
         |id| *id,
         id_of,
-        |commands, row, &id| {
+        |commands, row, id| {
             row.unwrap_or_else(|| {
                 let row =
                     commands.spawn((LootRow(id), Node { column_gap: px(4), ..default() })).id();

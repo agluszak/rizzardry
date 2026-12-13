@@ -41,6 +41,7 @@ pub(crate) struct Perception<'w, 's> {
 impl Perception<'_, '_> {
     pub(crate) fn view(&self, monster: Entity, bodies: impl Iterator<Item = Entity>) -> Views {
         let Some(mine) = self.standings.get(monster).ok() else { return Views(Vec::new()) };
+        let mine = mine.standing(&self.sides);
         Views(
             bodies
                 .filter_map(|body| {
@@ -48,7 +49,7 @@ impl Perception<'_, '_> {
                     let stance = if body == monster {
                         Stance::Friendly
                     } else {
-                        hostility::between(mine.standing(&self.sides), theirs.standing(&self.sides))
+                        hostility::between(mine, theirs.standing(&self.sides))
                     };
                     Some(View { body, stance, seen: self.eyesight.makes_out(monster, body) })
                 })
@@ -160,25 +161,32 @@ impl Aiming<'_, '_> {
         let range = spell.reach.metres();
         let budget = self.budgets.get(monster).map_or(0, |budget| budget.0);
         let radius = blast_radius(spell, super::spell::comfortable(budget, spell));
-        let eye = self.places.of(monster).eye;
-        let alive =
-            || self.living.iter().filter(|(_, vitals)| !vitals.is_dead()).map(|(body, _)| body);
-        for View { body: foe, stance, .. } in viewed.iter().filter(|view| view.seen) {
-            if stance != Stance::Hostile || self.places.gap(monster, foe) > range {
-                continue;
+        let from = self.places.of(monster);
+        let targets = viewed.iter().filter_map(|view| {
+            if !view.seen || view.stance != Stance::Hostile {
+                return None;
             }
-            let target = self.places.of(foe).feet;
-            let taken = alive().filter(|&body| {
-                let there = self.places.of(body);
-                match spell.targeting {
-                    Targeting::Radius => {
-                        blast_hits(target, target, radius, &there, &self.obstacles)
-                    }
+            let there = self.places.of(view.body);
+            (from.gap(&there) <= range).then_some((view.body, there.feet))
+        });
+        let mut alive = None;
+        for (foe, target) in targets {
+            let alive = alive.get_or_insert_with(|| {
+                self.living
+                    .iter()
+                    .filter(|(_, vitals)| !vitals.is_dead())
+                    .map(|(body, _)| (body, self.places.of(body)))
+                    .collect::<Vec<_>>()
+            });
+            let taken = alive.iter().filter_map(|(body, there)| {
+                let hits = match spell.targeting {
+                    Targeting::Radius => blast_hits(target, target, radius, there, &self.obstacles),
                     _ => {
-                        self.places.gap(monster, body) <= range
-                            && in_cone(target - eye, there.feet - eye)
+                        from.gap(there) <= range
+                            && in_cone(target - from.eye, there.feet - from.eye)
                     }
-                }
+                };
+                hits.then_some(*body)
             });
             self.propose(aims, (spell, breath, monster), Aim::Body(foe), taken);
         }
@@ -198,16 +206,19 @@ impl Aiming<'_, '_> {
             _ => None,
         };
         let own = group_of(monster).map(|(group, _)| group);
-        let foes = || viewed.iter().filter(|view| view.stance == Stance::Hostile).map(|v| v.body);
-        let mut considered = bevy::ecs::entity::EntityHashSet::default();
-        for foe in foes() {
-            let Some((group, party)) = group_of(foe) else { continue };
-            if Some(group) == own || (party && !sees_party) || !considered.insert(group) {
-                continue;
+        let mut groups = bevy::ecs::entity::EntityIndexMap::<Vec<_>>::new();
+        for foe in viewed.iter().filter(|v| v.stance == Stance::Hostile) {
+            let Some((group, party)) = group_of(foe.body) else { continue };
+            if Some(group) != own && (!party || sees_party) {
+                groups.entry(group).or_default().push(foe.body);
             }
-            let members = || foes().filter(|&body| group_of(body) == Some((group, party)));
-            if let Some(first) = members().find(|&body| self.places.gap(monster, body) <= range) {
-                self.propose(aims, (spell, breath, monster), Aim::Body(first), members());
+        }
+        let from = self.places.of(monster);
+        for (_, members) in groups {
+            if let Some(&first) =
+                members.iter().find(|&&body| from.gap(&self.places.of(body)) <= range)
+            {
+                self.propose(aims, (spell, breath, monster), Aim::Body(first), members.into_iter());
             }
         }
     }

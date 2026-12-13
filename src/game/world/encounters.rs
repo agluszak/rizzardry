@@ -243,10 +243,9 @@ fn group_size(kind: &Species, party_level: f32, difficulty: Difficulty, rng: &mu
 fn spawn_group(
     commands: &mut Commands,
     root: Entity,
-    (id, count): (u32, u32),
+    (id, count, kind, definition): (u32, u32, &Species, &MonsterBody),
     (at, toward): (Vec3, Vec3),
     content: &Catalogs,
-    bodies: (&MonsterBodies, &Assets<MonsterBody>),
     navigation: &LevelNavigation,
     configs: &mut Assets<WalkerMotionConfig>,
     obstacles: &WorldObstacles,
@@ -254,8 +253,6 @@ fn spawn_group(
     script: Option<&str>,
     rng: &mut GameRng,
 ) -> Option<Entity> {
-    let kind = &content.species[id];
-    let definition = bodies.0.get(id, bodies.1).expect("bodies load with the level");
     let mut members = population::roll_group((id, count), (kind, definition), rng);
     if members.is_empty() {
         return None;
@@ -326,13 +323,14 @@ pub fn retire(
     groups: Query<(Option<&GroupMembers>, Option<&Escorts>)>,
     mut commands: Commands,
 ) -> Result {
-    let (_, escorts) = groups.get(retire.group)?;
-    let retired = std::iter::once(retire.group).chain(escorts.into_iter().flat_map(|e| e.iter()));
-    for group in retired {
-        if let Ok((members, _)) = groups.get(group) {
-            for member in members.into_iter().flat_map(|m| m.iter()) {
-                commands.entity(member).try_despawn();
-            }
+    let (members, escorts) = groups.get(retire.group)?;
+    let escort_members = escorts
+        .into_iter()
+        .flat_map(Escorts::iter)
+        .map(|group| (group, groups.get(group).ok().and_then(|(members, _)| members)));
+    for (group, members) in std::iter::once((retire.group, members)).chain(escort_members) {
+        for member in members.into_iter().flat_map(GroupMembers::iter) {
+            commands.entity(member).try_despawn();
         }
         commands.entity(group).try_despawn();
     }
@@ -473,9 +471,9 @@ fn admit_and_retire(
     let (generator, owner) = generators.get(entity)?;
     let Some(level) = level_data.of(owner.0) else { return Ok(()) };
     let encounters = &level.encounters;
-    let limits = &encounters.limits;
-    let at = generator.authored(encounters).position;
-    let budget = budgets.get(owner.0)?;
+    let definition = generator.authored(encounters);
+    let at = definition.position;
+    let room = capacity(budgets.get(owner.0)?.0, &encounters.limits);
     if battle.is_some() || !talking.is_empty() || !generator.enabled {
         return Ok(());
     }
@@ -486,9 +484,11 @@ fn admit_and_retire(
     {
         return Ok(());
     }
-    if population.count(owner.0) >= capacity(budget.0, limits) {
+    let full = population.count(owner.0) >= room;
+    let party_feet = PartyBody::feet(*position);
+    if full {
         let now_s = clock.ms / 1000;
-        let lingers = limits.lingers as f32 * LINGER_SCALE;
+        let lingers = encounters.limits.lingers as f32 * LINGER_SCALE;
         for (entity, encounter, group_owner, members) in &population.encounters {
             if group_owner.0 != owner.0 || (now_s - encounter.spawned) as f32 <= lingers {
                 continue;
@@ -497,13 +497,41 @@ fn admit_and_retire(
                 let (_, _, pose, walker, _) = population.monsters.get(m).ok()?;
                 Some(feet(pose.translation(), walker))
             });
-            if at.is_none_or(|at| at.distance(PartyBody::feet(*position)) > RETIRED_BEYOND) {
+            if at.is_none_or(|at| at.distance(party_feet) > RETIRED_BEYOND) {
                 commands.trigger(Retire { group: entity });
             }
         }
     }
-    commands.run_system_cached_with(spawn_encounter, (entity, forced));
+    commands.run_system_cached_with(
+        spawn_encounter,
+        EncounterTry {
+            root: owner.0,
+            at,
+            party_feet,
+            tables: encounters.tables.clone(),
+            table: generator.table_override.or(definition.table).expect("a generator has a table"),
+            room_after_retire: full.then_some(room),
+            chance: (!forced).then_some(if definition.uses_defaults {
+                encounters.default_chance as i32
+            } else {
+                definition.chance as i32
+            }),
+            harasses: definition.harasses,
+        },
+    );
     Ok(())
+}
+
+/// The resolved generator attempt carried across deferred retirement.
+struct EncounterTry {
+    root: Entity,
+    at: Vec3,
+    party_feet: Vec3,
+    tables: std::sync::Arc<[EncounterTable]>,
+    table: usize,
+    room_after_retire: Option<i32>,
+    chance: Option<i32>,
+    harasses: bool,
 }
 
 /// One encounter from a generator (retail `MonGen::GenerateEncounter`), if
@@ -513,69 +541,55 @@ fn admit_and_retire(
 /// A harassing generator never generates here: the possession facts it waits
 /// on are not kept yet.
 fn spawn_encounter(
-    In((entity, forced)): In<(Entity, bool)>,
-    generators: Query<(&EncounterGenerator, &LevelOwned)>,
+    In(attempt): In<EncounterTry>,
     mut commands: Commands,
-    levels: Query<(&EncounterBudget, &LevelNavigation, &MonsterBodies)>,
+    levels: Query<(&LevelNavigation, &MonsterBodies)>,
     population: Population,
-    party: Single<(&Position, &crate::game::party::roster::PartyRoster), With<PartyBody>>,
+    roster: Single<&crate::game::party::roster::PartyRoster, With<PartyBody>>,
     characters: Query<(&crate::game::characters::Calling, Has<crate::game::npcs::CompanionOf>)>,
     obstacles: WorldObstacles,
     definitions: Res<Assets<MonsterBody>>,
-    level_data: super::level::PlayedLevel,
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
     clock: Res<GameClock>,
     difficulty: Res<Difficulty>,
     mut rng: ResMut<GameRng>,
     content: Res<crate::game::data::Catalogs>,
 ) -> Result {
-    let (generator, &LevelOwned(root)) = generators.get(entity)?;
-    let (budget, navigation, bodies) = levels.get(root)?;
-    let Some(level) = level_data.of(root) else { return Ok(()) };
-    let encounters = &level.encounters;
-    let definition = generator.authored(encounters);
-    let at = definition.position;
-    let chance = if definition.uses_defaults {
-        i32::from(encounters.default_chance)
-    } else {
-        i32::from(definition.chance)
-    };
-
-    let (party_at, roster) = *party;
-    if population.count(root) >= capacity(budget.0, &encounters.limits)
-        || (!forced && (population.occupied(root, at) || (rng.below(100) as i32) >= chance))
+    let EncounterTry { root, at, party_feet, tables, table, room_after_retire, chance, harasses } =
+        attempt;
+    let (navigation, bodies) = levels.get(root)?;
+    if room_after_retire.is_some_and(|room| population.count(root) >= room)
+        || chance.is_some_and(|chance| population.occupied(root, at) || rng.below(100) as i32 >= chance)
+        // Harassment's possession gate is not implemented yet.
+        || harasses
     {
-        return Ok(());
-    }
-    // Harassment's possession gate is not implemented yet.
-    if definition.harasses {
         return Ok(());
     }
     let party_level = crate::game::party::mean_level(roster.iter().map(|member| {
         let (calling, companion) = characters.get(member).unwrap();
         (calling.level(), companion)
     }));
-    let table = generator.table(encounters);
-    let Some(chosen) = choose_entry(table, party_level, !clock.is_day(), &mut rng) else {
+    let Some(chosen) = choose_entry(&tables[table], party_level, !clock.is_day(), &mut rng) else {
         return Ok(());
     };
     let species = &content.species;
     let id = chosen.species;
     let kind = &species[id];
     // One whose body is not ready yet does not come.
-    let ready = |species: u32| bodies.get(species, &definitions).is_some();
-    if !ready(id) || !kind.companions.iter().flatten().all(|&(species, _)| ready(species)) {
-        return Ok(());
+    let Some(body) = bodies.get(id, &definitions) else { return Ok(()) };
+    let mut escorts = [None; 2];
+    for (escort, (id, chance)) in escorts.iter_mut().zip(kind.companions.into_iter().flatten()) {
+        let Some(body) = bodies.get(id, &definitions) else { return Ok(()) };
+        *escort = Some((id, chance, body));
     }
     let count = group_size(kind, party_level, *difficulty, &mut rng);
-    let mut spawn = |id, count, script: Option<&str>, leader, rng: &mut GameRng| {
+    let mut spawn = |members, script: Option<&str>, leader, rng: &mut GameRng| {
         let group = spawn_group(
             &mut commands,
             root,
-            (id, count),
-            (at, PartyBody::feet(party_at)),
+            members,
+            (at, party_feet),
             &content,
-            (bodies, &definitions),
             navigation,
             &mut configs,
             &obstacles,
@@ -589,13 +603,14 @@ fn spawn_encounter(
         }
         Some(group)
     };
-    let Some(leader) = spawn(id, count, Some(&chosen.script), None, &mut rng) else {
+    let Some(leader) = spawn((id, count, kind, body), Some(&chosen.script), None, &mut rng) else {
         return Ok(());
     };
-    for &(companion, chance) in kind.companions.iter().flatten() {
+    for (id, chance, body) in escorts.into_iter().flatten() {
         if rng.below(100) < u32::from(chance) {
-            let count = rng.roll(species[companion].group_size);
-            spawn(companion, count, None, Some(leader), &mut rng);
+            let kind = &species[id];
+            let count = rng.roll(kind.group_size);
+            spawn((id, count, kind, body), None, Some(leader), &mut rng);
         }
     }
     debug!(level = ?root, group = ?leader, "generated encounter");

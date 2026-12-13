@@ -397,29 +397,22 @@ fn primary_press(event: On<bevy::picking::events::PointerPress>, mut commands: C
 }
 
 /// Keep existing rows (and their focus) by key; the child order follows the projection.
-pub(super) fn reconcile_rows<K: PartialEq, T>(
+pub(super) fn reconcile_rows<K: Eq + std::hash::Hash, T>(
     commands: &mut Commands,
     parent: Entity,
     children: Option<&Children>,
-    rows: &[T],
+    rows: impl IntoIterator<Item = T>,
     key: impl Fn(&T) -> K,
     old: impl Fn(Entity) -> Option<K>,
-    mut render: impl FnMut(&mut Commands, Option<Entity>, &T) -> Entity,
+    mut render: impl FnMut(&mut Commands, Option<Entity>, T) -> Entity,
 ) {
-    let old: Vec<_> = children.into_iter().flatten().filter_map(|&e| Some((e, old(e)?))).collect();
-    for (entity, previous) in &old {
-        if !rows.iter().any(|row| key(row) == *previous) {
-            commands.entity(*entity).despawn();
-        }
+    let mut existing: std::collections::HashMap<_, _> =
+        children.into_iter().flatten().filter_map(|&e| Some((old(e)?, e))).collect();
+    let ordered: Vec<_> =
+        rows.into_iter().map(|row| render(commands, existing.remove(&key(&row)), row)).collect();
+    for entity in existing.into_values() {
+        commands.entity(entity).despawn();
     }
-    let ordered: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let wanted = key(row);
-            let entity = old.iter().find(|(_, previous)| *previous == wanted).map(|&(e, _)| e);
-            render(commands, entity, row)
-        })
-        .collect();
     if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
         commands.entity(parent).replace_children(&ordered);
     }

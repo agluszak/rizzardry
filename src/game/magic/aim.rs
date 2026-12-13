@@ -328,34 +328,36 @@ impl Reaching<'_, '_> {
     /// the nearer of equals.
     pub fn foe(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
         let from = self.place(whose);
-        let foes = self.living(Some(whose), Against::FoesOf, |body| {
-            body != whose && reaches(&from, &self.place(body), reach, &self.obstacles)
-        });
+        let (mine, false) = self.stands.get(whose).ok()? else { return None };
+        let mine = mine.standing(&self.sides);
+        let candidate = |(body, vitals, theirs): (
+            Entity,
+            &Vitals,
+            crate::game::world::hostility::StandingBodyItem<'_, '_>,
+        )| {
+            if body == whose
+                || vitals.is_dead()
+                || hostility::between(mine, theirs.standing(&self.sides)) != Stance::Hostile
+            {
+                return None;
+            }
+            let there = self.place(body);
+            let gap = from.gap(&there);
+            (gap <= reach && self.obstacles.clear(from.eye, there.eye))
+                .then_some((body, there.feet, gap))
+        };
         match at {
-            Aim::Ahead => ahead(
-                from.eye,
-                from.forward(),
-                f32::INFINITY,
-                foes.iter().map(|&foe| {
-                    let there = self.place(foe);
-                    (foe, there.feet, from.gap(&there))
-                }),
-            ),
-            at => at.body().filter(|aimed| foes.contains(aimed)),
+            Aim::Ahead => {
+                let mut foes: Vec<_> = self.bodies.iter().filter_map(candidate).collect();
+                foes.sort_by_key(|&(body, ..)| self.order_of(body));
+                ahead(from.eye, from.forward(), f32::INFINITY, foes)
+            }
+            _ => candidate(self.bodies.get(at.body()?).ok()?).map(|(body, ..)| body),
         }
     }
 
     /// Whom `area`, `whose` it is, takes in, against `against`.
     pub fn takes(&self, area: Area, whose: Option<Entity>, against: Against) -> Vec<Entity> {
-        let near = |reach: f32| {
-            move |body: Entity| match whose {
-                Some(whose) => {
-                    body == whose
-                        || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)
-                }
-                None => false,
-            }
-        };
         match area {
             Area::Group(first) => {
                 let side = self.stands.get(first).ok().map(|(s, _)| s.stance(&self.sides));
@@ -377,7 +379,13 @@ impl Reaching<'_, '_> {
                 mates.insert(0, first);
                 mates
             }
-            Area::Reached { reach } => self.living(whose, against, near(reach)),
+            Area::Reached { reach } => {
+                let Some(caster) = whose else { return Vec::new() };
+                let from = self.place(caster);
+                self.living(whose, against, |body| {
+                    body == caster || reaches(&from, &self.place(body), reach, &self.obstacles)
+                })
+            }
             Area::Cone { origin, spot, reach } => {
                 let apex = whose.map_or(0.0, |whose| self.place(whose).radius);
                 self.living(whose, against, |body| {

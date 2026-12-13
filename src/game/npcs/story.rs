@@ -849,12 +849,14 @@ pub(super) fn befalls_the_level(
 ) {
     // The leader of the first group of a species.
     let first = |species: u32| {
-        let of_kind = || monsters.iter().filter(|(_, monster, _)| monster.species == species);
-        of_kind()
+        let mut matching = monsters.iter().filter(|(_, monster, _)| monster.species == species);
+        let first = matching.next()?;
+        std::iter::once(first)
+            .chain(matching)
             .find(|&(body, _, group)| {
                 leaders.get(group.0).is_ok_and(|leader| leader.member() == body)
             })
-            .or_else(|| of_kind().next())
+            .or(Some(first))
     };
     match row {
         LevelAct::HostilesDie => commands.run_system_cached(hostiles_die),

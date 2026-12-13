@@ -58,12 +58,6 @@ impl Eyesight<'_, '_> {
         self.level.view_distance().unwrap_or(0.0)
     }
 
-    /// Whether the party has a clear line to a body within the far clip.
-    pub fn in_party_view(&self, body: Entity) -> bool {
-        let party = self.places.of(self.party.0);
-        party.in_view(&self.places.of(body), self.far(), &self.obstacles)
-    }
-
     fn party_hidden(&self) -> Hidden {
         let (party, roster) = *self.party;
         Hidden::party(
@@ -72,15 +66,22 @@ impl Eyesight<'_, '_> {
         )
     }
 
-    fn sees_hidden(&self, watcher: Entity, watched: Entity, hidden: Hidden) -> bool {
+    fn sees_hidden(
+        &self,
+        watcher: Entity,
+        from: &crate::game::actors::Place,
+        to: &crate::game::actors::Place,
+        hidden: Hidden,
+        far: f32,
+    ) -> bool {
         let (a, nature, conditions, can_fight, traits) =
             self.eyes.get(watcher).expect("a body has eyes");
         let open = can_fight
             && (!conditions.has(Condition::Blind) || traits.has(Trait::EffectiveWhileBlind));
-        self.places.of(watcher).sees(
+        from.sees(
             (a[Attribute::Senses] as i32, nature.keen_sight, open),
-            (&self.places.of(watched), hidden),
-            self.far(),
+            (to, hidden),
+            far,
             &self.obstacles,
         )
     }
@@ -88,7 +89,13 @@ impl Eyesight<'_, '_> {
     /// Whether a body's eyes make out a monster, which hides by its level.
     pub fn sees(&self, watcher: Entity, watched: Entity) -> bool {
         let level = self.levels.get(watched).expect("a body has a level");
-        self.sees_hidden(watcher, watched, Hidden::alone(*level))
+        self.sees_hidden(
+            watcher,
+            &self.places.of(watcher),
+            &self.places.of(watched),
+            Hidden::alone(*level),
+            self.far(),
+        )
     }
 }
 
@@ -108,16 +115,21 @@ pub fn look(
     mut commands: Commands,
 ) {
     let hidden = eyesight.party_hidden();
+    let party = eyesight.places.of(eyesight.party.0);
+    let far = eyesight.far();
     for (monster, vitals, made_out, in_view) in &monsters {
-        let alive = !vitals.is_dead();
-        let now = alive && eyesight.sees_hidden(monster, eyesight.party.0, hidden);
+        let (now, visible) = if vitals.is_dead() {
+            (false, false)
+        } else {
+            let there = eyesight.places.of(monster);
+            (
+                eyesight.sees_hidden(monster, &there, &party, hidden, far),
+                party.in_view(&there, far, &eyesight.obstacles),
+            )
+        };
         let mut actor = commands.entity(monster);
         crate::game::actors::mark::<MakesOutParty>(&mut actor, made_out, now);
-        crate::game::actors::mark::<InPartyView>(
-            &mut actor,
-            in_view,
-            alive && eyesight.in_party_view(monster),
-        );
+        crate::game::actors::mark::<InPartyView>(&mut actor, in_view, visible);
     }
 }
 
@@ -141,17 +153,19 @@ pub(in crate::game::combat) struct Reinforcement<'w, 's> {
 impl Reinforcement<'_, '_> {
     pub fn contains(&self, monster: Entity, sides: &Sides) -> bool {
         let Ok(body) = self.monsters.get(monster) else { return false };
-        let gap = self.places.gap(monster, *self.party);
+        let place = self.places.of(monster);
+        let party = self.places.of(*self.party);
+        let gap = place.gap(&party);
         if self.content.species[body.species].temper.camouflaged || gap > ENGAGEMENT_RANGE {
             return false;
         }
-        let feet = self.places.of(monster).feet;
         self.fighting.iter().any(|(hostile, vitals, side)| {
             if hostile == monster || vitals.is_dead() || sides.own(&side) != Stance::Hostile {
                 return false;
             }
-            let theirs = self.places.gap(hostile, *self.party);
-            let between = feet.distance(self.places.of(hostile).feet);
+            let hostile = self.places.of(hostile);
+            let theirs = hostile.gap(&party);
+            let between = place.feet.distance(hostile.feet);
             between + gap < theirs * REINFORCEMENT_SLACK && (gap < theirs || between < theirs)
         })
     }

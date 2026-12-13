@@ -220,12 +220,16 @@ pub(super) fn befalls_the_fit(
             }
         }
         FitAct::AnotherRemarks { but, event } => {
-            let able = || roster.iter().filter(|&member| fit.contains(member));
-            let other = |&member: &Entity| {
-                !people.id(member).is_some_and(|id| content.npcs[id].kind == i32::from(*but))
-            };
-            let others: Vec<Entity> = able().filter(other).collect();
-            if able().nth(2).is_some() && !others.is_empty() {
+            let mut able = 0;
+            let others: Vec<_> = roster
+                .iter()
+                .filter(|&member| fit.contains(member))
+                .filter(|&member| {
+                    able += 1;
+                    !people.id(member).is_some_and(|id| content.npcs[id].kind == i32::from(*but))
+                })
+                .collect();
+            if able >= 3 && !others.is_empty() {
                 says(*event, others[rng.below(others.len() as u32) as usize]);
             }
         }

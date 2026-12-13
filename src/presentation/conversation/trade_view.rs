@@ -79,8 +79,7 @@ pub(super) fn sync_trade_rows(
         let mut rows = Vec::new();
         if state.mode == Mode::Buy {
             let shelves = stock.map(|_| trade::shelves(&held, c.actor));
-            for (first, units) in shelves.into_iter().flatten() {
-                let d = held.definition(first).expect("a shelf has stock");
+            for (first, d, units) in shelves.into_iter().flatten() {
                 if !d.merchant_cannot_sell && allows(d) {
                     rows.push(Listing {
                         source: TradeSource::Stock(first),
@@ -171,7 +170,7 @@ pub(super) fn sync_trade_rows(
             &mut commands,
             list,
             children,
-            &rows,
+            rows,
             |row| row.source,
             |e| row_data.get(e).ok().map(|(r, _)| r.0),
             |commands, entity, Listing { source, text, .. }| {
@@ -179,9 +178,9 @@ pub(super) fn sync_trade_rows(
                     if let Ok((_, children)) = row_data.get(entity)
                         && let Some(child) = children.first()
                         && let Ok(mut label) = texts.get_mut(*child)
-                        && label.value != *text
+                        && label.value != text
                     {
-                        label.value.clone_from(text);
+                        label.value = text;
                     }
                     entity
                 } else {
@@ -189,10 +188,10 @@ pub(super) fn sync_trade_rows(
                         commands,
                         list,
                         assets.load("retail://data/fonts/wiz_text_font.sti"),
-                        text.clone(),
+                        text,
                     );
                     commands.entity(label).insert(BitmapWrap { width: 280, line_spacing: 0 });
-                    commands.entity(entity).insert(TradeRow(*source));
+                    commands.entity(entity).insert(TradeRow(source));
                     entity
                 }
             },
