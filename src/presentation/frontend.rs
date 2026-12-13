@@ -621,9 +621,9 @@ fn activate(
                 && allotted.skills_done((training, usable))
             {
                 session.mode.set_page(Page::Review);
-                let nickname = editing
-                    .and_then(|draft| identities.get(draft).ok())
-                    .is_some_and(|identity| !identity.full_name.trim().is_empty());
+                let nickname = names.iter().any(|(_, name, nickname)| {
+                    !nickname && name.value().chars().any(|c| !c.is_whitespace())
+                });
                 if let Some(entity) = names.iter_mut().find_map(|(entity, _, is_nickname)| {
                     (nickname == is_nickname).then_some(entity)
                 }) {

@@ -1,17 +1,18 @@
 //! Retail profession and attributes page of character creation.
-use super::{Action, Creation, CreatorChoice, Page};
+use super::{Action, Creation, CreatorChoice, NameInput, NicknameInput, Page};
 use crate::content::characters::{Attribute, Gender, Profession, Realm, Skill};
 use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, Armour, Attributes, Nature, Resistances, UsableSkills};
 use crate::game::characters::draft::{self, Allotted, Picked};
 use crate::game::characters::progression::SpellPicks;
-use crate::game::characters::{Birth, Calling, Identity, Training, Vitals};
+use crate::game::characters::{Birth, Calling, Training, Vitals};
 use crate::game::magic::SpellPoints;
 use crate::presentation::retail_controls::{ControlSkin, FocusHighlight, set_enabled};
 use crate::presentation::screen_art::visible_if;
 use crate::presentation::screen_art::{BitmapText, Picture, spawn_picture};
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::prelude::*;
+use bevy::text::EditableText;
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Button;
 use enumset::EnumSet;
@@ -402,7 +403,7 @@ pub(super) fn refresh(
     session: Single<Ref<Creation>>,
     drafts: Query<(
         Ref<Allotted>,
-        (Ref<Birth>, Ref<Calling>, Ref<Identity>),
+        (Ref<Birth>, Ref<Calling>),
         (Ref<Abilities>, Ref<Training>, Ref<UsableSkills>),
         (Ref<Attributes>, Ref<Vitals>, Ref<Nature>),
         (Ref<Armour>, Ref<Resistances>, Ref<SpellPoints>),
@@ -416,13 +417,14 @@ pub(super) fn refresh(
     mut icons: Query<(&Icon, &mut Picture)>,
     controls: Query<(Entity, &Action, Has<InteractionDisabled>), With<StatsControl>>,
     mut menus: Query<(&ChoiceMenu, &mut Node, &mut Visibility)>,
+    names: Query<Ref<EditableText>, Or<(With<NameInput>, With<NicknameInput>)>>,
     added: Query<(), Or<(Added<Value>, Added<Icon>, Added<StatsControl>, Added<ChoiceMenu>)>>,
     mut commands: Commands,
 ) {
     let Some(draft) = session.mode.draft() else { return };
     let (allotted, who, sheet, figures, defences, spells) =
         drafts.get(draft).expect("the draft edited is a character");
-    let (birth, calling, identity) = who;
+    let (birth, calling) = who;
     let (abilities, training, usable) = sheet;
     let (attributes, vitals, nature) = figures;
     let (armour, resistances, spell_points) = defences;
@@ -432,7 +434,6 @@ pub(super) fn refresh(
     let draft_changed = allotted.is_changed()
         || birth.is_changed()
         || calling.is_changed()
-        || identity.is_changed()
         || abilities.is_changed()
         || training.is_changed()
         || usable.is_changed()
@@ -451,6 +452,7 @@ pub(super) fn refresh(
         && !sheets.is_changed()
         && !content.is_changed()
         && added.is_empty()
+        && !names.iter().any(|name| name.is_changed())
     {
         return;
     }
@@ -674,7 +676,8 @@ pub(super) fn refresh(
             Action::ResetSkills => allotted.skills.values().any(|&put| put > 0),
             Action::Page(Page::Review) => allotted.skills_done((&training, &usable)),
             Action::Finish => {
-                !identity.full_name.trim().is_empty() && !identity.name.trim().is_empty()
+                names.iter().filter(|name| name.value().chars().any(|c| !c.is_whitespace())).count()
+                    == 2
             }
             Action::ChooseProfession(choice) => {
                 let gender = crate::game::characters::creation::default_gender(
@@ -694,5 +697,96 @@ pub(super) fn refresh(
         let show = session.choices.open == Some(menu.0);
         crate::presentation::screen_art::display_if(&mut node, show);
         visibility.set_if_neq(visible_if(show));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::characters::Identity;
+    use crate::game::characters::draft::newborn_bundle;
+    use crate::presentation::frontend::{
+        CreationMode, CreatorChoices, MenuPage, Screen, Session, activate, commit_creation,
+    };
+    use bevy::app::AppExit;
+    use bevy::input_focus::InputFocus;
+    use bevy::ui_widgets::Activate;
+
+    #[test]
+    fn finish_reads_the_names_entered_for_a_new_character() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<crate::game::data::Catalogs>()
+            .init_resource::<Assets<SpriteSheet>>()
+            .init_resource::<InputFocus>()
+            .init_resource::<NextState<Session>>()
+            .init_resource::<NextState<MenuPage>>()
+            .init_resource::<NextState<Screen>>()
+            .add_message::<AppExit>()
+            .add_systems(Update, refresh)
+            .add_systems(PostUpdate, commit_creation)
+            .add_observer(activate);
+        let world = app.world_mut();
+        let draft = world
+            .spawn((
+                newborn_bundle(""),
+                Allotted::default(),
+                Birth { race: crate::content::characters::Race::Human, gender: Gender::Male },
+                Calling::begun(Profession::Fighter),
+                Abilities::default(),
+                Training::default(),
+                UsableSkills::default(),
+                Attributes::default(),
+                Nature::default(),
+                Armour::default(),
+                Resistances::default(),
+                Picked::default(),
+            ))
+            .id();
+        world.get_mut::<Identity>(draft).unwrap().portrait = "hummf".into();
+        let existing = world.spawn(newborn_bundle("Taken")).id();
+        let session = world
+            .spawn(Creation {
+                mode: CreationMode::Editing { draft, page: Page::Review },
+                choices: CreatorChoices { profession: true, race: true, gender: true, open: None },
+                candidates: vec![existing],
+                party: vec![],
+                selected: None,
+                message: String::new(),
+            })
+            .id();
+        world.spawn(StatsAssets {
+            font: default(),
+            base_icons: default(),
+            profession_icons: default(),
+            race_icons: default(),
+            gender_icons: default(),
+            blue: default(),
+        });
+        let name = world.spawn((NameInput, EditableText::default())).id();
+        let nickname = world.spawn((NicknameInput, EditableText::default())).id();
+        let finish = world.spawn((Action::Finish, StatsControl)).id();
+        app.update();
+        assert!(app.world().get::<InteractionDisabled>(finish).is_some());
+        for (entity, value) in [(name, "Test Fighter"), (nickname, "Taken")] {
+            app.world_mut().get_mut::<EditableText>(entity).unwrap().editor_mut().set_text(value);
+        }
+        app.update();
+        assert!(app.world().get::<InteractionDisabled>(finish).is_none());
+        assert!(app.world().get::<Identity>(draft).unwrap().name.is_empty());
+        app.world_mut().trigger(Activate { entity: finish });
+        app.update();
+        assert_eq!(app.world().get::<Creation>(session).unwrap().candidates, [existing]);
+        assert_eq!(
+            app.world().get::<Creation>(session).unwrap().message,
+            "A character with that nickname already exists."
+        );
+        app.world_mut().get_mut::<EditableText>(nickname).unwrap().editor_mut().set_text("Tester");
+        app.update();
+        app.world_mut().trigger(Activate { entity: finish });
+        app.update();
+        assert_eq!(app.world().get::<Creation>(session).unwrap().candidates, [existing, draft]);
+        let identity = app.world().get::<Identity>(draft).unwrap();
+        assert_eq!((&*identity.full_name, &*identity.name), ("Test Fighter", "Tester"));
     }
 }
