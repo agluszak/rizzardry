@@ -281,16 +281,13 @@ pub fn make(
     item.id()
 }
 
-/// How many an item of this definition is made with when it is found or
-/// made: its initial quantity rolled, or at most.
-pub fn roll_amount(definition: &ItemDefinition, rng: &mut GameRng, maximum: bool) -> u16 {
-    (if definition.quantity == QuantityKind::None {
+/// How many of an item are rolled when it is found or made.
+pub fn roll_amount(definition: &ItemDefinition, rng: &mut GameRng) -> u16 {
+    if definition.quantity == QuantityKind::None {
         1
-    } else if maximum {
-        definition.initial_quantity.maximum()
     } else {
-        rng.roll(definition.initial_quantity)
-    }) as u16
+        rng.roll(definition.initial_quantity) as u16
+    }
 }
 
 /// The items there are and where they are, to read.
@@ -1450,7 +1447,7 @@ fn merge(
     let amount = if product.quantity == QuantityKind::Stack {
         units
     } else {
-        roll_amount(product, &mut rng, false)
+        roll_amount(product, &mut rng)
     };
     let made = make(&mut commands, product, amount, false);
     let at = if into_hand { Place::Hand } else { place };

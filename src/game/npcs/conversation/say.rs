@@ -19,7 +19,7 @@ use crate::game::combat::Battle;
 use crate::game::data::Catalogs;
 use crate::game::factions::{FactionNews, Factions};
 use crate::game::inventory::PartyInventory;
-use crate::game::items::{Give, Items, Lose, Place, Put, make, roll_amount};
+use crate::game::items::{Give, Items, Lose, Place, Put, make};
 use crate::game::npcs::access::{NpcActors, Scripts};
 use crate::game::npcs::recruit;
 use crate::game::npcs::story::{self, Readings, StoryFacts};
@@ -458,7 +458,6 @@ fn deliver(
     held: Items,
     content: If<Res<Catalogs>>,
     level: Single<Entity, With<InPlay>>,
-    mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
     let (party, roster, inventory, at) = &mut *party;
@@ -481,7 +480,7 @@ fn deliver(
         }
         Gift::Item(id) => {
             let d = &content.items[*id];
-            let item = make(&mut commands, d, roll_amount(d, &mut rng, true), true);
+            let item = make(&mut commands, d, d.full_quantity(), true);
             let rests = if d.crucial && held.held(*party).is_none() {
                 Place::Hand
             } else {

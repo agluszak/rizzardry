@@ -66,8 +66,7 @@ pub(crate) fn open(
         let (found, gold) = roll_loot(&content.loot.0[table], catalog, party_level, &mut rng);
         for id in found {
             let definition = &catalog[id];
-            let item =
-                make(&mut commands, definition, roll_amount(definition, &mut rng, false), false);
+            let item = make(&mut commands, definition, roll_amount(definition, &mut rng), false);
             commands.trigger(Put { item, at: Place::Container(entity) });
             several |= first.replace(item).is_some();
         }

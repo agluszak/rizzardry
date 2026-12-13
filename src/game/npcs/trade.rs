@@ -234,9 +234,7 @@ pub fn for_sale(item: Entity, roster: &PartyRoster, held: &Items) -> bool {
 #[derive(SystemParam)]
 pub struct Pricing<'w, 's> {
     stocks: Query<'w, 's, (&'static ActorId, &'static MerchantStock)>,
-    roster: Single<'w, 's, &'static PartyRoster>,
-    members:
-        Query<'w, 's, (&'static crate::game::actors::Skills, Has<crate::game::actors::CanAct>)>,
+    speakers: crate::game::party::roster::Communication<'w, 's>,
     held: Items<'w, 's>,
     content: Res<'w, Catalogs>,
 }
@@ -248,13 +246,8 @@ impl Pricing<'_, '_> {
 
     pub fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
-        let roster = *self.roster;
-        let members = roster.iter().map(|m| self.members.get(m).expect("a member"));
-        let skill = members
-            .filter(|(_, can_act)| *can_act)
-            .map(|(skills, _)| skills[crate::content::characters::Skill::Communication])
-            .max()
-            .unwrap_or(0);
+        let roster = *self.speakers.roster;
+        let skill = self.speakers.best().map_or(0, |(_, skill)| skill);
         let keeper = &self.content.npcs[id.0];
         let (item, units, identified) = match source {
             TradeSource::Stock(of) => {

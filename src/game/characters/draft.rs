@@ -838,7 +838,6 @@ fn join(
         With<Drafted>,
     >,
     content: Res<Catalogs>,
-    mut rng: ResMut<crate::game::rng::GameRng>,
     mut commands: Commands,
 ) -> Result {
     let Join { draft, party } = *join;
@@ -854,7 +853,7 @@ fn join(
         picks,
         crate::game::party::roster::PartyMember(party),
     ));
-    crate::game::party::roster::outfit(&mut commands, draft, &starting, &content, &mut rng);
+    crate::game::party::roster::outfit(&mut commands, draft, &starting, &content);
     Ok(())
 }
 

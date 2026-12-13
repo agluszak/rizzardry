@@ -368,6 +368,11 @@ pub struct ItemDefinition {
 }
 
 impl ItemDefinition {
+    /// Initial quantity when handed over fully supplied, without a roll.
+    pub fn full_quantity(&self) -> u16 {
+        if self.quantity == QuantityKind::None { 1 } else { self.initial_quantity.maximum() as u16 }
+    }
+
     /// Its name as the party knows it: the true one once identified.
     pub fn known_name(&self, identified: bool) -> &str {
         if identified { &self.name } else { &self.unidentified_name }

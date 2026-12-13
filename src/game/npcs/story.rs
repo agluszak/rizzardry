@@ -20,7 +20,7 @@ use crate::game::actors::Places;
 use crate::game::characters::{Birth, Calling, Condition, Lasting, Training, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::factions::{FactionNews, Factions};
-use crate::game::items::{Items, Place, Put, make, roll_amount};
+use crate::game::items::{Items, Place, Put, make};
 use crate::game::party::body::{LookAt, PartyBody};
 use crate::game::party::roster::{Party, PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
@@ -814,14 +814,14 @@ pub(super) fn befalls_the_story(
 fn leave_item(
     commands: &mut Commands,
     spots: &PlayedLevel,
-    (content, rng): (&Catalogs, &mut GameRng),
+    content: &Catalogs,
     item: u16,
     at: Option<Vec3>,
     identified: bool,
 ) {
     if let (Some(level), Some(at)) = (spots.entity(), at) {
         let definition = &content.items[ItemId(item)];
-        let item = make(commands, definition, roll_amount(definition, rng, true), identified);
+        let item = make(commands, definition, definition.full_quantity(), identified);
         commands.trigger(Put { item, at: Place::Ground { level, at } });
     }
 }
@@ -876,7 +876,7 @@ pub(super) fn befalls_the_level(
         // is.
         LevelAct::GroupDrops(species, item) => {
             let at = first(species).and_then(|(leader, ..)| positions.get(leader).ok());
-            leave_item(&mut commands, &spots, (&content, &mut rng), item, at.map(|at| at.0), false);
+            leave_item(&mut commands, &spots, &content, item, at.map(|at| at.0), false);
         }
         // Every group of a faction's kind leaves the level.
         LevelAct::FactionGone(faction) => {
@@ -988,10 +988,10 @@ pub(super) fn befalls_the_level(
         }
         LevelAct::SpawnItemAt(item, (x, y, z)) => {
             let at = Some(crate::retail::space::retail_position([x, y, z]));
-            leave_item(&mut commands, &spots, (&content, &mut rng), item, at, true);
+            leave_item(&mut commands, &spots, &content, item, at, true);
         }
         LevelAct::SpawnItem(item, spot) => {
-            leave_item(&mut commands, &spots, (&content, &mut rng), item, spots.spot(&spot), true);
+            leave_item(&mut commands, &spots, &content, item, spots.spot(&spot), true);
         }
     }
 }
@@ -1004,7 +1004,7 @@ pub(super) fn befalls_someone(
     (people, who): (Query<Person>, People),
     conversations: Query<(Entity, &Conversation)>,
     (spots, places): (PlayedLevel, Places),
-    (content, clock, mut rng): (Res<Catalogs>, Res<GameClock>, ResMut<GameRng>),
+    (content, clock): (Res<Catalogs>, Res<GameClock>),
     (assets, deliveries): (Res<NpcAssets>, Query<(Entity, &Delivery)>),
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
@@ -1042,7 +1042,7 @@ pub(super) fn befalls_someone(
         PersonAct::Drops(kind, item, spot) => {
             let body = of_kind(kind, &people).and_then(|(_, body)| body);
             let at = body.map(|body| places.of(body).feet).or_else(|| spots.spot(spot));
-            leave_item(&mut commands, &spots, (&content, &mut rng), *item, at, true);
+            leave_item(&mut commands, &spots, &content, *item, at, true);
         }
         PersonAct::SelfGone => {
             if let Ok((_, talk)) = conversations.single() {

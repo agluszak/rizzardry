@@ -8,8 +8,7 @@ use crate::content::characters::ExtraItem;
 use crate::content::items::ItemId;
 use crate::game::characters::{Gender, Profession, Race};
 use crate::game::data::Catalogs;
-use crate::game::items::{Outfit, make, roll_amount};
-use crate::game::rng::GameRng;
+use crate::game::items::{Outfit, make};
 
 /// The party: who adventures together, how they stand and what they share.
 /// A campaign creates it when it enters its first level, where it also gets
@@ -47,6 +46,27 @@ impl std::ops::Deref for PartyRoster {
 
     fn deref(&self) -> &EntityIndexSet {
         &self.0
+    }
+}
+
+/// The best awake communicator, choosing the last in roster order among ties.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Communication<'w, 's> {
+    pub roster: Single<'w, 's, &'static PartyRoster>,
+    skills: Query<'w, 's, &'static crate::game::actors::Skills, With<crate::game::actors::CanAct>>,
+}
+
+impl Communication<'_, '_> {
+    pub(crate) fn best(&self) -> Option<(Entity, u32)> {
+        self.roster
+            .iter()
+            .filter_map(|actor| {
+                Some((
+                    actor,
+                    self.skills.get(actor).ok()?[crate::content::characters::Skill::Communication],
+                ))
+            })
+            .max_by_key(|&(_, skill)| skill)
     }
 }
 
@@ -116,16 +136,10 @@ pub fn starting_items(
 
 /// A new member's starting equipment, made at full quantity, identified and
 /// worn where it fits, in the set's order.
-pub fn outfit(
-    commands: &mut Commands,
-    member: Entity,
-    items: &[ItemId],
-    content: &Catalogs,
-    rng: &mut GameRng,
-) {
+pub fn outfit(commands: &mut Commands, member: Entity, items: &[ItemId], content: &Catalogs) {
     for &id in items {
         let definition = &content.items[id];
-        let item = make(commands, definition, roll_amount(definition, rng, true), true);
+        let item = make(commands, definition, definition.full_quantity(), true);
         commands.trigger(Outfit { member, item });
     }
 }

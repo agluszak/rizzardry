@@ -143,135 +143,109 @@ fn land_row(
         }
     };
     use EffectKind as K;
-    let kind = &spec.kind;
-    let nothing_or = |amount, effect| if amount == 0 { Effect::Nothing { victim } } else { effect };
-    match *kind {
-        K::Harm | K::Sap | K::Slay | K::Tire | K::Heal | K::Refresh | K::Raise => {
+    let kind = spec.kind;
+    let nothing = Effect::Nothing { victim };
+    let effect = match kind {
+        K::Harm | K::Sap | K::Slay => {
             let by = strike.by;
-            let (lost, harm) = match *kind {
+            let lost = match kind {
                 K::Harm => {
-                    // A leech gives back the magnitude the victim's health could
-                    // bear, before a Guardian Angel takes any (retail
-                    // `DrainTargetsLife`, `Magic Effects.cpp:1626-1650`).
+                    // Lifesteal uses the harm before Guardian Angel absorbs it.
                     report.harm += magnitude.min(vitals.health.current);
-                    (vitals.hurt(laying.absorb(victim, magnitude), by), true)
+                    let lost = vitals.hurt(laying.absorb(victim, magnitude), by);
+                    if lost > 0 && !vitals.is_dead() {
+                        conditions.wake_on_hit(a[Attribute::Senses], &mut rng);
+                    }
+                    lost
                 }
-                K::Sap => {
-                    (vitals.drain_health(&mut conditions, &mut drained, magnitude, by), false)
-                }
-                K::Slay => (vitals.slay(by), false),
-                K::Tire => {
-                    let amount = vitals.tire(magnitude);
-                    report.effects.push(Effect::Tired { victim, amount });
-                    return Ok(Some(Outcome::Landed));
-                }
-                K::Heal => {
-                    let amount = vitals.heal(magnitude);
-                    report.effects.push(nothing_or(amount, Effect::Healed { victim, amount }));
-                    return Ok(Some(Outcome::Landed));
-                }
-                K::Refresh => {
-                    let amount = vitals.rest(magnitude);
-                    report.effects.push(nothing_or(amount, Effect::Refreshed { victim, amount }));
-                    return Ok(Some(Outcome::Landed));
-                }
-                // Only one who trained is raised.
-                K::Raise if trained && !vitals.is_dead() => {
-                    report.effects.push(Effect::Nothing { victim });
-                    return Ok(Some(Outcome::Missed));
-                }
-                K::Raise if trained => {
-                    let (health, stamina) = applied::raised(
-                        vitals.health.max,
-                        vitals.stamina.max,
-                        a[Attribute::Piety],
-                        a[Attribute::Vitality],
-                    );
-                    vitals.raise(health, stamina);
-                    report.effects.push(Effect::Raised { victim });
-                    return Ok(Some(Outcome::Landed));
-                }
-                _ => return Ok(Some(Outcome::Missed)),
+                K::Sap => vitals.drain_health(&mut conditions, &mut drained, magnitude, by),
+                _ => vitals.slay(by),
             };
-            report.effects.push(Effect::Damaged { victim, amount: lost });
             if lost > 0 {
                 damaged.write(Damaged { body: victim, amount: lost, died: vitals.is_dead() });
             }
-            if harm && lost > 0 && !vitals.is_dead() {
-                conditions.wake_on_hit(a[Attribute::Senses], &mut rng);
-            }
+            Effect::Damaged { victim, amount: lost }
         }
-        K::Afflict { .. } | K::Swallow | K::Cure { .. } | K::Cleanse | K::Renew => {
-            let effect = match *kind {
-                K::Afflict { condition, poison, indefinite } => {
-                    let stance = sides.stance(&side, &conditions);
-                    let Some(lasting) = applied::afflicts(condition, stance, indefinite, magnitude)
-                    else {
-                        return Ok(Some(Outcome::Missed));
-                    };
-                    if condition == Condition::Poisoned {
-                        conditions.poison(lasting, poison);
-                    } else if condition != Condition::Slowed {
-                        conditions.afflict(condition, lasting);
-                    } else if let Some(left) = laying.slow(victim, lasting) {
-                        conditions.afflict(condition, left);
-                    }
-                    Effect::Inflicted { victim, condition }
-                }
-                K::Swallow => {
-                    let Some(by) = strike.by else { return Ok(Some(Outcome::Missed)) };
-                    conditions.afflict(Condition::Missing, Lasting::Indefinite);
-                    commands.entity(victim).insert(Swallowed(by));
-                    Effect::Inflicted { victim, condition: Condition::Missing }
-                }
-                K::Cure { conditions: ref cures, outright } => {
-                    let strength = strike.strength;
-                    if cures.contains(&Condition::Poisoned) {
-                        conditions.weaken_poison(defences::cure_rounds(strength), &mut rng);
-                    }
-                    defences::cure(&mut rng, &mut conditions, cures, strength, outright).map_or(
-                        Effect::Nothing { victim },
-                        |condition| Effect::Cured { victim, condition },
-                    )
-                }
-                K::Cleanse => {
-                    let condition = conditions
-                        .iter()
-                        .map(|&(condition, _)| condition)
-                        .find(|&condition| condition != Condition::Infatuated);
-                    conditions.lift_all();
-                    condition.map_or(Effect::Nothing { victim }, |condition| Effect::Cured {
-                        victim,
-                        condition,
-                    })
-                }
-                K::Renew if drained.lift(&mut conditions) => {
-                    Effect::Cured { victim, condition: Condition::Drained }
-                }
-                K::Renew => Effect::Nothing { victim },
-                _ => return Ok(Some(Outcome::Missed)),
+        K::Tire => Effect::Tired { victim, amount: vitals.tire(magnitude) },
+        K::Heal => {
+            let amount = vitals.heal(magnitude);
+            if amount == 0 { nothing } else { Effect::Healed { victim, amount } }
+        }
+        K::Refresh => {
+            let amount = vitals.rest(magnitude);
+            if amount == 0 { nothing } else { Effect::Refreshed { victim, amount } }
+        }
+        K::Raise if trained => {
+            if !vitals.is_dead() {
+                report.effects.push(nothing);
+                return Ok(Some(Outcome::Missed));
+            }
+            let (health, stamina) = applied::raised(
+                vitals.health.max,
+                vitals.stamina.max,
+                a[Attribute::Piety],
+                a[Attribute::Vitality],
+            );
+            vitals.raise(health, stamina);
+            Effect::Raised { victim }
+        }
+        K::Afflict { condition, poison, indefinite } => {
+            let stance = sides.stance(&side, &conditions);
+            let Some(lasting) = applied::afflicts(condition, stance, indefinite, magnitude) else {
+                return Ok(Some(Outcome::Missed));
             };
-            report.effects.push(effect);
-        }
-        K::DrainBudget | K::DrainPool | K::DrainRealm(_) | K::Replenish => {
-            if *kind == K::DrainBudget {
-                // Only a monster has a budget of spell points.
-                let (_, Some(mut budget)) = pools.get_mut(victim)? else {
-                    return Ok(Some(Outcome::Missed));
-                };
-                let amount = budget.0.min(magnitude);
-                budget.0 -= amount;
-                report.effects.push(Effect::Drained { victim, amount });
-                return Ok(Some(Outcome::Landed));
+            if condition == Condition::Poisoned {
+                conditions.poison(lasting, poison);
+            } else if condition != Condition::Slowed {
+                conditions.afflict(condition, lasting);
+            } else if let Some(left) = laying.slow(victim, lasting) {
+                conditions.afflict(condition, left);
             }
-            // Only a member has spell points of their own.
+            Effect::Inflicted { victim, condition }
+        }
+        K::Swallow => {
+            let Some(by) = strike.by else { return Ok(Some(Outcome::Missed)) };
+            conditions.afflict(Condition::Missing, Lasting::Indefinite);
+            commands.entity(victim).insert(Swallowed(by));
+            Effect::Inflicted { victim, condition: Condition::Missing }
+        }
+        K::Cure { conditions: ref cures, outright } => {
+            let strength = strike.strength;
+            if cures.contains(&Condition::Poisoned) {
+                conditions.weaken_poison(defences::cure_rounds(strength), &mut rng);
+            }
+            defences::cure(&mut rng, &mut conditions, cures, strength, outright)
+                .map_or(Effect::Nothing { victim }, |condition| Effect::Cured { victim, condition })
+        }
+        K::Cleanse => {
+            let condition = conditions
+                .iter()
+                .map(|&(condition, _)| condition)
+                .find(|&condition| condition != Condition::Infatuated);
+            conditions.lift_all();
+            condition
+                .map_or(Effect::Nothing { victim }, |condition| Effect::Cured { victim, condition })
+        }
+        K::Renew if drained.lift(&mut conditions) => {
+            Effect::Cured { victim, condition: Condition::Drained }
+        }
+        K::Renew => Effect::Nothing { victim },
+        K::DrainBudget => {
+            let (_, Some(mut budget)) = pools.get_mut(victim)? else {
+                return Ok(Some(Outcome::Missed));
+            };
+            let amount = budget.0.min(magnitude);
+            budget.0 -= amount;
+            Effect::Drained { victim, amount }
+        }
+        K::DrainPool | K::DrainRealm(_) | K::Replenish => {
             let (Some(mut pool), _) = pools.get_mut(victim)? else {
                 return Ok(Some(Outcome::Missed));
             };
-            let effect = match *kind {
+            match kind {
                 K::Replenish => {
                     let amount = pool.restore_evenly(magnitude);
-                    nothing_or(amount, Effect::Replenished { victim, amount })
+                    if amount == 0 { nothing } else { Effect::Replenished { victim, amount } }
                 }
                 K::DrainRealm(realm) => {
                     let realms = realm.map_or(enumset::EnumSet::all(), enumset::EnumSet::only);
@@ -280,40 +254,36 @@ fn land_row(
                     Effect::Drained { victim, amount }
                 }
                 _ => Effect::Drained { victim, amount: pool.drain(magnitude, &mut rng) },
-            };
-            report.effects.push(effect);
+            }
         }
-        K::SpellPurify | K::Enchant(_) | K::SpellEnchant => {
+        K::SpellPurify => {
+            laying.purify(victim, magnitude + spell.expect("the spell's own row").level);
+            Effect::Purified { victim }
+        }
+        K::Enchant(_) | K::SpellEnchant => {
             let strength = strike.strength;
-            let own = || spell.expect("only a spell's row is the spell's own");
-            let (spell, answers_slowing) = match kind {
-                K::SpellPurify => {
-                    laying.purify(victim, magnitude + own().level);
-                    report.effects.push(Effect::Purified { victim });
-                    return Ok(Some(Outcome::Landed));
-                }
-                K::Enchant(spell) => (*spell, answers_slowing(&content.spells[*spell])),
-                K::SpellEnchant => (own().id, answers_slowing(own())),
-                _ => return Ok(Some(Outcome::Missed)),
+            let definition = if let K::Enchant(id) = kind {
+                &content.spells[id]
+            } else {
+                spell.expect("the spell's own row")
             };
-
+            let spell = definition.id;
+            let answers_slowing = answers_slowing(definition);
             let turns = if answers_slowing { conditions.hasted(magnitude) } else { magnitude };
             let dead = vitals.is_dead();
             let laid =
                 !dead && lay(&mut laying, victim, spell, turns, strength, &content, &mut rng);
             let spent = answers_slowing && turns == 0 && magnitude > 0;
-            report.effects.push(if !dead && (laid || spent) {
-                Effect::Enchanted { victim, spell }
-            } else {
-                Effect::Nothing { victim }
-            });
+            if !dead && (laid || spent) { Effect::Enchanted { victim, spell } } else { nothing }
         }
         K::Burn if trained => {
             let burnt = scorch(held.carried(victim), &held, magnitude, &mut rng, &mut commands);
             report.effects.extend(burnt);
+            return Ok(Some(Outcome::Landed));
         }
         _ => return Ok(Some(Outcome::Missed)),
-    }
+    };
+    report.effects.push(effect);
     Ok(Some(Outcome::Landed))
 }
 

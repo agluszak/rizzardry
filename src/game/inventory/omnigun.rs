@@ -61,7 +61,7 @@ fn advance(
         {
             return Ok(());
         }
-        let given = make(&mut commands, definition, roll_amount(definition, &mut rng, false), true);
+        let given = make(&mut commands, definition, roll_amount(definition, &mut rng), true);
         commands.entity(given).insert(Known { identified: true, spell: false, curse: true });
         commands.trigger(Give { told: true, ..Give::to_member(given, member) });
         news.write(told(0));

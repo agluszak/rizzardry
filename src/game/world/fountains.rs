@@ -13,21 +13,14 @@ use crate::game::time::GameClock;
 
 use super::triggers::{Doing, TriggerEffect};
 
-/// What a fountain has left to give, and where it stands.
-#[derive(Component, Debug)]
+/// A limited fountain's current batch, starting with its first drink.
+#[derive(Component, Debug, Default)]
 pub(crate) struct Supply {
-    at: Option<Vec3>,
-    used: Option<Uses>,
-}
-
-impl Supply {
-    pub(crate) fn at(at: Option<Vec3>) -> Self {
-        Self { at, used: None }
-    }
+    batch: Option<Batch>,
 }
 
 #[derive(Debug)]
-struct Uses {
+struct Batch {
     left: Option<u32>,
     refills_at: Option<u64>,
 }
@@ -35,7 +28,7 @@ struct Uses {
 /// What a fountain gives, as one of its device's uses: the party drinks,
 /// unless it has run dry.
 pub(super) fn drink(
-    In((device, doing, water)): In<(Entity, Doing, Fountain)>,
+    In((device, doing, water, at)): In<(Entity, Doing, Fountain, Option<Vec3>)>,
     mut fountains: Query<&mut Supply>,
     clock: Res<GameClock>,
     roster: Single<&PartyRoster>,
@@ -44,27 +37,18 @@ pub(super) fn drink(
     mut commands: Commands,
 ) -> Result {
     let mut supply = fountains.get_mut(device)?;
-    let now = clock.ms;
-    if supply
-        .used
-        .as_ref()
-        .is_some_and(|s| s.left == Some(0) && !s.refills_at.is_some_and(|at| at <= now))
-    {
-        doing.decline(&mut outcomes);
-        return Ok(());
+    if supply.batch.as_ref().and_then(|b| b.refills_at).is_some_and(|at| at <= clock.ms) {
+        supply.batch = None;
     }
-    let used = supply.used.get_or_insert(Uses { left: water.uses, refills_at: None });
-    if used.refills_at.is_some_and(|at| at <= now) {
-        *used = Uses { left: water.uses, refills_at: None };
-    }
-    if let Some(left) = &mut used.left {
+    let batch = supply.batch.get_or_insert(Batch { left: water.uses, refills_at: None });
+    if let Some(left) = &mut batch.left {
         if *left == 0 {
             doing.decline(&mut outcomes);
             return Ok(());
         }
         *left -= 1;
-        if used.refills_at.is_none() {
-            used.refills_at = water.refills_after.map(|after| now + after);
+        if batch.refills_at.is_none() {
+            batch.refills_at = water.refills_after.map(|after| clock.ms + after);
         }
     }
     let power = match water.restores {
@@ -82,7 +66,7 @@ pub(super) fn drink(
     commands.queue(move |world: &mut World| {
         crate::game::hits::resolve(world, strike, drinkers).map(drop)
     });
-    outcomes.write(TriggerEffect::FountainUsed { at: supply.at });
+    outcomes.write(TriggerEffect::FountainUsed { at });
     super::triggers::commit(&mut commands, device, doing);
     Ok(())
 }

@@ -25,7 +25,7 @@ use crate::game::factions::Factions;
 use crate::game::hits::Damaged;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
-use crate::game::items::{Items, Lose, Place, Put, make, roll_amount};
+use crate::game::items::{Items, Lose, Place, Put, make};
 use crate::game::magic::power;
 use crate::game::party::damage_member;
 use crate::game::party::roster::PartyMember;
@@ -256,7 +256,7 @@ pub(super) fn befalls_at_a_device(
         }
         DeviceAct::HandItem(item) => {
             let definition = &content.items[ItemId(*item)];
-            let amount = roll_amount(definition, &mut rng, true);
+            let amount = definition.full_quantity();
             let item = make(&mut commands, definition, amount, true);
             commands.trigger(Put { item, at: Place::Hand });
         }

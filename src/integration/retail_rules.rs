@@ -4,9 +4,8 @@
 use crate::content::items::ItemCatalog;
 use crate::game::characters::{Calling, Gender, Profession, Race, Training, born};
 use crate::game::inventory::EquipSlot;
-use crate::game::items::{Items, Outfit, make, roll_amount};
+use crate::game::items::{Items, Outfit, make};
 use crate::game::party::roster::starting_items;
-use crate::game::rng::GameRng;
 use crate::retail::files::RetailFiles;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
@@ -29,7 +28,6 @@ fn retail_catalog(files: &RetailFiles) -> ItemCatalog {
 fn starting_equipment_is_worn() {
     let files = retail_files();
     let catalog = retail_catalog(&files);
-    let mut rng = GameRng::seeded(1);
     let professions = [
         (Race::Human, Profession::Fighter),
         (Race::Dracon, Profession::Valkyrie),
@@ -53,7 +51,7 @@ fn starting_equipment_is_worn() {
         );
         for id in starting_items(race, profession, &skills) {
             let definition = catalog.get(id).unwrap().clone();
-            let amount = roll_amount(&definition, &mut rng, true);
+            let amount = definition.full_quantity();
             let item = world
                 .run_system_once(move |mut commands: Commands| {
                     make(&mut commands, &definition, amount, true)

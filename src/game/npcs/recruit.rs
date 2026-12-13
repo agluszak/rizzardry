@@ -10,7 +10,7 @@ use crate::{
         characters::{Calling, Conditions, Dead, Vitals},
         data::Catalogs,
         inventory::EquipSlot,
-        items::{Cursed, Give, Items, Place, Put, make, roll_amount},
+        items::{Cursed, Give, Items, Place, Put, make},
         magic::SpellPoints,
         party::{
             body::PartyBody,
@@ -35,13 +35,7 @@ use enumset::EnumSet;
 /// health, spells and spell points, wearing and packing what is authored
 /// for them, each in the slot it is authored for. Set aside until they
 /// join.
-pub fn companion(
-    commands: &mut Commands,
-    person: Entity,
-    t: &NpcCharacter,
-    content: &Catalogs,
-    rng: &mut GameRng,
-) {
+pub fn companion(commands: &mut Commands, person: Entity, t: &NpcCharacter, content: &Catalogs) {
     // At the level authored, each level's goal passed and earned.
     let mut calling = Calling::begun(t.profession);
     let mut experience = crate::game::characters::Experience::default();
@@ -88,19 +82,19 @@ pub fn companion(
             Disabled,
         ))
         .id();
-    let mut made = |item: &ItemId, at: Place, rng: &mut GameRng| {
+    let mut made = |item: &ItemId, at: Place| {
         let definition = &content.items[*item];
-        let item = make(commands, definition, roll_amount(definition, rng, true), true);
+        let item = make(commands, definition, definition.full_quantity(), true);
         commands.trigger(Put { item, at });
     };
     for (slot, item) in t.equipment.iter().enumerate() {
         if let Some(item) = item {
-            made(item, Place::worn(member, EquipSlot::from_usize(slot)), rng);
+            made(item, Place::worn(member, EquipSlot::from_usize(slot)));
         }
     }
     for (slot, item) in t.backpack.iter().enumerate() {
         if let Some(item) = item {
-            made(item, Place::packed(member, slot), rng);
+            made(item, Place::packed(member, slot));
         }
     }
 }

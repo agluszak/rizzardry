@@ -61,7 +61,7 @@ pub(super) fn spawn_record(
     let person =
         commands.spawn((ActorId(id), Npc::from_definition(def), Whereabouts::AsPlaced)).id();
     if let Some(template) = &def.character {
-        recruit::companion(commands, person, template, content, rng);
+        recruit::companion(commands, person, template, content);
     }
     if def.owns_stock {
         trade::open(commands, person, def, &content.items, average, now, rng);

@@ -590,7 +590,9 @@ fn perform(
             None
         }
         Fountain(fountain) => {
-            commands.run_system_cached_with(super::fountains::drink, (device, doing, *fountain));
+            let at = definition.place.or(reach.map(|reach| reach.0));
+            commands
+                .run_system_cached_with(super::fountains::drink, (device, doing, *fountain, at));
             return Ok(());
         }
         Shake { seconds, intensity, fade_out } => {

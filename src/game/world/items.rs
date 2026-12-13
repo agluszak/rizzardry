@@ -38,7 +38,7 @@ pub fn drop_loot(
     let at = (feet + Vec3::Y * CLEARANCE, false);
     let mut rolled = |commands: &mut Commands, id: ItemId| {
         let definition = &catalog[id];
-        make(commands, definition, roll_amount(definition, rng, false), false)
+        make(commands, definition, roll_amount(definition, rng), false)
     };
     match found {
         [] => {}

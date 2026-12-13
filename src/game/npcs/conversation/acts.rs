@@ -27,7 +27,7 @@ use crate::game::npcs::recruit::{JoinRefusal, Recruiter};
 use crate::game::npcs::story::StoryFacts;
 use crate::game::npcs::trade::{self, TradeError, TradeSource};
 use crate::game::party::body::PartyBody;
-use crate::game::party::roster::{Party, PartyRoster};
+use crate::game::party::roster::Party;
 use crate::game::time::GameClock;
 use crate::game::world::facing;
 use crate::game::world::hostility::Stance;
@@ -140,54 +140,30 @@ pub struct EditNotebook {
     pub text: String,
 }
 
-/// Those of the party who speak for it.
+/// The best speaker and the living, fight-ready members for dialogue.
 #[derive(SystemParam)]
 pub(crate) struct Voices<'w, 's> {
-    roster: Single<'w, 's, &'static PartyRoster>,
-    members: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static crate::game::actors::Level,
-            &'static crate::game::actors::Skills,
-            Has<crate::game::actors::CanAct>,
-            Has<crate::game::actors::CanFight>,
-        ),
-    >,
+    members:
+        Query<'w, 's, (&'static crate::game::actors::Level, Has<crate::game::actors::CanFight>)>,
+    speakers: crate::game::party::roster::Communication<'w, 's>,
 }
 
 impl Voices<'_, '_> {
     pub fn skill(&self) -> u32 {
-        self.best_speaker().map_or(0, |(_, skill)| skill)
+        self.speakers.best().map_or(0, |(_, skill)| skill)
     }
 
     fn best(&self) -> Option<Entity> {
-        self.best_speaker().map(|(speaker, _)| speaker)
+        self.speakers.best().map(|(speaker, _)| speaker)
     }
 
-    fn best_speaker(&self) -> Option<(Entity, u32)> {
-        self.members
-            .iter_many(self.roster.iter())
-            .flatten()
-            .filter_map(|(member, _, skills, can_act, _)| {
-                can_act.then_some((member, skills[Skill::Communication]))
-            })
-            .max_by_key(|&(_, skill)| skill)
-    }
-
-    /// Those fit to fight.
     fn fit(&self) -> impl Iterator<Item = (Entity, u8)> + '_ {
-        self.roster.iter().filter_map(|m| {
-            self.members
-                .get(m)
-                .ok()
-                .filter(|(.., can_fight)| *can_fight)
-                .map(|(_, level, ..)| (m, level.0 as u8))
+        self.speakers.roster.iter().filter_map(|m| {
+            let (level, can_fight) = self.members.get(m).ok()?;
+            can_fight.then_some((m, level.0 as u8))
         })
     }
 
-    /// Their average level.
     fn level(&self) -> u32 {
         crate::game::party::average_level(self.fit().map(|(_, level)| level))
     }
@@ -546,7 +522,7 @@ pub(super) fn offer(
     // What may be given: what could be sold, or what the party's hand holds,
     // which is how the original gives anything.
     let in_hand = matches!(held.place(source), Some(crate::game::items::Place::Hand));
-    let offerable = in_hand || trade::for_sale(source, &voices.roster, &held);
+    let offerable = in_hand || trade::for_sale(source, &voices.speakers.roster, &held);
     let offered = offerable.then(|| held.id(source)).flatten();
     let Some(id) = offered else {
         let stale = Outcome::GiftRefused(TradeError::StaleSelection);

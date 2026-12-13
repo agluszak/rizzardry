@@ -95,7 +95,7 @@ pub fn spawn_devices(
             device.insert(DialState::default());
         }
         if has(|a| matches!(a, TriggerAction::Fountain(_))) {
-            device.insert(Supply::at(definition.place.or(prop.map(|prop| prop.centre()))));
+            device.insert(Supply::default());
         }
         if let Some(name) = &definition.loot_table {
             let table = tables.0.iter().position(|t| t.name.eq_ignore_ascii_case(name));
