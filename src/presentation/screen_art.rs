@@ -177,6 +177,26 @@ impl BitmapText {
     }
 }
 
+/// Only write a borrowed label when its retained text differs.
+pub(super) fn set_text(label: &mut Mut<BitmapText>, value: &str) {
+    if label.value != value {
+        label.value.clear();
+        label.value.push_str(value);
+    }
+}
+
+/// Format a dynamic label in reusable scratch, then keep the text only if changed.
+pub(super) fn format_text(
+    label: &mut Mut<BitmapText>,
+    scratch: &mut String,
+    value: std::fmt::Arguments<'_>,
+) {
+    use std::fmt::Write as _;
+    scratch.clear();
+    scratch.write_fmt(value).expect("writing to a string");
+    set_text(label, scratch);
+}
+
 /// Opt a label into wrapping, separately from its horizontal alignment box.
 #[derive(Component, Clone, Copy, PartialEq)]
 pub struct BitmapWrap {
@@ -444,6 +464,15 @@ pub fn show_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: String
     if picture.sheet.path().is_none_or(|current| {
         bevy::asset::AssetPath::try_parse(&path).map_or(true, |next| *current != next)
     }) {
+        picture.sheet = assets.load(path);
+    }
+}
+
+/// A catalog image already stores its path within the retail asset source.
+pub(super) fn show_retail_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: &str) {
+    let path = bevy::asset::AssetPath::from_path(std::path::Path::new(path))
+        .with_source(bevy::asset::io::AssetSourceId::new(Some("retail")));
+    if picture.sheet.path() != Some(&path) {
         picture.sheet = assets.load(path);
     }
 }

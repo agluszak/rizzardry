@@ -43,8 +43,8 @@ use crate::game::party::roster::PartyRoster;
 use crate::presentation::retail_controls::{
     ControlSkin, FocusRing, ScrollWheel, scroll_wheel, set_scroll_maximum, step_scrollbar,
 };
-use crate::presentation::screen_art::visible_if;
 use crate::presentation::screen_art::{BitmapText, Picture, absolute};
+use crate::presentation::screen_art::{format_text, set_text, show_retail_sheet, visible_if};
 use bevy::ecs::system::SystemParam;
 
 /// The view's art (retail catalog entries 0x190-0x198, 0x86, 0x8e, 0x97).
@@ -488,12 +488,7 @@ fn spawn_view(
 struct Offer<'a> {
     source: Source,
     spell: &'a SpellDefinition,
-    item: Option<(
-        &'a crate::content::items::ItemDefinition,
-        crate::game::items::Known,
-        Option<u16>,
-        Option<u16>,
-    )>,
+    item: Option<crate::game::magic::castable::CastingItem<'a>>,
     state: OfferState,
     affordable: u32,
 }
@@ -605,8 +600,7 @@ impl Sources<'_, '_> {
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
         let state = match source {
             Source::Item(item) if view.items() => {
-                let definition = definition?;
-                let (known, count, charges) = self.held.label_parts(item)?;
+                let (definition, known, count, charges) = definition?;
                 let worn = self.held.slot(item).is_some_and(|slot| slot.is_active());
                 if !usable_item((user, attributes, skills), (definition, worn, charges), spell) {
                     return None;
@@ -637,16 +631,25 @@ impl Sources<'_, '_> {
         Some(Offer { source, spell, item: item_state, state, affordable: until })
     }
 
-    fn label(offer: &Offer) -> String {
-        match offer.item {
-            Some((definition, known, _, Some(uses))) => {
-                let name = definition.known_name(known.identified);
-                if known.identified { format!("{name} ({uses})") } else { format!("{name} (?)") }
+    fn label(offer: &Offer, label: &mut Mut<BitmapText>, scratch: &mut String) {
+        if let Some((definition, known, count, uses)) = offer.item {
+            let name = definition.known_name(known.identified);
+            match (uses, count, known.identified) {
+                (Some(uses), _, true) => {
+                    format_text(label, scratch, format_args!("{name} ({uses})"))
+                }
+                (Some(_), _, false) => format_text(label, scratch, format_args!("{name} (?)")),
+                (None, Some(count), _) if count > 1 => {
+                    format_text(label, scratch, format_args!("{name} ({count})"));
+                }
+                _ => set_text(label, name),
             }
-            Some((definition, known, count, None)) => {
-                crate::game::items::item_name(definition, known.identified, count)
-            }
-            None => format!("{} {}", glyph(offer.spell.targeting), offer.spell.name),
+        } else {
+            format_text(
+                label,
+                scratch,
+                format_args!("{} {}", glyph(offer.spell.targeting), offer.spell.name),
+            );
         }
     }
 }
@@ -724,6 +727,7 @@ pub(super) fn draw_magic_view(
     >,
     mut icons: Query<(&RealmIcon, &mut Picture), (Without<ItemIcon>, Without<Pip>)>,
     time: Res<Time<Real>>,
+    mut scratch: Local<String>,
 ) -> Result {
     let (mut view, scroll, target) = view.into_inner();
     let context = occasion.context();
@@ -734,12 +738,15 @@ pub(super) fn draw_magic_view(
     let (_, _, _, _, points, known) = member;
     // Realms: their points, the chosen one latched; the first with points
     // chosen when none is.
-    if let SourceList::Learned(realm) = &mut view.source_list {
+    if let SourceList::Learned(mut realm) = view.source_list {
         if realm.is_none() {
-            *realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
+            realm = EnumSet::<Realm>::all().iter().find(|&r| points.most(r) > 0);
+            if realm.is_some() {
+                view.source_list = SourceList::Learned(realm);
+            }
         }
         for (button, selected, entity, disabled) in &realms {
-            let wanted = *realm == Some(button.0);
+            let wanted = realm == Some(button.0);
             crate::presentation::retail_controls::set_selected(
                 &mut commands,
                 entity,
@@ -756,27 +763,36 @@ pub(super) fn draw_magic_view(
         let step = (time.elapsed_secs() / 0.05) as usize;
         for (icon, mut picture) in &mut icons {
             let (_, rest, cycle) = crate::presentation::screen_art::REALM_ART[icon.0 as usize];
-            let frame = if *realm == Some(icon.0) { step % cycle } else { rest };
+            let frame = if realm == Some(icon.0) { step % cycle } else { rest };
             if picture.frame != frame {
                 picture.frame = frame;
             }
         }
     }
-    let mut offers: Vec<_> = sources
+    let mut ready = Vec::new();
+    let mut unavailable = Vec::new();
+    let using_items = view.items();
+    for offer in sources
         .candidates(&view, known)
         .filter_map(|source| sources.offer(&view, source, context, member))
-        .collect();
-    if !view.items() {
-        // Castable first, then the rest (retail's two passes).
-        offers.sort_by_key(|offer| offer.state != OfferState::Ready);
+    {
+        if using_items || offer.state == OfferState::Ready {
+            ready.push(offer);
+        } else {
+            unavailable.push(offer);
+        }
     }
+    let count = ready.len() + unavailable.len();
+    let at = |index: usize| {
+        if index < ready.len() { ready.get(index) } else { unavailable.get(index - ready.len()) }
+    };
     let (scroll_value, scroll_range) = sliders.get(scroll.0)?;
-    let maximum = offers.len().max(ROWS) - ROWS;
+    let maximum = count.saturating_sub(ROWS);
     set_scroll_maximum(&mut commands, scroll.0, scroll_value, scroll_range, maximum as f32);
     let offset = (scroll_value.0 as usize).min(maximum);
 
     for (mut row, mut visibility, _) in &mut rows {
-        let shown = offers.get(row.0 + offset).map(|offer| offer.source);
+        let shown = at(row.0 + offset).map(|offer| offer.source);
         if row.1 != shown {
             row.1 = shown;
         }
@@ -785,73 +801,88 @@ pub(super) fn draw_magic_view(
     let chosen = |offer: &Offer| view.choice.is_some_and(|choice| choice.source == offer.source);
     let palette = |hovered: bool, offer: &Offer| {
         if chosen(offer) {
-            Some(art.blue.clone())
+            Some(&art.blue)
         } else if offer.state == OfferState::Silenced {
-            Some(art.orange.clone())
+            Some(&art.orange)
         } else if offer.state != OfferState::Ready {
-            Some(art.red.clone())
+            Some(&art.red)
         } else if hovered {
-            Some(art.yellow.clone())
+            Some(&art.yellow)
         } else {
             None
         }
     };
-    let selected = offers.iter().find(|o| chosen(o));
+    let selected = view.choice.and_then(|_| ready.iter().chain(&unavailable).find(|o| chosen(o)));
     let spell = selected.map(|o| o.spell);
     let power = view.choice.and_then(|choice| choice.power);
     for (&caption, parent, mut label) in &mut captions {
-        let (value, colour) = match caption {
+        let colour = match caption {
             Caption::Realm(realm) => {
-                (format!("{}/{}", points.current(realm), points.most(realm)), None)
+                format_text(
+                    &mut label,
+                    &mut scratch,
+                    format_args!("{}/{}", points.current(realm), points.most(realm)),
+                );
+                None
             }
-            Caption::Cost => (
+            Caption::Cost => {
                 match (spell, power) {
-                    (Some(_), Some(AUTO_POWER)) => "?".into(),
-                    (Some(spell), Some(power)) => spell.cost_at(power).to_string(),
-                    _ => String::new(),
-                },
-                None,
-            ),
-            Caption::ItemSource => (
-                (if view.source_list == SourceList::Pool {
-                    "Party pool"
-                } else {
-                    strings.get(0x77a)
-                })
-                .to_owned(),
-                None,
-            ),
-            Caption::Row { cost } => rows
-                .get(parent.parent())
-                .ok()
-                .and_then(|(row, _, hovered)| Some((offers.get(row.0 + offset)?, hovered.get())))
-                .map_or_else(
-                    || (String::new(), None),
-                    |(offer, hovered)| {
-                        let value = match (cost, view.items()) {
-                            (false, _) => Sources::label(offer),
-                            (true, false) => offer.spell.cost.to_string(),
-                            (true, true) => String::new(),
-                        };
-                        (value, palette(hovered, offer))
+                    (Some(_), Some(AUTO_POWER)) => set_text(&mut label, "?"),
+                    (Some(spell), Some(power)) => format_text(
+                        &mut label,
+                        &mut scratch,
+                        format_args!("{}", spell.cost_at(power)),
+                    ),
+                    _ => set_text(&mut label, ""),
+                }
+                None
+            }
+            Caption::ItemSource => {
+                set_text(
+                    &mut label,
+                    if view.source_list == SourceList::Pool {
+                        "Party pool"
+                    } else {
+                        strings.get(0x77a)
                     },
-                ),
+                );
+                None
+            }
+            Caption::Row { cost } => {
+                if let Some((offer, hovered)) = rows
+                    .get(parent.parent())
+                    .ok()
+                    .and_then(|(row, _, hovered)| Some((at(row.0 + offset)?, hovered.get())))
+                {
+                    if !cost {
+                        Sources::label(offer, &mut label, &mut scratch);
+                    } else if !using_items {
+                        format_text(&mut label, &mut scratch, format_args!("{}", offer.spell.cost));
+                    } else {
+                        set_text(&mut label, "");
+                    }
+                    palette(hovered, offer)
+                } else {
+                    set_text(&mut label, "");
+                    None
+                }
+            }
         };
-        label.reborrow().map_unchanged(|label| &mut label.value).set_if_neq(value);
-        label.reborrow().map_unchanged(|label| &mut label.palette).set_if_neq(colour);
+        if label.palette.as_ref() != colour {
+            label.palette = colour.cloned();
+        }
     }
     // Pips: as many lit as the chosen power, rated by failure chance;
     // auto pips only where retail offers them.
-    if !view.items() {
-        let failure = figures
-            .get(view.caster)
-            .ok()
-            .zip(spell)
+    if !using_items {
+        let failure = spell
+            .and_then(|spell| figures.get(view.caster).ok().map(|trained| (trained, spell)))
             .map(|(trained, spell)| trained.failure_for(spell, trained.level(spell)));
         let affordable = selected.map_or(0, |offer| offer.affordable);
+        let mode = spell.map(|spell| spell.power);
         for (pip, hovered, mut picture, mut visibility) in &mut pips {
             let index = pip.0 as usize;
-            let shown = match (pip.0, spell.map(|s| s.power)) {
+            let shown = match (pip.0, mode) {
                 (7, Some(PowerChoice::ChosenOrRepeat)) => context != UseContext::Combat,
                 (8, Some(PowerChoice::Maximum)) => true,
                 (7 | 8, _) => false,
@@ -895,10 +926,7 @@ pub(super) fn draw_magic_view(
         for (mut picture, mut visibility) in &mut items_shown {
             visibility.set_if_neq(visible_if(icon.is_some()));
             if let Some(definition) = icon {
-                let sheet = assets.load(crate::content::paths::retail(&definition.image));
-                if picture.sheet != sheet {
-                    picture.sheet = sheet;
-                }
+                show_retail_sheet(&mut picture, &assets, &definition.image);
             }
         }
     }

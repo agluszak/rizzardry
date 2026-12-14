@@ -39,7 +39,9 @@ use crate::game::party::roster::PartyRoster;
 use crate::presentation::retail_controls::FocusRing;
 use crate::presentation::screen::Screen;
 use crate::presentation::screen_art::GameStrings;
-use crate::presentation::screen_art::{show_sheet, visible_if};
+use crate::presentation::screen_art::{
+    format_text, set_text, show_retail_sheet, show_sheet, visible_if,
+};
 
 const CELL: Vec2 = Vec2::new(46.0, 54.0);
 /// Pool cells shown at once.
@@ -390,13 +392,13 @@ fn count_label(
     count: Option<u16>,
     charges: Option<u16>,
     kind: QuantityKind,
-) -> Option<String> {
+) -> Option<Result<u16, &'static str>> {
     let count = charges.or(count).unwrap_or(1);
     match kind {
         QuantityKind::None | QuantityKind::Unlabelled => None,
         QuantityKind::Stack if count <= 1 => None,
-        QuantityKind::Charges | QuantityKind::Uses if !known.identified => Some("?".to_owned()),
-        _ => Some(count.to_string()),
+        QuantityKind::Charges | QuantityKind::Uses if !known.identified => Some(Err("?")),
+        _ => Some(Ok(count)),
     }
 }
 
@@ -718,17 +720,21 @@ fn draw_header_hands(
     )>,
     held: Items,
     mut parts: Query<(&HeaderHand, &mut Visibility, Option<&mut Picture>, Option<&mut BitmapText>)>,
+    mut scratch: Local<String>,
 ) {
     let (birth, armour, places) = members.get(screen.member).unwrap();
     let hands = [EquipSlot::Primary, EquipSlot::Secondary].map(|slot| {
         let item = held.worn(screen.member, slot)?;
-        Some((item, held.definition(item)))
+        held.definition_and_count(item)
     });
-    let two_handed = hands[0].and_then(|(_, def)| def).is_some_and(|d| d.two_handed);
+    let two_handed = hands[0].is_some_and(|(definition, _)| definition.two_handed);
     for (part, mut visibility, picture, text) in &mut parts {
         let off = matches!(*part, HeaderHand::Hand(true) | HeaderHand::Count(true));
         let item = hands[usize::from(off)];
         visibility.set_if_neq(visible_if(!(off && two_handed)));
+        if off && two_handed {
+            continue;
+        }
         match (*part, picture, text) {
             (HeaderHand::Background, Some(mut picture), _) => {
                 picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(if two_handed {
@@ -738,23 +744,27 @@ fn draw_header_hands(
                 });
             }
             (HeaderHand::Hand(_), Some(mut picture), _) => {
-                let (path, frame) =
-                    hand_art(birth.race, off, item.and_then(|(_, definition)| definition));
+                let frame = if let Some((definition, _)) = item {
+                    show_retail_sheet(&mut picture, &assets, &definition.image);
+                    2
+                } else {
+                    let (path, frame) = hand_art(birth.race, off, None);
+                    show_sheet(&mut picture, &assets, path);
+                    frame
+                };
                 let x = if frame == 0 { 133.0 } else { 132.0 };
-                show_sheet(&mut picture, &assets, path);
                 picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(frame);
                 picture.reborrow().map_unchanged(|p| &mut p.at.x).set_if_neq(x);
             }
             (HeaderHand::Count(_), _, Some(mut text)) => {
-                let value = item
-                    .and_then(|(e, _)| held.count(e))
-                    .map_or_else(String::new, |n| n.to_string());
-                text.reborrow().map_unchanged(|text| &mut text.value).set_if_neq(value);
+                if let Some((_, Some(count))) = item {
+                    format_text(&mut text, &mut scratch, format_args!("{count}"));
+                } else {
+                    set_text(&mut text, "");
+                }
             }
             (HeaderHand::Armour, _, Some(mut text)) => {
-                text.reborrow()
-                    .map_unchanged(|text| &mut text.value)
-                    .set_if_neq(armour.average(places).to_string());
+                format_text(&mut text, &mut scratch, format_args!("{}", armour.average(places)));
             }
             _ => {}
         }
@@ -838,6 +848,7 @@ fn draw_header(
     strings: GameStrings,
     mut pictures: Query<(&HeaderArt, &mut Picture)>,
     mut labels: Query<(&HeaderText, &mut BitmapText)>,
+    mut scratch: Local<String>,
 ) {
     let ((identity, birth, calling), vitals) = members.get(screen.member).unwrap();
     for (role, mut picture) in &mut pictures {
@@ -858,23 +869,30 @@ fn draw_header(
         show_sheet(&mut picture, &assets, path);
     }
     for (role, mut label) in &mut labels {
-        let value = match role {
-            HeaderText::Name => identity.name.clone(),
+        match role {
+            HeaderText::Name => set_text(&mut label, &identity.name),
             HeaderText::Race => {
+                use std::fmt::Write as _;
                 let gender = strings.get(if birth.gender == Gender::Male { 0x2d1 } else { 0x2d2 });
                 let race = strings.get(crate::content::ui::RACE_NAMES + birth.race as usize);
-                format!("{gender} {race}").trim().to_owned()
+                scratch.clear();
+                write!(scratch, "{gender} {race}").expect("writing to a string");
+                set_text(&mut label, scratch.trim());
             }
-            HeaderText::Profession => strings
-                .get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize)
-                .to_owned(),
+            HeaderText::Profession => set_text(
+                &mut label,
+                strings.get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize),
+            ),
             HeaderText::Level => {
                 let title = strings.get(profession_title(calling));
                 let level = strings.get(0x91a);
-                format!("{level} {} ({title})", calling.level())
+                format_text(
+                    &mut label,
+                    &mut scratch,
+                    format_args!("{level} {} ({title})", calling.level()),
+                );
             }
-        };
-        label.reborrow().map_unchanged(|label| &mut label.value).set_if_neq(value);
+        }
     }
 }
 
@@ -883,25 +901,22 @@ fn draw_retail_labels(
     mut labels: Query<(Ref<RetailLabel>, &mut BitmapText)>,
 ) {
     for (label, mut text) in &mut labels {
-        let value = strings.get(label.0);
-        if text.value != value {
-            text.value = value.to_owned();
-        }
+        set_text(&mut text, strings.get(label.0));
     }
 }
 
 fn draw_gold(
     party: Single<Ref<PartyInventory>>,
     mut labels: Query<(Ref<GoldLabel>, &mut BitmapText)>,
+    mut scratch: Local<String>,
 ) {
     if !party.is_changed() && !labels.iter().any(|(label, _)| label.is_added()) {
         return;
     }
-    let value = format_gold(party.gold);
+    scratch.clear();
+    format_gold(&mut scratch, u64::from(party.gold));
     for (_, mut label) in &mut labels {
-        if label.value != value {
-            label.value = value.clone();
-        }
+        set_text(&mut label, &scratch);
     }
 }
 
@@ -926,14 +941,11 @@ fn draw_cells(
         (With<CellCount>, Without<CellImage>, Without<CellPart>),
     >,
     mut decorations: Query<(&CellPart, &mut Visibility), (Without<CellImage>, Without<CellCount>)>,
+    mut scratch: Local<String>,
 ) {
     let (users, attributes, skills) = members.get(screen.member).unwrap();
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
-    let pack = held.pack(screen.member);
-    let mut worn = enum_map::EnumMap::<EquipSlot, Option<Entity>>::default();
-    for (slot, item) in held.wearing(screen.member) {
-        worn[slot].get_or_insert(item);
-    }
+    let (pack, worn) = held.slots(screen.member);
     let pool = held.pool(*party);
     for (&cell, children) in &cells {
         let item = match cell {
@@ -944,7 +956,7 @@ fn draw_cells(
         let details = item.and_then(|i| held.details(i));
         let definition = details.map(|(definition, ..)| definition);
         let grid = !matches!(cell, Cell::Slot(_));
-        let mut count = details
+        let count = details
             .and_then(|(d, known, count, charges)| count_label(known, count, charges, d.quantity));
         for child in children.iter() {
             if let Ok((part, mut visible)) = decorations.get_mut(child) {
@@ -960,17 +972,16 @@ fn draw_cells(
             } else if let Ok((mut icon, mut visible)) = icons.get_mut(child) {
                 visible.set_if_neq(visible_if(definition.is_some()));
                 if let Some(definition) = definition {
-                    show_sheet(
-                        &mut icon,
-                        &assets,
-                        crate::content::paths::retail(&definition.image),
-                    );
+                    show_retail_sheet(&mut icon, &assets, &definition.image);
                 }
             } else if let Ok((mut label, mut visible)) = counts.get_mut(child) {
                 visible.set_if_neq(visible_if(count.is_some()));
-                let value = count.take().unwrap_or_default();
-                if label.value != value {
-                    label.value = value;
+                match count {
+                    Some(Ok(count)) => {
+                        format_text(&mut label, &mut scratch, format_args!("{count}"))
+                    }
+                    Some(Err(unknown)) => set_text(&mut label, unknown),
+                    None => set_text(&mut label, ""),
                 }
             }
         }
@@ -1166,14 +1177,13 @@ impl Plugin for InventoryPlugin {
 }
 
 /// Gold with thousands separated by commas.
-fn format_gold(gold: impl std::fmt::Display) -> String {
-    let digits = gold.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
+fn format_gold(out: &mut String, gold: u64) {
+    use std::fmt::Write as _;
+    let place = 1000;
+    if gold >= place {
+        format_gold(out, gold / place);
+        write!(out, ",{:03}", gold % place).expect("writing to a string");
+    } else {
+        write!(out, "{gold}").expect("writing to a string");
     }
-    out
 }

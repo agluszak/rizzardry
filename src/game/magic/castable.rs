@@ -34,6 +34,13 @@ impl Source {
     }
 }
 
+pub(crate) type CastingItem<'a> = (
+    &'a crate::content::items::ItemDefinition,
+    crate::game::items::Known,
+    Option<u16>,
+    Option<u16>,
+);
+
 #[derive(SystemParam)]
 pub struct SpellSources<'w, 's> {
     items: crate::game::items::Items<'w, 's>,
@@ -48,13 +55,13 @@ impl SpellSources<'_, '_> {
     pub(crate) fn resolve(
         &self,
         source: Source,
-    ) -> Option<(&SpellDefinition, Option<&crate::content::items::ItemDefinition>)> {
+    ) -> Option<(&SpellDefinition, Option<CastingItem<'_>>)> {
         let content = self.content.as_ref()?;
         let (id, item) = match source {
             Source::Learned(id) | Source::Monster(id) => (id, None),
             Source::Item(item) => {
-                let item = self.items.casts(item)?;
-                (item.spell?.spell, Some(item))
+                let item = self.items.details(item)?;
+                (item.0.spell?.spell, Some(item))
             }
         };
         Some((content.spells.get(id)?, item))

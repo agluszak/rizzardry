@@ -159,7 +159,7 @@ impl Means<'_, '_> {
         choice: MagicChoice,
         (spell, has_rules): (&SpellDefinition, bool),
         context: UseContext,
-        item: Option<&ItemDefinition>,
+        item: Option<crate::game::magic::castable::CastingItem<'_>>,
     ) -> Result<Option<u32>, Refusal> {
         let source = choice.castable;
         let kind =
@@ -230,25 +230,31 @@ impl Means<'_, '_> {
     fn item_refusal(
         &self,
         caster: Entity,
-        (item, casts): (Entity, Option<&ItemDefinition>),
+        (item, casts): (Entity, Option<crate::game::magic::castable::CastingItem<'_>>),
         context: UseContext,
         silenced: bool,
     ) -> Result<(), Refusal> {
         let held = &self.held;
         let pooled = held.pooled(item);
-        let there = (pooled || held.bearer(item) == Some(caster)) && held.id(item).is_some();
+        let carried = held.carried_at(item);
+        let owns_it = pooled || carried.is_some_and(|(bearer, _)| bearer == caster);
+        let there = owns_it && casts.is_some();
         let casts = casts.filter(|_| there);
         if pooled && context == UseContext::Combat {
             return Err(Refusal::CannotUse);
         }
-        if silenced && (!there || casts.is_some_and(|item| item.use_type == UseType::Instrument)) {
+        if silenced
+            && (!there || casts.is_some_and(|(item, ..)| item.use_type == UseType::Instrument))
+        {
             return Err(Refusal::Silenced);
         }
         if !there {
             return Err(Refusal::NoItem);
         }
-        let casts = casts.ok_or(Refusal::CannotUse)?;
-        let worn = held.slot(item).is_some_and(|slot| slot.is_active());
+        let (casts, _, _, charges) = casts.ok_or(Refusal::CannotUse)?;
+        let worn = carried.is_some_and(
+            |(_, at)| matches!(at, crate::game::items::CarriedAt::Worn(slot) if slot.is_active()),
+        );
         let admissible = self.users.get(caster).is_ok_and(|(user, attributes, skills)| {
             may::activates(casts, worn, user, attributes, skills)
         });
@@ -258,7 +264,7 @@ impl Means<'_, '_> {
         {
             return Err(Refusal::CannotUse);
         }
-        if held.charges(item) == Some(0) { Err(Refusal::NoCharges) } else { Ok(()) }
+        if charges == Some(0) { Err(Refusal::NoCharges) } else { Ok(()) }
     }
 
     /// Its power and how it goes off (section 3).

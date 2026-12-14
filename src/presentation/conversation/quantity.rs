@@ -34,8 +34,7 @@ fn count(input: &EditableText) -> Option<u32> {
     if input.is_composing() {
         return None;
     }
-    let value = input.value();
-    let mut parts = value.into_iter();
+    let mut parts = input.value().into_iter();
     let a = parts.next()?;
     let b = parts.next()?;
     if b.is_empty() {
@@ -301,7 +300,9 @@ pub(super) fn sync(
     purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
     market: trade::Pricing,
     mut labels: Query<(&mut BitmapText, &Figure)>,
+    mut scratch: Local<String>,
 ) {
+    use crate::presentation::screen_art::format_text;
     for (panel, d, parent) in &drafts {
         let talk = views
             .0
@@ -316,19 +317,19 @@ pub(super) fn sync(
         let Ok(children) = children.get(panel) else { continue };
         let entered = inputs.get(d.input).ok().and_then(count);
         let terms = talk.trade_terms(&market, d.source).ok();
-        let split = entered.and_then(|n| terms.as_ref()?.quote(n).ok());
+        let split = entered.and_then(|n| Some((n, terms.as_ref()?.price(n).ok()?)));
         let shown = if entered == Some(1) {
             split
         } else {
-            split.or_else(|| terms.as_ref()?.quote(1).ok())
+            split.or_else(|| Some((1, terms.as_ref()?.price(1).ok()?)))
         };
+        let buying = matches!(d.source, TradeSource::Stock(_));
         for &button in children {
             let Ok((kind, disabled)) = buttons.get(button) else { continue };
             let enabled = match kind {
                 Control::Cancel => true,
-                Control::Accept => split.is_some_and(|offer| {
-                    !matches!(d.source, TradeSource::Stock(_))
-                        || purse.as_ref().is_some_and(|p| p.gold >= offer.gold)
+                Control::Accept => split.is_some_and(|(_, price)| {
+                    !buying || purse.as_ref().is_some_and(|p| p.gold >= price)
                 }),
                 Control::Adjust(delta) if *delta < 0 => entered.is_some_and(|n| n > 1),
                 Control::Adjust(_) => {
@@ -338,23 +339,28 @@ pub(super) fn sync(
             };
             set_enabled(&mut commands, button, enabled, disabled);
         }
-        let (Some(offer), Some(terms)) = (shown, terms) else { continue };
-        let quantity = offer.quantity;
+        let (Some((quantity, price)), Some(terms)) = (shown, terms) else { continue };
         let remaining = terms.units - quantity;
         let remaining_price = terms.price(remaining).unwrap_or(0);
         let unit_weight = f64::from(terms.item.weight) / 10.;
         for &child in children {
             let Ok((mut text, figure)) = labels.get_mut(child) else { continue };
-            let value = match *figure {
-                Figure::Remaining => remaining.to_string(),
-                Figure::Price(left) => if left { remaining_price } else { offer.gold }.to_string(),
+            match *figure {
+                Figure::Remaining => {
+                    format_text(&mut text, &mut scratch, format_args!("{remaining}"))
+                }
+                Figure::Price(left) => {
+                    let gold = if left { remaining_price } else { price };
+                    format_text(&mut text, &mut scratch, format_args!("{gold}"));
+                }
                 Figure::Weight(left) => {
                     let count = if left { remaining } else { quantity };
-                    format!("{:.1}", unit_weight * f64::from(count))
+                    format_text(
+                        &mut text,
+                        &mut scratch,
+                        format_args!("{:.1}", unit_weight * f64::from(count)),
+                    );
                 }
-            };
-            if text.value != value {
-                text.value = value;
             }
         }
     }

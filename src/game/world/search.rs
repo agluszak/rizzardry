@@ -192,11 +192,12 @@ pub fn search_pulse(
         }
     }
     let Some((score, searcher)) = best else { return };
+    let reach = SEARCH_RADIUS.min(score as f32 * RANGE_PER_POINT);
     for (target, at) in &hidden {
         let to = at.translation();
-        let distance = from.distance(to);
-        let ahead = (to - from).with_y(0.0).dot(forward) > 0.0;
-        if distance >= SEARCH_RADIUS || distance >= score as f32 * RANGE_PER_POINT || !ahead {
+        let delta = to - from;
+        let ahead = delta.with_y(0.0).dot(forward) > 0.0;
+        if !ahead || delta.length() >= reach {
             continue;
         }
         if !obstacles.clear(from, to) {

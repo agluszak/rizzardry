@@ -412,6 +412,24 @@ impl Items<'_, '_> {
         self.carriers.get(member).into_iter().flat_map(Carries::iter)
     }
 
+    /// One traversal for consumers that need both sets of display slots.
+    pub(crate) fn slots(
+        &self,
+        member: Entity,
+    ) -> ([Option<Entity>; PACK_SLOTS], enum_map::EnumMap<EquipSlot, Option<Entity>>) {
+        let mut pack = [None; PACK_SLOTS];
+        let mut worn = enum_map::EnumMap::<EquipSlot, Option<Entity>>::default();
+        for item in self.possessions(member) {
+            match self.carried.get(item).expect("a carried item").at {
+                CarriedAt::Packed(slot) => pack[slot] = Some(item),
+                CarriedAt::Worn(slot) => {
+                    worn[slot].get_or_insert(item);
+                }
+            }
+        }
+        (pack, worn)
+    }
+
     /// Everything a member carries: what they wear, then their pack in order.
     pub fn carried(&self, member: Entity) -> impl Iterator<Item = Entity> + '_ {
         let worn = self.wearing(member).map(|(_, item)| item);
@@ -580,6 +598,14 @@ impl Items<'_, '_> {
         ))
     }
 
+    pub(crate) fn definition_and_count(
+        &self,
+        item: Entity,
+    ) -> Option<(&ItemDefinition, Option<u16>)> {
+        let (&Item(id), count, ..) = self.items.get(item).ok()?;
+        Some((self.definition_for(id)?, count.map(|count| count.of)))
+    }
+
     pub(crate) fn details(
         &self,
         item: Entity,
@@ -591,11 +617,6 @@ impl Items<'_, '_> {
             count.map(|count| count.of),
             charges.map(|charges| charges.left),
         ))
-    }
-
-    pub(crate) fn label_parts(&self, item: Entity) -> Option<(Known, Option<u16>, Option<u16>)> {
-        let (_, count, charges, known) = self.items.get(item).ok()?;
-        Some((*known, count.map(|count| count.of), charges.map(|charges| charges.left)))
     }
 
     /// Whether two are stacks of the same thing, which meet by joining (if

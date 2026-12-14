@@ -1,5 +1,5 @@
 //! Retail character statistics and skills review pages.
-use super::super::screen_art::{BitmapText, Picture, PictureCrop};
+use super::super::screen_art::{BitmapText, Picture, PictureCrop, format_text, set_text};
 use super::{InventoryArt, InventoryScreen, absolute};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::EquipClass;
@@ -382,6 +382,17 @@ fn words(value: impl std::fmt::Debug) -> String {
     }
     result
 }
+fn condition_heading(prefix: &str, name: &str) -> String {
+    // Trim only the outer edges of the joined heading, just as retail displays it.
+    if prefix.trim().is_empty() {
+        name.trim().to_owned()
+    } else if name.trim().is_empty() {
+        prefix.trim().to_owned()
+    } else {
+        format!("{} {}", prefix.trim_start(), name.trim_end())
+    }
+}
+
 pub(super) fn show_pages(
     selected: Single<&SelectedTab, With<PageTabs>>,
     buttons: Query<&PageButton>,
@@ -422,7 +433,9 @@ pub(super) fn refresh(
     strings: crate::presentation::screen_art::GameStrings,
     mut fields: Query<(&Field, &mut BitmapText)>,
     mut info_background: Query<&mut Picture, With<InfoBackground>>,
+    mut scratch: Local<String>,
 ) -> Result {
+    use std::borrow::Cow;
     let member = screen.member;
     let ((calling, usable), vitals, ailing, attributes, skills) = characters.get(member).unwrap();
 
@@ -466,25 +479,28 @@ pub(super) fn refresh(
                 0
             };
             let cursed = curses.get(item).is_ok_and(|curse| !curse.released);
-            let beneficial = definition.hit_bonus > 0
-                || armour > 0
-                || definition.resistance_bonus.values().any(|&value| value > 0);
-            let detrimental = definition.hit_bonus < 0
-                || armour < 0
-                || cursed
-                || definition.resistance_bonus.values().any(|&value| value < 0);
+            let mut beneficial = definition.hit_bonus > 0 || armour > 0;
+            let mut detrimental = definition.hit_bonus < 0 || armour < 0 || cursed;
+            for &value in definition.resistance_bonus.values() {
+                beneficial |= value > 0;
+                detrimental |= value < 0;
+                if beneficial && detrimental {
+                    break;
+                }
+            }
             if !(beneficial || detrimental)
                 || (effect_filter == EffectFilter::Beneficial && !beneficial)
                 || (effect_filter == EffectFilter::Detrimental && !detrimental)
             {
                 continue;
             }
-            effects.push((definition.name.clone(), true));
+            effects.push((Cow::Borrowed(definition.name.as_str()), true));
             if definition.hit_bonus != 0 {
-                effects.push((format!("{} {:+}", string(0x8b7), definition.hit_bonus), false));
+                effects
+                    .push((format!("{} {:+}", string(0x8b7), definition.hit_bonus).into(), false));
             }
             if armour != 0 {
-                effects.push((format!("{} {:+}", string(0x8df), armour), false));
+                effects.push((format!("{} {:+}", string(0x8df), armour).into(), false));
             }
             for (realm, &bonus) in definition.resistance_bonus.iter() {
                 if bonus != 0 {
@@ -494,21 +510,22 @@ pub(super) fn refresh(
                             string(0x30b + realm as usize),
                             string(0x8e0),
                             bonus
-                        ),
+                        )
+                        .into(),
                         false,
                     ));
                 }
             }
             if cursed {
-                effects.push((string(0x8e1).to_owned(), false));
+                effects.push((Cow::Borrowed(string(0x8e1)), false));
             }
-            effects.push((String::new(), false));
+            effects.push((Cow::Borrowed(""), false));
         }
     } else if effect_filter != EffectFilter::Beneficial {
         if vitals.is_dead() {
-            effects.push((format!("{} {}", string(0x8d1), string(0x390)).trim().to_owned(), true));
-            effects.push((string(0x8d2).to_owned(), false));
-            effects.push((String::new(), false));
+            effects.push((condition_heading(string(0x8d1), string(0x390)).into(), true));
+            effects.push((Cow::Borrowed(string(0x8d2)), false));
+            effects.push((Cow::Borrowed(""), false));
         } else {
             let mut conditions: Vec<_> = ailing.iter().collect();
             conditions.sort_unstable_by_key(|(condition, _)| std::cmp::Reverse(*condition));
@@ -520,22 +537,28 @@ pub(super) fn refresh(
                     _ => 0x348 + ordinal * 4,
                 };
                 let name = string(name_id);
-                let name = if name.is_empty() { words(condition) } else { name.to_owned() };
-                effects.push((format!("{} {}", string(0x8d1), name).trim().to_owned(), true));
+                let fallback;
+                let name = if name.is_empty() {
+                    fallback = words(condition);
+                    &fallback
+                } else {
+                    name
+                };
+                effects.push((condition_heading(string(0x8d1), name).into(), true));
                 if matches!(lasting, crate::game::characters::Lasting::Indefinite) {
-                    effects.push((string(0x8d2).to_owned(), false));
+                    effects.push((Cow::Borrowed(string(0x8d2)), false));
                 }
-                effects.push((String::new(), false));
+                effects.push((Cow::Borrowed(""), false));
             }
         }
     }
     if effect_filter != EffectFilter::Detrimental && !show_items {
         let shared = party.as_ref().into_iter().flat_map(|party| laid.listed(**party));
         for (effect, turns) in laid.listed(screen.member).chain(shared) {
-            effects.push((spell_catalog[effect.spell].name.clone(), true));
+            effects.push((Cow::Borrowed(spell_catalog[effect.spell].name.as_str()), true));
             let turns = turns.unwrap_or(0);
-            effects.push((format!("Power {} · {} turns", effect.power, turns), false));
-            effects.push((String::new(), false));
+            effects.push((format!("Power {} · {} turns", effect.power, turns).into(), false));
+            effects.push((Cow::Borrowed(""), false));
         }
     }
     let maximum = effects.len().max(17) - 17;
@@ -556,9 +579,7 @@ pub(super) fn refresh(
             _ => None,
         };
         let palette = match *field {
-            Field::Effect(_) if effect.is_some_and(|(_, heading)| *heading) => {
-                Some(art.green.clone())
-            }
+            Field::Effect(_) if effect.is_some_and(|(_, heading)| *heading) => Some(&art.green),
             Field::SkillName(skill) => {
                 let active = usable.0.contains(skill);
                 let level = skills[skill];
@@ -576,72 +597,60 @@ pub(super) fn refresh(
                         best[skill] <= level
                     });
                 match (best, active) {
-                    (true, true) => Some(art.yellow.clone()),
-                    (true, false) => Some(art.beige.clone()),
-                    (false, false) => Some(art.gray.clone()),
+                    (true, true) => Some(&art.yellow),
+                    (true, false) => Some(&art.beige),
+                    (false, false) => Some(&art.gray),
                     (false, true) => None,
                 }
             }
             _ => None,
         };
-        if text.palette != palette {
-            text.palette = palette;
+        if text.palette.as_ref() != palette {
+            text.palette = palette.cloned();
         }
-        let value = match *field {
-            Field::String(id) => {
-                let value = string(id);
-                if text.value != value {
-                    text.value = value.to_owned();
-                }
-                continue;
-            }
+        let mut number = |value: u32| {
+            format_text(&mut text, &mut scratch, format_args!("{value}"));
+        };
+        match *field {
+            Field::String(id) => set_text(&mut text, string(id)),
             Field::InfoString(combat, armour) => {
-                let value = (if armour_view { armour } else { combat }).map_or("", string);
-                if text.value != value {
-                    text.value = value.to_owned();
-                }
-                continue;
+                set_text(&mut text, (if armour_view { armour } else { combat }).map_or("", string));
             }
-            Field::Attribute(attribute) => attributes[attribute].to_string(),
-            Field::Kills => tally.kills.to_string(),
-            Field::Deaths => tally.deaths.to_string(),
-            Field::Skill(skill) => skills[skill].to_string(),
+            Field::Attribute(attribute) => number(attributes[attribute]),
+            Field::Kills => number(tally.kills),
+            Field::Deaths => number(tally.deaths),
+            Field::Skill(skill) => number(skills[skill]),
             Field::SkillName(skill) => {
-                let value = string(crate::content::ui::SKILL_NAMES + skill as usize);
-                if text.value != value {
-                    text.value = value.to_owned();
-                }
-                continue;
+                set_text(&mut text, string(crate::content::ui::SKILL_NAMES + skill as usize))
             }
             Field::Bonus => {
-                format!(
-                    "{} {}",
-                    string(
-                        crate::content::ui::SKILL_NAMES
-                            + calling.profession.row().bonus_skill as usize
+                format_text(
+                    &mut text,
+                    &mut scratch,
+                    format_args!(
+                        "{} {}",
+                        string(
+                            crate::content::ui::SKILL_NAMES
+                                + calling.profession.row().bonus_skill as usize
+                        ),
+                        string(0x8c5)
                     ),
-                    string(0x8c5)
-                )
+                );
             }
-            Field::Effect(_) => {
-                let value = effect.map_or("", |(value, _)| value.as_str());
-                if text.value != value {
-                    text.value = value.to_owned();
-                }
-                continue;
-            }
-            Field::HandName(_) if armour_view => String::new(),
-            Field::HandName(left) => string(match (unarmed, left) {
-                (true, true) => 0x8b5,
-                (true, false) => 0x8b4,
-                (false, true) => 0x8b2,
-                (false, false) => 0x8b3,
-            })
-            .to_owned(),
-            Field::CombatValue(_) if armour_view => String::new(),
+            Field::Effect(_) => set_text(&mut text, effect.map_or("", |(value, _)| value.as_ref())),
+            Field::HandName(_) | Field::CombatValue(_) if armour_view => set_text(&mut text, ""),
+            Field::HandName(left) => set_text(
+                &mut text,
+                string(match (unarmed, left) {
+                    (true, true) => 0x8b5,
+                    (true, false) => 0x8b4,
+                    (false, true) => 0x8b2,
+                    (false, false) => 0x8b3,
+                }),
+            ),
             Field::CombatValue(index) => {
                 if unidentified && index != 8 {
-                    "?".to_owned()
+                    set_text(&mut text, "?");
                 } else {
                     match index {
                         1 => {
@@ -649,24 +658,33 @@ pub(super) fn refresh(
                             let min = dice.base + dice.count;
                             let max = dice.base + dice.count * dice.sides;
                             let scale = 100 + hand.damage;
-                            format!(
-                                "{}-{}",
-                                ((min * scale + 50) / 100).max(1),
-                                ((max * scale + 50) / 100).max(1)
-                            )
+                            format_text(
+                                &mut text,
+                                &mut scratch,
+                                format_args!(
+                                    "{}-{}",
+                                    ((min * scale + 50) / 100).max(1),
+                                    ((max * scale + 50) / 100).max(1)
+                                ),
+                            );
                         }
-                        3 => hand.attacks.to_string(),
-                        4 => hand.swings.most.to_string(),
-                        5 => format!("{:+}", hand.to_hit),
-                        7 => format!("{:+}%", hand.damage),
-                        8 => (attacks.0 + hand.initiative).to_string(),
-                        _ => String::new(),
+                        3 => number(hand.attacks),
+                        4 => number(hand.swings.most),
+                        5 => {
+                            format_text(&mut text, &mut scratch, format_args!("{:+}", hand.to_hit))
+                        }
+                        7 => {
+                            format_text(&mut text, &mut scratch, format_args!("{:+}%", hand.damage))
+                        }
+                        8 => format_text(
+                            &mut text,
+                            &mut scratch,
+                            format_args!("{}", attacks.0 + hand.initiative),
+                        ),
+                        _ => set_text(&mut text, ""),
                     }
                 }
             }
-        };
-        if text.value != value {
-            text.value = value;
         }
     }
     for mut picture in &mut info_background {

@@ -85,6 +85,7 @@ pub fn cast(
         return;
     }
     // In a fight a potion or food is taken by its user: it is at them.
+    let item_def = item_def.map(|(definition, ..)| definition);
     let by_user = item_def.is_some_and(|casts| {
         matches!(casts.use_type, UseType::Potion | UseType::Food) && context == UseContext::Combat
     });
