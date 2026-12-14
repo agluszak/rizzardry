@@ -85,11 +85,10 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     let assets = world.resource::<AssetServer>().clone();
     let font = assets.load::<SpriteSheet>("retail://data/fonts/wiz_text_font.sti");
     let sheet = assets.load::<SpriteSheet>("retail://data/dialogs/popup_splititem.sti");
-    let description = world
-        .resource::<Assets<SpriteSheet>>()
-        .get(&font)
-        .map_or(description.as_str(), |font| font.fitting_prefix(&description, 169))
-        .to_owned();
+    let mut description = description;
+    if let Some(font) = world.resource::<Assets<SpriteSheet>>().get(&font) {
+        description.truncate(font.fitting_prefix(&description, 169).len());
+    }
     let previous_focus = world.resource::<InputFocus>().get();
     let overlay = world
         .spawn((
@@ -111,18 +110,28 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
     }
     let buying = matches!(q.offer.source, TradeSource::Stock(_));
     for (value, x, y, width) in [
-        (&*name, 72., 15., 226.),
-        ("Type", 72., 35., 53.),
-        (&*description, 129., 35., 169.),
-        ("Weight", 72., 53., 53.),
-        ("Value", 187., 53., 53.),
-        ("Weight", 72., 131., 53.),
-        ("Value", 187., 131., 53.),
-        (if buying { "Items in Stock" } else { "Items To Keep" }, 72., 73., 110.),
-        (if buying { "Items to Buy" } else { "Items to Sell" }, 72., 111., 110.),
+        (std::borrow::Cow::Owned(name), 72., 15., 226.),
+        (std::borrow::Cow::Borrowed("Type"), 72., 35., 53.),
+        (std::borrow::Cow::Owned(description), 129., 35., 169.),
+        (std::borrow::Cow::Borrowed("Weight"), 72., 53., 53.),
+        (std::borrow::Cow::Borrowed("Value"), 187., 53., 53.),
+        (std::borrow::Cow::Borrowed("Weight"), 72., 131., 53.),
+        (std::borrow::Cow::Borrowed("Value"), 187., 131., 53.),
+        (
+            std::borrow::Cow::Borrowed(if buying { "Items in Stock" } else { "Items To Keep" }),
+            72.,
+            73.,
+            110.,
+        ),
+        (
+            std::borrow::Cow::Borrowed(if buying { "Items to Buy" } else { "Items to Sell" }),
+            72.,
+            111.,
+            110.,
+        ),
     ] {
         let text = BitmapText {
-            value: value.to_owned(),
+            value: value.into_owned(),
             ..BitmapText::centred(font.clone(), Vec2::new(x, y), width)
         };
         world.spawn((text, ChildOf(panel), ZIndex(1)));
@@ -171,21 +180,22 @@ pub(super) fn open(world: &mut World, view: Entity, canvas: Entity) {
         ))
         .id();
     world.entity_mut(panel).insert(Draft { source: q.offer.source, input });
+    let confirmation = assets.load("retail://data/dialogs/popup_confirmationbuttons.sti");
     for (at, first, control) in [
         (Vec2::new(217., 90.), 9, Control::Adjust(-1)),
         (Vec2::new(190., 90.), 4, Control::Adjust(1)),
         (Vec2::new(237., 149.), 0, Control::Accept),
         (Vec2::new(273., 149.), 5, Control::Cancel),
     ] {
-        let path = match control {
-            Control::Adjust(_) => "popup_splititem",
-            _ => "popup_confirmationbuttons",
+        let art = match control {
+            Control::Adjust(_) => &sheet,
+            _ => &confirmation,
         };
         world
             .spawn((
                 control,
                 crate::presentation::retail_controls::button_art(
-                    assets.load(format!("retail://data/dialogs/{path}.sti")),
+                    art.clone(),
                     at,
                     ControlSkin::new(first, first + 1, first + 4, first + 2, first + 3),
                 ),

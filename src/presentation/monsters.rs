@@ -156,22 +156,31 @@ pub fn animate_monsters(
     mut roots: Query<(&mut MonsterPlayback, &Children)>,
     mut cycles: Query<(&ModelCycle, &mut MorphWeights, &mut Visibility)>,
 ) {
+    let delta = time.delta();
+    let model_assets_changed = models.is_changed();
     for ((actor, vitals, asked), visual, velocity, roots_of_actor) in &actors {
         let mut built = roots.iter_many_mut(roots_of_actor.iter()).matched();
         let Some((mut playback, children)) = built.fetch_next() else { continue };
         let Some(model) = models.get(&visual.0) else { continue };
         // What the game asked for, unless the actor has died or its model
         // has no such cycle, which is over as soon as asked.
-        let asked = asked.filter(|_| !vitals.is_dead()).map(|cycle| cycle.name.as_str());
-        if asked.is_some_and(|asked| !model.cycles.contains_key(asked)) {
+        let requested = asked.filter(|_| !vitals.is_dead()).map(|cycle| cycle.name.as_str());
+        let asked = requested.and_then(|name| model.cycles.get(name).map(|cycle| (name, cycle)));
+        if requested.is_some() && asked.is_none() {
             commands.trigger(Played { body: actor });
         }
-        let asked = asked.filter(|asked| model.cycles.contains_key(*asked));
-        let wanted = asked.unwrap_or_else(|| wanted_cycle(vitals, velocity));
+        let wanted = asked.map_or_else(|| wanted_cycle(vitals, velocity), |(name, _)| name);
         let once = wanted == DIE || asked.is_some();
         let current = playback.playing.as_ref().is_some_and(|(playing, _)| playing == wanted);
-        let name = if model.cycles.contains_key(wanted) { wanted } else { "IDLE" };
-        let Some(cycle) = model.cycles.get(name) else { continue };
+        let Some((name, cycle)) = asked.or_else(|| {
+            model
+                .cycles
+                .get(wanted)
+                .map(|cycle| (wanted, cycle))
+                .or_else(|| model.cycles.get("IDLE").map(|cycle| ("IDLE", cycle)))
+        }) else {
+            continue;
+        };
         // The previous tick already applied a completed one-shot's final pose.
         // Derive this from its clock rather than storing another completion flag.
         if current
@@ -185,6 +194,9 @@ pub fn animate_monsters(
             }
             continue;
         }
+        if current && delta.is_zero() && !model_assets_changed && !playback.is_added() {
+            continue;
+        }
         if !current {
             // The first cycle starts part-way in.
             let mut played = Stopwatch::new();
@@ -195,7 +207,7 @@ pub fn animate_monsters(
         }
         let Some((_, played)) = &mut playback.playing else { continue };
         let frames = cycle.frame_count as f32;
-        let elapsed = played.tick(time.delta()).elapsed_secs() * cycle.frames_per_second;
+        let elapsed = played.tick(delta).elapsed_secs() * cycle.frames_per_second;
         let frame = if once { elapsed.min(frames - 1.0) } else { elapsed % frames };
         for child in children.iter() {
             let Ok((cycle_name, mut weights, mut visibility)) = cycles.get_mut(child) else {

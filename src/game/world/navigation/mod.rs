@@ -144,12 +144,11 @@ pub fn float_height(speed: f32) -> f32 {
 /// the level has navmeshes, its Landmass agent.
 pub fn insert_walker(
     entity: &mut EntityCommands,
-    (feet, yaw): (Vec3, f32),
+    (position, rotation, float_height): (Vec3, Quat, f32),
     (radius, speed): (f32, f32),
     navigation: &LevelNavigation,
     configs: &mut Assets<WalkerMotionConfig>,
 ) {
-    let float_height = float_height(speed);
     let config = configs.add(WalkerMotionConfig {
         basis: bevy_tnua::builtins::TnuaBuiltinWalkConfig {
             speed,
@@ -160,8 +159,8 @@ pub fn insert_walker(
     });
     entity.insert((
         RigidBody::Dynamic,
-        Position(feet + Vec3::Y * float_height),
-        Rotation(Quat::from_rotation_y(yaw)),
+        Position(position),
+        Rotation(rotation),
         Collider::cylinder(radius, 2.0 * HALF_HEIGHT),
         LockedAxes::ROTATION_LOCKED,
         TnuaController::<WalkerMotion>::default(),

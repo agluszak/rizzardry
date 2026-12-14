@@ -421,17 +421,19 @@ pub(super) fn play_device_remarks(
         busy |= !clips.is_empty();
     }
     let talking = !conversations.is_empty();
+    let traveling = !entering.is_empty();
+    let delta = time.delta();
     for (entity, mut remark) in &mut pending {
         let actor = remark.actor;
         let member = members
             .get(actor)
             .ok()
-            .filter(|_| entering.is_empty() && roster.as_ref().is_some_and(|r| r.contains(&actor)));
+            .filter(|_| !traveling && roster.as_ref().is_some_and(|r| r.contains(&actor)));
         let Some((conditions, identity, birth)) = member else {
             commands.entity(entity).despawn();
             continue;
         };
-        if !remark.delay.tick(time.delta()).is_finished() {
+        if !remark.delay.tick(delta).is_finished() {
             continue;
         }
         if busy || (talking && !remark.dialogue) {
@@ -445,12 +447,12 @@ pub(super) fn play_device_remarks(
         } else {
             remark.requested
         };
-        let npc = people.id(actor);
-        let stem = npc.map_or_else(
-            || pc_voice_stem(birth.gender, identity.personality, identity.voice),
-            |id| catalogs.npcs[id].party_voice_stem(),
-        );
         if remark.audio.as_ref().is_none_or(|(loaded, _)| *loaded != event) {
+            let npc = people.id(actor);
+            let stem = npc.map_or_else(
+                || pc_voice_stem(birth.gender, identity.personality, identity.voice),
+                |id| catalogs.npcs[id].party_voice_stem(),
+            );
             remark.audio = Some((event, assets.load(pc_voice_path(&stem, event))));
             remark.quotes = (npc.is_none() && event == NOTABLE_KILL)
                 .then(|| assets.load(format!("retail://data/quotes/pcs/{stem}.msg")));

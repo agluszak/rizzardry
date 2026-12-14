@@ -150,10 +150,10 @@ impl MonsterBodies {
         species: u32,
         kind: &crate::content::species::Species,
         assets: &AssetServer,
-    ) {
+    ) -> &Handle<MonsterBody> {
         self.0
             .entry(species)
-            .or_insert_with(|| assets.load(crate::content::paths::monster(&kind.model)));
+            .or_insert_with(|| assets.load(crate::content::paths::monster(&kind.model)))
     }
 
     /// The bodies of every species a level may bring into play, loading any
@@ -166,11 +166,14 @@ impl MonsterBodies {
         species: &MonsterCatalog,
         assets: &AssetServer,
     ) -> Self {
+        let mut seen = std::collections::HashSet::new();
         let encountered = geometry
             .encounters
             .generators
             .iter()
-            .filter_map(|generator| generator.table.map(|table| &geometry.encounters.tables[table]))
+            .filter_map(|generator| generator.table)
+            .filter(|&table| seen.insert(table))
+            .map(|table| &geometry.encounters.tables[table])
             .flat_map(|table| table_species(table, species));
         let placed = geometry.monsters.iter().map(|placed| placed.species);
         let mut bodies = Self::default();
@@ -302,11 +305,10 @@ fn embody(
     (group, kind): (Option<Entity>, &crate::content::species::Species),
     (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
 ) {
-    entity.insert((
-        Transform::from_translation(feet + Vec3::Y * super::navigation::float_height(speed))
-            .with_rotation(Quat::from_rotation_y(yaw)),
-        LevelOwned(root),
-    ));
+    let height = super::navigation::float_height(speed);
+    let centre = feet + Vec3::Y * height;
+    let rotation = Quat::from_rotation_y(yaw);
+    entity.insert((Transform::from_translation(centre).with_rotation(rotation), LevelOwned(root)));
     if let Some(group) = group {
         entity.insert(GroupMember(group));
     }
@@ -324,7 +326,13 @@ fn embody(
         entity.insert(Untargetable);
     }
     if speed > 0.0 {
-        super::navigation::insert_walker(entity, (feet, yaw), (radius, speed), navigation, configs);
+        super::navigation::insert_walker(
+            entity,
+            (centre, rotation, height),
+            (radius, speed),
+            navigation,
+            configs,
+        );
     }
 }
 
@@ -495,13 +503,15 @@ pub fn come(
             commands.entity(request).despawn();
             continue;
         };
-        handles.request(arrival.species, kind, &server);
-        let Some(shape) = handles.get(arrival.species, &bodies) else { continue };
+        let Some(shape) = bodies.get(handles.request(arrival.species, kind, &server)) else {
+            continue;
+        };
         let facing = arrival.faces.as_deref().and_then(|spot| definition.spot(spot));
         let yaw = facing.map_or(0.0, |at| crate::game::party::body::yaw_toward(at - feet));
+        let from = feet + arrival.shift;
         let members = (0..arrival.count.min(9)).map(|_| Newborn {
             script: arrival.script.clone(),
-            ..Newborn::rolled(arrival.species, (feet + arrival.shift, yaw), (kind, shape), &mut rng)
+            ..Newborn::rolled(arrival.species, (from, yaw), (kind, shape), &mut rng)
         });
         let set = super::hostility::SetStance { stance: arrival.stance, at: clock.ms };
         spawn_group(

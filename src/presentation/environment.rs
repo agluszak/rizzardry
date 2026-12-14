@@ -106,7 +106,6 @@ pub fn apply_environment(
     camera: Single<(Entity, &mut Projection, Option<&AppliedEnvironment>), With<PartyCamera>>,
     mut commands: Commands,
 ) {
-    let Some(level_geometry) = geometry.get(&level.0) else { return };
     let (camera, mut projection, applied) = camera.into_inner();
     let phase = clock.phase();
     if applied.is_some_and(|applied| applied.0 == level.0.id() && applied.1 == phase)
@@ -115,6 +114,7 @@ pub fn apply_environment(
     {
         return;
     }
+    let Some(level_geometry) = geometry.get(&level.0) else { return };
     commands.entity(camera).insert(AppliedEnvironment(level.0.id(), phase));
     let Some(environment) = &level_geometry.environment else {
         commands.entity(camera).remove::<DistanceFog>();
@@ -122,14 +122,15 @@ pub fn apply_environment(
     };
 
     let fog = environment.fog_colours[phase as usize];
-    clear.0 = Color::srgb(fog.x, fog.y, fog.z);
+    let tint = Color::srgb(fog.x, fog.y, fog.z);
+    clear.0 = tint;
     let far = environment.view_distance;
     if let Some(perspective) = super::water_view::perspective_mut(&mut projection) {
         perspective.far = far;
     }
     if environment.fog_enabled {
         commands.entity(camera).insert(DistanceFog {
-            color: Color::srgb(fog.x, fog.y, fog.z),
+            color: tint,
             falloff: FogFalloff::Linear {
                 start: far * environment.fog_range.0,
                 end: far * environment.fog_range.1,
@@ -283,16 +284,13 @@ pub(super) fn light_models(
     // Lying items pulse green when hovered (retail: 30 steps at 50ms).
     let phase = (time.elapsed_secs() / 1.5).fract();
     let pulse = 0.25 + 0.75 * (1.0 - (2.0 * phase - 1.0).abs());
+    let changed = geometry.is_changed() || state.as_ref().is_some_and(|state| state.is_changed());
+    let step = 2.0 * time.delta_secs();
+    let hovered = hover.entity();
     for (entity, transform, mut sample, mut light) in &mut models {
         let at = transform.translation();
         let (target, fixed) = match sample.at {
-            Some((pos, sky, fixed))
-                if pos == at
-                    && !geometry.is_changed()
-                    && !state.as_ref().is_some_and(|s| s.is_changed()) =>
-            {
-                (sky, fixed)
-            }
+            Some((pos, sky, fixed)) if pos == at && !changed => (sky, fixed),
             _ => {
                 let target = if sunlit(&spatial, root, level, at) {
                     if sample.monster { 0.75 } else { 1.0 }
@@ -305,12 +303,11 @@ pub(super) fn light_models(
             }
         };
         let highlight = if sample.monster {
-            let step = 2.0 * time.delta_secs();
             sample.sky += (target - sample.sky).clamp(-step, step);
             Vec3::ZERO
         } else {
             sample.sky = target;
-            if hover.entity() == Some(entity) { Vec3::Y * pulse } else { Vec3::ZERO }
+            if hovered == Some(entity) { Vec3::Y * pulse } else { Vec3::ZERO }
         };
         light.set_if_neq(super::surfaces::ActorLight {
             sky: sky * sample.sky,
@@ -322,12 +319,12 @@ pub(super) fn light_models(
 /// own geometry. A level without one has no sunlight.
 fn sunlit(spatial: &SpatialQuery, level_entity: Entity, level: &LevelGeometry, at: Vec3) -> bool {
     level.lighting.sun.is_some_and(|sun| {
-        let Ok(direction) = Dir3::new(sun - at) else { return true };
+        let Ok((direction, distance)) = Dir3::new_and_length(sun - at) else { return true };
         spatial
             .cast_ray_predicate(
                 at,
                 direction,
-                at.distance(sun),
+                distance,
                 true,
                 &SpatialQueryFilter::default(),
                 &|hit| hit == level_entity,

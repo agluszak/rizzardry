@@ -508,10 +508,11 @@ impl Items<'_, '_> {
         Some(self.definition(item)?.identify_difficulty)
     }
 
-    pub fn flammable(&self, item: Entity) -> Option<EquipClass> {
-        let class = self.definition(item)?.class;
+    pub fn flammable(&self, item: Entity) -> Option<(EquipClass, u32)> {
+        let (id, units) = self.id_and_units(item)?;
+        let class = self.definition_for(id)?.class;
         matches!(class, EquipClass::Potion | EquipClass::Scroll | EquipClass::Spellbook)
-            .then_some(class)
+            .then_some((class, units))
     }
 
     /// What the party knows of an item.

@@ -48,16 +48,36 @@ pub(super) fn hand_art(
     }
 }
 
+pub(super) fn condition_word(condition: crate::game::characters::Condition) -> &'static str {
+    use crate::game::characters::Condition::*;
+    match condition {
+        Drained => "drained",
+        Diseased => "diseased",
+        Irritated => "irritated",
+        Nauseated => "nauseated",
+        Slowed => "slowed",
+        Afraid => "afraid",
+        Poisoned => "poisoned",
+        Silenced => "silenced",
+        Hexed => "hexed",
+        Infatuated => "infatuated",
+        Insane => "insane",
+        Blind => "blind",
+        Turncoat => "turncoat",
+        Webbed => "webbed",
+        Asleep => "asleep",
+        Paralyzed => "paralyzed",
+        Unconscious => "unconscious",
+        Missing => "missing",
+    }
+}
+
 /// The worst condition's icon name, `dead` for the dead.
 pub fn condition_icon(
     vitals: &Vitals,
     conditions: &crate::game::characters::Conditions,
-) -> Option<String> {
-    if vitals.is_dead() {
-        Some("dead".into())
-    } else {
-        conditions.worst().map(|c| format!("{c:?}").to_lowercase())
-    }
+) -> Option<&'static str> {
+    if vitals.is_dead() { Some("dead") } else { conditions.worst().map(condition_word) }
 }
 
 /// The dead's medium skull by race (retail `g_dead_portrait_catalog_ids`).

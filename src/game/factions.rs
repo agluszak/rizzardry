@@ -148,12 +148,16 @@ impl Factions {
     fn set_score(&mut self, index: usize, score: u8, now: u64) -> (Option<FactionNews>, bool) {
         let faction = index as i32;
         let standing = &mut self.0[index];
-        let before = std::mem::replace(&mut standing.score, score);
+        let before = standing.score;
+        if before == score {
+            return (None, false);
+        }
+        standing.score = score;
         let changed = Self::band_at(faction, Some(before)) != Self::band_at(faction, Some(score));
         if changed {
             standing.band_changed = now;
         }
-        ((score != before).then_some(FactionNews { faction, improved: score > before }), changed)
+        (Some(FactionNews { faction, improved: score > before }), changed)
     }
 }
 

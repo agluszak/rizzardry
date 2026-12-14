@@ -275,16 +275,23 @@ fn land_row(
                 spell.expect("the spell's own row")
             };
             let spell = definition.id;
-            let answers_slowing = answers_slowing(definition);
+            let row = definitions::row(definition);
+            let answers_slowing = row.is_some_and(|row| row.answers_slowing);
             let turns = if answers_slowing { conditions.hasted(magnitude) } else { magnitude };
             let dead = vitals.is_dead();
-            let laid = !dead && lay(&mut laying, victim, definition, turns, strength, &mut rng);
+            let laid =
+                !dead && lay(&mut laying, victim, (definition, row), turns, strength, &mut rng);
             let spent = answers_slowing && turns == 0 && magnitude > 0;
             if !dead && (laid || spent) { Effect::Enchanted { victim, spell } } else { nothing }
         }
         K::Burn if trained => {
-            let burnt = scorch(held.carried(victim), &held, magnitude, &mut rng, &mut commands);
-            report.effects.extend(burnt);
+            report.effects.extend(scorch(
+                held.carried(victim),
+                &held,
+                magnitude,
+                &mut rng,
+                &mut commands,
+            ));
             return Ok(Some(Outcome::Landed));
         }
         _ => return Ok(Some(Outcome::Missed)),
@@ -344,7 +351,14 @@ pub(super) fn lands_on_party(
             }
             K::SpellEnchant => {
                 let spell = own();
-                let laid = lay(&mut laying, party, spell, magnitude, strike.strength, &mut rng);
+                let laid = lay(
+                    &mut laying,
+                    party,
+                    (spell, definitions::row(spell)),
+                    magnitude,
+                    strike.strength,
+                    &mut rng,
+                );
                 report.effects.push(if laid {
                     Effect::Enchanted { victim, spell: spell.id }
                 } else {
@@ -353,8 +367,7 @@ pub(super) fn lands_on_party(
             }
             K::Burn => {
                 let pool = held.pool(party).iter().copied();
-                let burnt = scorch(pool, &held, magnitude, &mut rng, &mut commands);
-                report.effects.extend(burnt);
+                report.effects.extend(scorch(pool, &held, magnitude, &mut rng, &mut commands));
             }
             K::LoseGold => {
                 // A percent of the purse, at most all of it.
@@ -375,12 +388,12 @@ pub(super) fn lands_on_party(
 fn lay(
     laying: &mut Laying,
     bearer: Entity,
-    definition: &SpellDefinition,
+    (definition, row): (&SpellDefinition, Option<&definitions::SpellRow>),
     turns: u32,
     strength: Strength,
     rng: &mut GameRng,
 ) -> bool {
-    let absorbs = definitions::row(definition)
+    let absorbs = row
         .filter(|row| row.absorbs)
         .map(|_| applied::absorbs(rng, definition.dice, strength.power, strength.boost));
     let laid = Enchantment { spell: definition.id, power: strength.power, boost: strength.boost };
@@ -389,18 +402,18 @@ fn lay(
 
 /// Heat takes each potion, scroll or book among `items` at `chance` percent,
 /// each of a stack on its own; what it took is lost, and told of by class.
-fn scorch(
-    items: impl IntoIterator<Item = Entity>,
+fn scorch<I: IntoIterator<Item = Entity>>(
+    items: I,
     held: &Items,
     chance: u32,
     rng: &mut GameRng,
     commands: &mut Commands,
-) -> Vec<Effect> {
+) -> impl Iterator<Item = Effect> + use<I> {
     let classes = [EquipClass::Potion, EquipClass::Scroll, EquipClass::Spellbook];
     let mut burnt = [0; 3];
     for item in items {
-        let Some(class) = held.flammable(item) else { continue };
-        let lost = applied::burnt(rng, held.units(item), chance);
+        let Some((class, count)) = held.flammable(item) else { continue };
+        let lost = applied::burnt(rng, count, chance);
         if lost > 0 {
             burnt[classes.iter().position(|&burns| burns == class).unwrap()] += u32::from(lost);
             commands.trigger(Lose { item, amount: lost });
@@ -411,10 +424,4 @@ fn scorch(
         .zip(burnt)
         .filter(|&(_, amount)| amount != 0)
         .map(|(class, amount)| Effect::Destroyed { class, amount })
-        .collect()
-}
-
-/// Haste first spends itself on a slowing.
-fn answers_slowing(spell: &SpellDefinition) -> bool {
-    definitions::row(spell).is_some_and(|row| row.answers_slowing)
 }

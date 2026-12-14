@@ -224,45 +224,42 @@ const UNAWARE: usize = 0x207;
 /// `AnnounceMonsterAttack` without verbose messages): the attacker, the
 /// verb, "at" or "upon" where the mode takes it, the target, and the swings
 /// when more than one ("Ragnar Swings at Crab", "Crab Claws Pippa 2x").
-fn announce(
-    string: &impl Fn(usize) -> String,
+fn announce<'a>(
+    string: impl Fn(usize) -> &'a str,
     attacker: &str,
     target: &str,
     how: Announcement,
     (swings, surprise): (u32, crate::game::combat::attack::Surprise),
 ) -> String {
-    // Retail `g_attack_flag_name_ids`: each mode's noun, then its verb.
-    let verb = |mode: AttackMode| string(0x51f + 2 * mode as usize + 1);
-    let preposition = |mode: AttackMode| match mode {
-        AttackMode::Swing | AttackMode::Thrust | AttackMode::Throw => string(AT),
-        AttackMode::Berserk => string(UPON),
-        _ => String::new(),
-    };
-    let (word, preposition) = match how {
-        Announcement::Mode(mode) => (verb(mode), preposition(mode)),
-        Announcement::Monster { word, mode, named } => (
-            match word {
-                AttackWord::Verb => verb(mode),
-                word => string(word.text_id()),
-            },
-            if named { preposition(mode) } else { String::new() },
-        ),
-    };
-    let swings = if swings > 1 { format!(" {swings}x") } else { String::new() };
-    // A backstab or an ambush says so instead of the verb; a blow from
-    // behind says so after the target (retail strings 0x204 and 0x207).
+    use std::fmt::Write as _;
+    let mut line = format!("{attacker} ");
     if surprise.natural {
-        return format!("{attacker} {} {target}{swings}", string(SNEAKS));
+        let _ = write!(line, "{} {target}", string(SNEAKS));
+    } else {
+        let (mode, word, named) = match how {
+            Announcement::Mode(mode) => (mode, AttackWord::Verb, true),
+            Announcement::Monster { word, mode, named } => (mode, word, named),
+        };
+        let verb =
+            if word == AttackWord::Verb { 0x51f + 2 * mode as usize + 1 } else { word.text_id() };
+        let _ = write!(line, "{} ", string(verb));
+        let preposition = match mode {
+            AttackMode::Swing | AttackMode::Thrust | AttackMode::Throw if named => string(AT),
+            AttackMode::Berserk if named => string(UPON),
+            _ => "",
+        };
+        if !preposition.is_empty() {
+            let _ = write!(line, "{preposition} ");
+        }
+        line.push_str(target);
+        if surprise.unaware {
+            let _ = write!(line, " {}", string(UNAWARE));
+        }
     }
-    let unaware = if surprise.unaware { format!(" {}", string(UNAWARE)) } else { String::new() };
-    // `string` trims, so the preposition's own trailing space is restored.
-    let preposition = if preposition.is_empty() { preposition } else { format!("{preposition} ") };
-    format!("{attacker} {word} {preposition}{target}{unaware}{swings}")
-}
-
-/// A condition as notices name it.
-fn condition_word(condition: crate::game::characters::Condition) -> String {
-    format!("{condition:?}").to_lowercase()
+    if swings > 1 {
+        let _ = write!(line, " {swings}x");
+    }
+    line
 }
 
 /// A member's skill improving, wherever it was practised.
@@ -297,7 +294,7 @@ fn effect_line(names: &super::names::ActorNames, effect: crate::game::hits::Effe
             format!("{} takes {amount} damage.", victim(v))
         }
         Effect::Inflicted { victim: v, condition } => {
-            format!("{} is {}.", victim(v), condition_word(condition))
+            format!("{} is {}.", victim(v), super::screen_art::condition_word(condition))
         }
         Effect::Refreshed { victim: v, amount } => {
             format!("{} regains {amount} stamina.", victim(v))
@@ -306,7 +303,7 @@ fn effect_line(names: &super::names::ActorNames, effect: crate::game::hits::Effe
             format!("{} regains {amount} spell points.", victim(v))
         }
         Effect::Cured { victim: v, condition } => {
-            format!("{} is no longer {}.", victim(v), condition_word(condition))
+            format!("{} is no longer {}.", victim(v), super::screen_art::condition_word(condition))
         }
         Effect::GoldLost { amount } => format!("The party loses {amount} gold."),
         Effect::Destroyed { class, amount } => format!("{amount} {class:?} items are destroyed."),
@@ -752,10 +749,11 @@ fn post_combat(
                 names.name(*monster).map(|name| string(0x23a).replacen("%s", &name, 1))
             }
             SummonFails => Some(string(0x26a)),
-            Attack { attacker, target, how, swings, surprise } => names
-                .name(*attacker)
-                .zip(names.name(*target))
-                .map(|(a, t)| announce(&string, &a, &t, *how, (*swings, *surprise))),
+            Attack { attacker, target, how, swings, surprise } => {
+                names.name(*attacker).zip(names.name(*target)).map(|(a, t)| {
+                    announce(|index| strings.get(index), &a, &t, *how, (*swings, *surprise))
+                })
+            }
             Fumble { attacker, victim } => names
                 .name(*attacker)
                 .zip(names.name(*victim))
