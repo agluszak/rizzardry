@@ -79,11 +79,12 @@ pub fn shade_clouds(
     let t = clock.time_of_day() as f32;
     let brightness = 1.0 - (t - NOON_MS).abs() / NOON_MS;
     let offset = (time.elapsed_secs() * 0.002).fract();
+    let colour = Color::linear_rgba(brightness, brightness, brightness, 0.75 * brightness + 0.25);
+    let uv = Affine2::from_translation(Vec2::new(offset, 0.0));
     for material in &clouds {
         if let Some(mut material) = materials.get_mut(&material.0) {
-            material.base_color =
-                Color::linear_rgba(brightness, brightness, brightness, 0.75 * brightness + 0.25);
-            material.uv_transform = Affine2::from_translation(Vec2::new(offset, 0.0));
+            material.base_color = colour;
+            material.uv_transform = uv;
         }
     }
 }
@@ -106,8 +107,9 @@ pub fn orbit_sun_and_moon(clock: Res<GameClock>, mut bodies: Query<(&Celestial, 
     let (Some(sun), Some(moon)) = (sun, moon) else { return };
     let centre = (sun + moon) / 2.0;
     let radius = sun.distance(moon) / 2.0;
-    let t = clock.time_of_day() as f32;
-    let day = clock.is_day();
+    let millis = clock.time_of_day();
+    let t = millis as f32;
+    let day = (crate::game::time::DAWN_MS + 1..=crate::game::time::DUSK_MS).contains(&millis);
     use crate::game::time::{DAWN_MS, DAY_MS, DUSK_MS};
     let degrees = if day {
         (t - DAWN_MS as f32) * 80.0 * 1.634e-8
@@ -118,8 +120,10 @@ pub fn orbit_sun_and_moon(clock: Res<GameClock>, mut bodies: Query<(&Celestial, 
     };
     // A rotation about Z keeps its sense under the Z mirror.
     let orbit = centre + Quat::from_rotation_z((degrees - 40.0).to_radians()) * Vec3::Y * radius;
-    for (body, mut transform) in &mut bodies {
-        transform.translation = if body.sun == day { orbit } else { centre };
+    for (body, transform) in &mut bodies {
+        transform
+            .map_unchanged(|transform| &mut transform.translation)
+            .set_if_neq(if body.sun == day { orbit } else { centre });
     }
 }
 
@@ -185,8 +189,9 @@ pub fn build_sky(
             ));
         }
         for prop in &sky.props {
-            let cloud = prop.name.to_lowercase().starts_with("clouds");
-            let celestial = match prop.name.to_lowercase().as_str() {
+            let name = prop.name.to_lowercase();
+            let cloud = name.starts_with("clouds");
+            let celestial = match name.as_str() {
                 "sun" => Some(true),
                 "moon" => Some(false),
                 _ => None,

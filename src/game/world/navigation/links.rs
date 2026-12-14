@@ -36,9 +36,10 @@ pub fn spawn_level_links(
     archipelagos: &[Entity],
 ) {
     for link in &geometry.links {
+        let name = Name::new(format!("{:?} link", link.kind));
         for (class, &archipelago) in archipelagos.iter().enumerate() {
             commands.spawn((
-                Name::new(format!("{:?} link", link.kind)),
+                name.clone(),
                 link_bundle(link, archipelago, SIZE_CLASSES[class]),
                 LevelOwned(root),
             ));
@@ -181,18 +182,19 @@ pub fn use_reached_links(
 /// Finish a crossing once the walker reaches the far side.
 pub fn finish_crossings(
     mut commands: Commands,
-    walkers: Query<(
-        Entity,
-        &Crossing,
-        crate::game::world::ActorPose,
-        &super::Walker,
-        Option<&crate::game::characters::Vitals>,
-    )>,
+    walkers: Query<
+        (
+            Entity,
+            &Crossing,
+            crate::game::world::ActorPose,
+            Option<&crate::game::characters::Vitals>,
+        ),
+        With<super::Walker>,
+    >,
 ) {
-    for (entity, crossing, pose, walker, monster) in &walkers {
-        let feet = super::feet(pose.translation(), Some(walker));
+    for (entity, crossing, pose, monster) in &walkers {
         if monster.is_some_and(|m| m.is_dead())
-            || feet.with_y(0.0).distance(crossing.to.with_y(0.0)) < 0.4
+            || pose.translation().xz().distance(crossing.to.xz()) < 0.4
         {
             commands.entity(entity).remove_with_requires::<Crossing>();
         }

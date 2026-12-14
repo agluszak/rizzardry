@@ -243,7 +243,7 @@ impl Conditions {
     /// half again unless the party stands still (retail `wait_state` 3,
     /// outside a fight).
     pub fn poison_damage(&self, ticks: u32, still: bool) -> u32 {
-        if !self.has(Condition::Poisoned) {
+        if self.poison == 0 || !self.has(Condition::Poisoned) {
             return 0;
         }
         let damage = self.poison * ticks;

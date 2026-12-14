@@ -169,22 +169,27 @@ impl PartyPlacement<'_, '_> {
         level: &LevelDefinition,
         start: &PartyStart,
     ) {
-        let entrance = start.entrance.as_deref().and_then(|name| {
-            let found = level.entrances.iter().find(|e| e.name.eq_ignore_ascii_case(name));
-            if found.is_none() {
-                warn!("entrance {name} is missing; using the retail fallback position");
-            }
-            found
-        });
+        let entrance = start
+            .entrance
+            .as_deref()
+            .filter(|_| start.eye.is_none() || start.yaw.is_none())
+            .and_then(|name| {
+                let found = level.entrances.iter().find(|e| e.name.eq_ignore_ascii_case(name));
+                if found.is_none() {
+                    warn!("entrance {name} is missing; using the retail fallback position");
+                }
+                found
+            });
         let eye = start.eye.or(entrance.map(|e| e.eye)).unwrap_or(Vec3::new(
             0.0,
             1000.0 / UNITS_PER_METRE,
             0.0,
         ));
         let yaw = start.yaw.or(entrance.map(|e| e.yaw)).unwrap_or_default();
+        let pitch = start.pitch.clamp(-MAX_PITCH, MAX_PITCH);
         if let Ok((mut body, mut at, mut transform, mut velocity)) = self.party.get_mut(party) {
             body.stand(&mut at, &mut transform, eye, yaw);
-            body.pitch = start.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+            body.pitch = pitch;
             velocity.0 = Vec3::ZERO;
             commands.entity(party).remove_with_requires::<super::walk_in::PathFlight>();
             return;
@@ -192,7 +197,7 @@ impl PartyPlacement<'_, '_> {
         // Entering its first level, the party gets its body.
         let position = PartyBody::centre(eye);
         commands.entity(party).insert((
-            PartyBody { yaw, pitch: start.pitch.clamp(-MAX_PITCH, MAX_PITCH) },
+            PartyBody { yaw, pitch },
             Transform::from_translation(position),
             RigidBody::Dynamic,
             Position(position),
@@ -230,8 +235,12 @@ pub fn look_around(
     freedom: crate::game::freedom::Freedom,
     mut party: Query<&mut PartyBody>,
 ) {
+    if !freedom.free() {
+        requests.clear();
+        return;
+    }
     let delta: Vec2 = requests.read().map(|request| request.0).sum();
-    if !freedom.free() || !delta.is_finite() || delta == Vec2::ZERO {
+    if !delta.is_finite() || delta == Vec2::ZERO {
         return;
     }
     let Ok(mut body) = party.single_mut() else { return };
@@ -350,15 +359,16 @@ pub fn drive_party(
     // In a fight the party walks only during its own move, and a Run runs
     // (retail `MOVEMENT_STOPPED`, `FAST_MOVEMENT`).
     let walks = free && battle.as_ref().is_none_or(|round| round.party_moving());
-    let running = movement.running || battle.as_ref().is_some_and(|round| round.party_running());
     // The walk config's speed is the run speed; walking scales the input.
     let input = if walks { movement.walk.clamp_length_max(1.0) } else { Vec2::ZERO };
-    let fraction = if running { 1.0 } else { WALK_SPEED / RUN_SPEED };
-    controller.initiate_action_feeding();
-    controller.basis = TnuaBuiltinWalk {
-        desired_motion: Quat::from_rotation_y(body.yaw)
-            * Vec3::new(input.x, 0.0, -input.y)
-            * fraction,
-        desired_forward: None,
+    let desired_motion = if input == Vec2::ZERO {
+        Vec3::ZERO
+    } else {
+        let running =
+            movement.running || battle.as_ref().is_some_and(|round| round.party_running());
+        let fraction = if running { 1.0 } else { WALK_SPEED / RUN_SPEED };
+        Quat::from_rotation_y(body.yaw) * Vec3::new(input.x, 0.0, -input.y) * fraction
     };
+    controller.initiate_action_feeding();
+    controller.basis = TnuaBuiltinWalk { desired_motion, desired_forward: None };
 }

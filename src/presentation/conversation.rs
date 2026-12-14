@@ -334,34 +334,34 @@ fn project_text(
     purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
     mut labels: Query<(&Caption, &mut BitmapText)>,
 ) {
+    let session = views.session();
+    let mode = views.state().mode;
+    let c = sessions.get(session).unwrap();
+    let mut gold = None;
     for (caption, mut text) in &mut labels {
-        let session = views.session();
-        let (state, c) = (views.state(), sessions.get(session).unwrap());
         let value = match caption {
-            Caption::Name => match state.mode {
-                Mode::Talk => catalogs.npcs[npcs.get(c.actor).unwrap().npc()].source_name.clone(),
-                Mode::Buy => "Buy".into(),
-                Mode::Sell => "Sell".into(),
-                Mode::Give => "Give".into(),
+            Caption::Name => match mode {
+                Mode::Talk => catalogs.npcs[npcs.get(c.actor).unwrap().npc()].source_name.as_str(),
+                Mode::Buy => "Buy",
+                Mode::Sell => "Sell",
+                Mode::Give => "Give",
             },
-            Caption::Gold => purse.as_ref().map(|p| format!("{}g", p.gold)).unwrap_or_default(),
-            Caption::TradeAction => match state.mode {
+            Caption::Gold => gold.get_or_insert_with(|| {
+                purse.as_ref().map(|p| format!("{}g", p.gold)).unwrap_or_default()
+            }),
+            Caption::TradeAction => match mode {
                 Mode::Buy => "Buy",
                 Mode::Give => "Give",
                 _ => "Sell",
-            }
-            .into(),
-            Caption::Quote => {
-                let line = speaking.get(session).ok().and_then(|s| speech.get(s.line()).ok());
-                let value = line.map_or("", |line| line.text.as_ref());
-                if text.value != value {
-                    text.value = value.to_owned();
-                }
-                continue;
-            }
+            },
+            Caption::Quote => speaking
+                .get(session)
+                .ok()
+                .and_then(|s| speech.get(s.line()).ok())
+                .map_or("", |line| line.text.as_ref()),
         };
         if text.value != value {
-            text.value = value;
+            text.value = value.to_owned();
         }
     }
 }
@@ -646,19 +646,27 @@ fn sync_choices(
         let asked = questions.get(views.session()).ok();
         let price = matches!(asked, Some(Asked::Price { .. }));
         let yes_no = if price {
-            [string(0x7df, "Pay"), string(0x7e0, "Decline")]
+            let table = strings.table();
+            [
+                table.and_then(|s| s.get(0x7df)).unwrap_or("Pay"),
+                table.and_then(|s| s.get(0x7e0)).unwrap_or("Decline"),
+            ]
         } else {
-            ["OK".to_owned(), "Cancel".to_owned()]
+            ["OK", "Cancel"]
         };
-        let answers = match asked {
-            Some(Asked::Options { words, typed: false, .. }) => words.as_ref(),
-            Some(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) => &yes_no,
-            _ => &[],
+        let (words, fixed) = match asked {
+            Some(Asked::Options { words, typed: false, .. }) => (words.as_ref(), &[][..]),
+            Some(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) => {
+                (&[][..], &yes_no[..])
+            }
+            _ => (&[][..], &[][..]),
         };
+        let answers = || words.iter().map(String::as_str).chain(fixed.iter().copied());
+        let count = words.len() + fixed.len();
         let Ok((overlay, mut overlay_node)) = overlays.get_mut(parent.parent()) else {
             continue;
         };
-        let visible = !answers.is_empty();
+        let visible = count != 0;
         let was_visible = overlay_node.display != Display::None;
         if visible != was_visible {
             overlay_node.display = if visible { Display::Flex } else { Display::None };
@@ -676,20 +684,20 @@ fn sync_choices(
                 )>();
             }
         }
-        let button_width = sheets.get(font).map_or(70., |f| {
-            answers.iter().map(|t| f.text_width(t)).max().unwrap_or(0) as f32 + 6.
-        });
+        let button_width = sheets
+            .get(font)
+            .map_or(70., |f| answers().map(|t| f.text_width(t)).max().unwrap_or(0) as f32 + 6.);
         let width = if price {
             (button_width * 2. + 50.).max(200.)
         } else {
-            let width = (button_width + 10.) * answers.len() as f32 + 30.;
-            if answers.len() == 2 { width.max(200.) } else { width }
+            let width = (button_width + 10.) * count as f32 + 30.;
+            if count == 2 { width.max(200.) } else { width }
         };
         node.set_if_neq(absolute(
             Vec2::new((640. - width) / 2., 184.),
             Vec2::new(width, if price { 80. } else { 70. }),
         ));
-        let mut existing = vec![None; answers.len()];
+        let mut existing = vec![None; count];
         for child in children.into_iter().flatten().copied() {
             if let Ok((mut text, Some(caption))) = labels.get_mut(child) {
                 let value = match (caption.0, asked) {
@@ -716,8 +724,8 @@ fn sync_choices(
                 }
             }
         }
-        let left = (width - ((button_width + 10.) * answers.len() as f32 - 10.)) / 2.;
-        for (index, label) in answers.iter().enumerate() {
+        let left = (width - ((button_width + 10.) * count as f32 - 10.)) / 2.;
+        for (index, label) in answers().enumerate() {
             let mut layout = absolute(
                 Vec2::new(
                     left + index as f32 * (button_width + 10.),
@@ -732,12 +740,13 @@ fn sync_choices(
                 node.set_if_neq(layout);
                 if let Some(child) = children.first()
                     && let Ok((mut text, _)) = labels.get_mut(*child)
-                    && text.value != *label
+                    && text.value != label
                 {
-                    text.value.clone_from(label);
+                    text.value = label.to_owned();
                 }
             } else {
-                let (entity, text) = row_button(&mut commands, list, font.clone(), label.clone());
+                let (entity, text) =
+                    row_button(&mut commands, list, font.clone(), label.to_owned());
                 commands.entity(text).insert(BitmapInk { foreground: 4, shadow: Some(5) });
                 commands.entity(entity).insert((Choice(index), layout));
             }
@@ -754,22 +763,22 @@ fn sync_topic_rows(
     rows: Query<&Children, With<TopicRow>>,
     labels: Query<&BitmapText>,
 ) {
+    let state = views.state();
+    let mut topics: Vec<_> = facts
+        .topics
+        .iter()
+        .filter(|topic| state.category.is_none_or(|wanted| wanted == topic.category))
+        .map(|topic| topic.text.as_str())
+        .collect();
+    if state.alphabetical {
+        topics.sort_by_cached_key(|t| t.to_lowercase());
+    }
     for (list, children) in &lists {
-        let state = views.state();
-        let mut topics: Vec<_> = facts
-            .topics
-            .iter()
-            .filter(|topic| state.category.is_none_or(|wanted| wanted == topic.category))
-            .map(|topic| topic.text.as_str())
-            .collect();
-        if state.alphabetical {
-            topics.sort_by_cached_key(|t| t.to_lowercase());
-        }
         reconcile_rows(
             &mut commands,
             list,
             children,
-            topics,
+            topics.iter().copied(),
             |text| *text,
             |e| labels.get(*rows.get(e).ok()?.first()?).ok().map(|label| label.value.as_str()),
             |commands, existing, text| {
@@ -831,29 +840,24 @@ fn sync_bubble_geometry(
                 commands.entity(*child).despawn();
             }
         }
-        let mut parts = vec![
+        let parts = [
             (0, Vec2::ZERO),
             (2, Vec2::new(width as f32 - 16., 0.)),
             (5, Vec2::new(0., height as f32 - 16.)),
             (7, Vec2::new(width as f32 - 16., height as f32 - 16.)),
-        ];
-        for x in (16..width.max(16) - 16).step_by(16) {
-            parts.push((1, Vec2::new(x as f32, 0.)));
-            parts.push((6, Vec2::new(x as f32, height as f32 - 16.)));
-        }
-        for y in (16..height.max(16) - 16).step_by(16) {
-            parts.push((3, Vec2::new(0., y as f32)));
-            parts.push((4, Vec2::new(width as f32 - 8., y as f32)));
-        }
+        ]
+        .into_iter()
+        .chain((16..width.max(16) - 16).step_by(16).flat_map(|x| {
+            [(1, Vec2::new(x as f32, 0.)), (6, Vec2::new(x as f32, height as f32 - 16.))]
+        }))
+        .chain((16..height.max(16) - 16).step_by(16).flat_map(|y| {
+            [(3, Vec2::new(0., y as f32)), (4, Vec2::new(width as f32 - 8., y as f32))]
+        }));
+        let sheet = assets.load("retail://data/npc interaction/npc_popup_edge.sti");
         for (frame, at) in parts {
             commands.spawn((
                 BubbleEdge,
-                Picture {
-                    sheet: assets.load("retail://data/npc interaction/npc_popup_edge.sti"),
-                    frame,
-                    at,
-                    bounds: None,
-                },
+                Picture { sheet: sheet.clone(), frame, at, bounds: None },
                 ChildOf(bubble),
             ));
         }
@@ -898,11 +902,13 @@ fn sync_topic_geometry(
                 commands.entity(*child).despawn();
             }
         }
-        let mut parts =
-            vec![(2, Vec2::new(0., height as f32 - 18.)), (4, Vec2::new(0., -(margin as f32)))];
-        for y in (0..height.max(line) - line).step_by(line as usize) {
-            parts.push((3, Vec2::new(0., y as f32)));
-        }
+        let parts = [(2, Vec2::new(0., height as f32 - 18.)), (4, Vec2::new(0., -(margin as f32)))]
+            .into_iter()
+            .chain(
+                (0..height.max(line) - line)
+                    .step_by(line as usize)
+                    .map(|y| (3, Vec2::new(0., y as f32))),
+            );
         for (frame, at) in parts {
             commands.spawn((
                 TopicChrome,

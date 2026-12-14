@@ -129,25 +129,36 @@ impl SpellPoints {
     /// `RestoreCharacterSpellPointsEvenly`). Ties keep the initial deficit order
     /// (initial ties use realm order). Excess is wasted; recovery fractions stay.
     pub fn restore_evenly(&mut self, amount: u32) -> u32 {
-        let realms: [_; 6] = std::array::from_fn(|i| {
-            let realm = Realm::try_from(i as u8).unwrap();
-            (realm, self.spent[realm].max(0))
-        });
-        let mut restored = 0;
-        for _ in 0..amount {
-            let (realm, _) = realms
-                .into_iter()
-                .max_by_key(|&(realm, initial)| {
-                    (self.spent[realm], initial, std::cmp::Reverse(realm as u8))
-                })
-                .unwrap();
-            if self.spent[realm] <= 0 {
+        let mut realms = self.spent.into_array();
+        let mut order =
+            [Realm::Fire, Realm::Water, Realm::Air, Realm::Earth, Realm::Mental, Realm::Divine];
+        let mut left = amount;
+        order.sort_unstable_by_key(|&realm| (std::cmp::Reverse(self.spent[realm]), realm as u8));
+        for count in 1..=order.len() {
+            let at = order[count - 1] as usize;
+            let ceiling = realms[at].max(0) as u32;
+            let floor = order.get(count).map_or(0, |&next| realms[next as usize].max(0) as u32);
+            let restored = u64::from(ceiling - floor) * count as u64;
+            if restored > u64::from(left) {
+                let (each, extra) = (left / count as u32, left as usize % count);
+                for (i, &realm) in order[..count].iter().enumerate() {
+                    realms[realm as usize] -= (each + u32::from(i < extra)) as i32;
+                }
+                left = 0;
                 break;
             }
-            self.spent[realm] -= 1;
-            restored += 1;
+            left -= restored as u32;
+            if restored != 0 {
+                for &realm in &order[..count] {
+                    realms[realm as usize] = floor as i32;
+                }
+            }
+            if left == 0 || floor == 0 {
+                break;
+            }
         }
-        restored
+        self.spent = EnumMap::from_array(realms);
+        amount - left
     }
 
     /// Each realm gains `amount` points, or loses them when negative, as
@@ -679,6 +690,15 @@ pub(crate) mod tests {
         assert_eq!(points.restore_evenly(100), 10);
         assert!(!points.short());
         assert_eq!(points.restore_evenly(5), 0);
+
+        // The larger initial deficit wins ties even when it is later in realm
+        // order. Once all three reach the same deficit they keep that priority.
+        let mut points = spent(&[(Realm::Fire, 2), (Realm::Water, 2), (Realm::Air, 7)]);
+        assert_eq!(points.restore_evenly(7), 7);
+        assert_eq!(
+            (points.current(Realm::Fire), points.current(Realm::Water), points.current(Realm::Air)),
+            (1, 0, 6)
+        );
     }
 
     #[test]

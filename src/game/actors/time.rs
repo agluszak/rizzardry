@@ -158,10 +158,14 @@ struct Span {
 
 fn go_through(span: Span, commands: &mut Commands) {
     commands.queue(move |world: &mut World| -> Result {
-        world.run_system_cached_with(bite, span)?;
+        if span.ticks.aging != 0 {
+            world.run_system_cached_with(bite, span)?;
+        }
         world.run_system_cached_with(sicken, span)?;
         world.run_system_cached_with(mend, span)?;
-        world.run_system_cached_with(run_course, span)?;
+        if span.ticks.aging != 0 {
+            world.run_system_cached_with(run_course, span)?;
+        }
         Ok(())
     });
 }
@@ -206,7 +210,7 @@ impl TimedItem<'_, '_> {
     /// all: the party's for a member; one not of the party keeps still,
     /// unless it camps with the party or is in the fight.
     fn pace(&self, span: &Span, vitals: &Vitals, conditions: &Conditions) -> Option<Pace> {
-        if vitals.is_dead() || (!self.swallowed && !conditions.below(Condition::Missing)) {
+        if vitals.is_dead() || (!self.swallowed && conditions.has(Condition::Missing)) {
             return None;
         }
         if span.level.is_some_and(|level| self.owner.map(|owner| owner.0) != Some(level)) {
@@ -265,11 +269,18 @@ fn sicken(
     for (entity, mut vitals, mut conditions, mut abilities, mut drained, attributes, timed) in
         &mut trained
     {
-        if timed.pace(&span, &vitals, &conditions).is_none() {
+        if !conditions.has(Condition::Diseased) || timed.pace(&span, &vitals, &conditions).is_none()
+        {
             continue;
         }
         let vitality = attributes[Attribute::Vitality];
         let minutes = span.ticks.aging;
+        if minutes == 0 {
+            // Keep the disease roll's place in the seeded sequence even
+            // when this stamina-only tick cannot make the disease worse.
+            rng.below(vitality * 10);
+            continue;
+        }
         // Worked on copies, so that a roll that takes nothing marks
         // nothing changed.
         let (mut base, mut lost) = (*abilities, *drained);
@@ -317,8 +328,16 @@ fn mend(
         let Some(pace) = timed.pace(&span, &vitals, conditions) else { continue };
         let whole = !vitals.health.recovering() && !vitals.stamina.recovering();
         let boost = if timed.member.is_some() && tended { TENDED } else { 1.0 };
-        let ill = if conditions.has(Condition::Diseased) { DISEASED } else { 1.0 };
-        if !whole || mending.stamina < 0 {
+        let restores_mana = minutes > 0
+            && pool.as_ref().is_some_and(|pool| mending.magic != 0 || pool.needs_recovery());
+        let heals = !whole || mending.stamina < 0;
+        let ill = if (heals || restores_mana) && conditions.has(Condition::Diseased) {
+            DISEASED
+        } else {
+            1.0
+        };
+        let share = pace.mending() * ill;
+        if heals {
             let breathes = nature.is_some_and(|nature| nature.breathes);
             let fighting = pace == Pace::Fighting;
             let beats = if breathes && !fighting { breaths + minutes } else { minutes };
@@ -336,13 +355,12 @@ fn mend(
                 let quick = if mending.tireless.is_some() { 1.5 } else { 1.0 };
                 (breaths, pace.wind() * ill * quick)
             } else {
-                (minutes, pace.mending() * ill)
+                (minutes, share)
             };
             if winds > 0 {
                 vitals.stamina.recover(winds, wind * boost, 0.9);
             }
             if minutes > 0 {
-                let share = pace.mending() * ill;
                 let share = match mending.hale {
                     Some(hale) => hale * if share == 0.0 { 0.5 } else { share },
                     None => share,
@@ -351,16 +369,11 @@ fn mend(
             }
         }
         // Spell recovery follows health's share of the pace, never below a half.
-        if minutes > 0
-            && let Some(mut pool) = pool
-            && (mending.magic != 0 || pool.needs_recovery())
-        {
+        if restores_mana && let Some(mut pool) = pool {
             if mending.magic != 0 {
                 pool.adjust(mending.magic * minutes as i32);
             }
-            let share = crate::game::magic::recovery_scale(pace.mending() * ill)
-                * mending.magic_rate
-                * boost;
+            let share = crate::game::magic::recovery_scale(share) * mending.magic_rate * boost;
             pool.recover(minutes, share);
         }
     }
@@ -373,10 +386,7 @@ fn run_course(
     mut rng: ResMut<GameRng>,
 ) {
     for (vitals, mut conditions, timed) in &mut ailing {
-        if span.ticks.aging > 0
-            && timed.pace(&span, vitals, &conditions).is_some()
-            && conditions.any_timed()
-        {
+        if conditions.any_timed() && timed.pace(&span, vitals, &conditions).is_some() {
             conditions.age(span.ticks.aging, &mut rng);
         }
     }

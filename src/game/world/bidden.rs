@@ -140,12 +140,12 @@ pub(super) fn begin(
 fn script_spot(
     place: &ScriptPlace,
     home: Option<&Home>,
-    party: Vec3,
+    party: impl FnOnce() -> Vec3,
     owner: &LevelOwned,
     levels: &super::level::PlayedLevel,
 ) -> Option<Vec3> {
     match place {
-        ScriptPlace::Party => Some(party),
+        ScriptPlace::Party => Some(party()),
         ScriptPlace::Home => home.map(|home| home.0),
         ScriptPlace::Spot(name) => levels.of(owner.0)?.spot(name),
     }
@@ -177,10 +177,10 @@ pub(super) fn run(
     if !conversations.is_empty() {
         return;
     }
-    let party_at = places.of(*party);
+    let party_at = std::cell::OnceCell::new();
+    let party_place = || *party_at.get_or_init(|| places.of(*party));
     for ((body, mut running, owner), (member, npc, home, cycling)) in &mut running {
         let Some(script) = scripts.get(&running.script) else { continue };
-        let here = places.of(body);
         match &mut running.wait {
             Some(Wait::Arrival) => match walkers.get_mut(body) {
                 Ok((_, state)) if *state != AgentState::ReachedTarget => continue,
@@ -197,7 +197,9 @@ pub(super) fn run(
             None => {}
         }
         running.wait = None;
-        let spot = |place: &ScriptPlace| script_spot(place, home, party_at.feet, owner, &levels);
+        let here = places.of(body);
+        let spot =
+            |place: &ScriptPlace| script_spot(place, home, || party_place().feet, owner, &levels);
         for _ in 0..COMMANDS_A_STEP {
             let Some(step) = script.steps.get(running.at) else {
                 let mut entity = commands.entity(body);
@@ -263,8 +265,8 @@ pub(super) fn run(
                 ScriptStep::If { condition, negated } => {
                     let holds = match condition {
                         Some(ScriptCondition::PartyNear(metres)) => {
-                            here.feet.distance(party_at.eye) < *metres
-                                && obstacles.clear(here.eye, party_at.eye)
+                            here.feet.distance(party_place().eye) < *metres
+                                && obstacles.clear(here.eye, party_place().eye)
                         }
                         Some(ScriptCondition::Random(chance)) => rng.below(100) < *chance,
                         None => false,
@@ -330,11 +332,14 @@ pub(super) fn face_party(
     (places, obstacles): (Places, WorldObstacles),
     party: Single<Entity, With<PartyBody>>,
 ) {
-    let party_at = places.of(*party);
+    let mut party_at = None;
     for (body, orders) in &ordered {
+        if !orders.authored.faces_party {
+            continue;
+        }
+        let party_at = party_at.get_or_insert_with(|| places.of(*party));
         let here = places.of(body);
-        if orders.authored.faces_party
-            && obstacles.clear(here.eye, party_at.eye)
+        if obstacles.clear(here.eye, party_at.eye)
             && let Some(turned) = facing(here.feet, party_at.feet)
         {
             commands.entity(body).insert(Rotation(turned));
@@ -376,16 +381,17 @@ pub(super) fn keep_orders(
     if !conversations.is_empty() {
         return;
     }
-    let unfit: Vec<Entity> = bodies
+    let unfit: bevy::ecs::entity::EntityHashSet = bodies
         .iter()
         .filter(|(can_fight, _)| !can_fight)
         .filter_map(|(_, member)| member.map(|member| member.0))
         .collect();
+    let party_feet = std::cell::OnceCell::new();
     for ((body, mut orders, owner, home), (mut target, state, member)) in &mut ordered {
         let Orders { authored, beat, glances } = &mut *orders;
         // A resting monster stands.
         if glances.is_some_and(|glances| glances.resting) {
-            *target = AgentTarget3d::None;
+            target.set_if_neq(AgentTarget3d::None);
             continue;
         }
         let Some(duty) = &authored.duty else { continue };
@@ -394,8 +400,15 @@ pub(super) fn keep_orders(
             continue;
         }
         let here = places.of(body).feet;
-        let spot =
-            |place: &ScriptPlace| script_spot(place, home, places.of(*party).feet, owner, &levels);
+        let spot = |place: &ScriptPlace| {
+            script_spot(
+                place,
+                home,
+                || *party_feet.get_or_init(|| places.of(*party).feet),
+                owner,
+                &levels,
+            )
+        };
         let heads = match duty {
             Duty::Guard(place) => spot(place).filter(|post| post.distance(here) >= AT_ITS_PLACE),
             Duty::PointPatrol { places: beat_places, random } => {
@@ -418,8 +431,10 @@ pub(super) fn keep_orders(
                         let other = rng.below(count as u32 - 1) as usize;
                         if other >= *beat { other + 1 } else { other }
                     };
+                    beat_places.get(*beat).and_then(spot)
+                } else {
+                    at
                 }
-                beat_places.get(*beat).and_then(spot)
             }
             // The original walks a path of its own choosing between the two
             // lengths; here it makes for a point as far.
@@ -448,7 +463,7 @@ pub(super) fn keep_orders(
                 }
             }
         };
-        *target = heads.map_or(AgentTarget3d::None, AgentTarget3d::Point);
+        target.set_if_neq(heads.map_or(AgentTarget3d::None, AgentTarget3d::Point));
     }
 }
 

@@ -55,14 +55,17 @@ pub(super) fn charge(
         return;
     }
     let party = *party;
+    let mut far = None;
+    let mut party_place = None;
     for (group, members, saw) in &groups {
         // Those whose eyes count: alive and not blinded or worse.
-        let watching = |member: &Entity| {
-            bodies.get(*member).is_ok_and(|(vitals, conditions, ..)| {
-                !vitals.is_dead() && conditions.below(crate::game::characters::Condition::Blind)
-            })
+        let watching = |member: Entity| {
+            making_out.contains(member)
+                && bodies.get(member).is_ok_and(|(vitals, conditions, ..)| {
+                    !vitals.is_dead() && conditions.below(crate::game::characters::Condition::Blind)
+                })
         };
-        let sees = members.iter().filter(watching).any(|member| making_out.contains(member));
+        let sees = members.iter().any(watching);
         if sees {
             commands.entity(group).insert(SawParty(clock.ms));
         }
@@ -76,13 +79,19 @@ pub(super) fn charge(
                 let hurt = vitals.health.current * 100 <= vitals.health.max * TOO_HURT;
                 // The hurt keep their distance, closing only when it grows
                 // past theirs.
-                let closes = !hurt || places.gap(member, party) > eyesight.far() * SHADOWS_WITHIN;
-                *target = if closes { AgentTarget3d::Entity(party) } else { AgentTarget3d::None };
+                let closes = !hurt
+                    || places.of(member).gap(party_place.get_or_insert_with(|| places.of(party)))
+                        > *far.get_or_insert_with(|| eyesight.far() * SHADOWS_WITHIN);
+                target.set_if_neq(if closes {
+                    AgentTarget3d::Entity(party)
+                } else {
+                    AgentTarget3d::None
+                });
                 if !charging {
                     commands.entity(member).insert(Charging);
                 }
             } else if charging {
-                *target = AgentTarget3d::None;
+                target.set_if_neq(AgentTarget3d::None);
                 commands.entity(member).remove::<Charging>();
             }
         }

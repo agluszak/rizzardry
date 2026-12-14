@@ -172,36 +172,42 @@ pub fn calls(
     let (&Lure { against, .. }, spot, &LevelOwned(root)) = lures.get(lure)?;
     let at = spot.translation;
     let far = level.of(root).ok_or("the lure's level is loaded")?.view_distance();
-    let mut candidates: Vec<_> =
-        monsters.iter().filter(|&(_, _, owner, ..)| owner.0 == root).collect();
-    candidates.sort_unstable_by_key(|&(entity, monster, ..)| {
-        (monster.placement.is_none(), monster.placement, entity)
-    });
-    // Inspect the old influence before its deferred despawn; the new
-    // influence is queued after all old lures are removed.
+    let mut candidates = Vec::new();
+    for (entity, monster, owner, pose, influence) in &monsters {
+        if owner.0 != root || influence.is_some_and(|held| held.response == Response::Resisted) {
+            continue;
+        }
+        let (standing, can_fight, conditions, level, resistances, species, member) =
+            minds.get(entity)?;
+        let here = pose.translation();
+        if can_fight
+            && !conditions.has(Condition::Blind)
+            && (here - at).abs().max_element() <= far
+            && standing.stance(&sides) == Stance::Hostile
+            && obstacles.clear(monster.eye(here), at)
+        {
+            candidates.push((
+                (monster.placement.is_none(), monster.placement, entity),
+                level.0,
+                resistances.realms[Realm::Mental],
+                species,
+                member,
+            ));
+        }
+    }
+    candidates.sort_unstable_by_key(|&(key, ..)| key);
+    // Inspect old influence before its deferred despawn.
     for old in others.iter().filter(|&old| old != lure) {
         commands.entity(old).despawn();
     }
-    for (monster, kind, _, pose, influence) in candidates {
-        let (standing, can_fight, conditions, level, resistances, species, member) =
-            minds.get(monster)?;
-        let here = pose.translation();
-        if standing.stance(&sides) != Stance::Hostile
-            || influence.is_some_and(|held| held.response == Response::Resisted)
-            || !can_fight
-            || conditions.has(Condition::Blind)
-            || (here - at).abs().max_element() > far
-            || !obstacles.clear(kind.eye(here), at)
-        {
-            continue;
-        }
+    for ((_, _, monster), level, mental, species, member) in candidates {
         let response = workings::lure_response(
             &mut rng,
-            (level.0, resistances.realms[Realm::Mental]),
+            (level, mental),
             species.is_some_and(|kind| kind.0 == MonsterKind::Undead),
             against,
         );
-        let group = member.and_then(|m| groups.get(m.0).ok()).filter(|_| battle.is_none());
+        let group = battle.is_none().then(|| member.and_then(|m| groups.get(m.0).ok())).flatten();
         for body in
             group.into_iter().flat_map(GroupMembers::iter).chain(group.is_none().then_some(monster))
         {
@@ -250,10 +256,10 @@ pub(super) fn summon(
     let stance = if summoned.backfired { Stance::Hostile } else { Stance::Friendly };
     // The buff's duration is drawn before the elemental is made, as the
     // original draws it.
-    let element = workings::element(summoned.element);
     let buff = summoned
         .buffed
         .then(|| {
+            let element = workings::element(summoned.element);
             spells.spells.0.iter().find(|candidate| {
                 crate::game::hits::definitions::row(candidate)
                     .is_some_and(|row| row.buffs_elemental == Some(element))
@@ -316,26 +322,29 @@ pub fn follow_lures(
         (Without<Combatant>, Without<Lure>),
     >,
 ) {
-    for (influence, (conditions, can_fight), walking, position, mut transform, rotation) in
+    for (influence, (conditions, can_fight), walking, position, transform, rotation) in
         &mut followers
     {
-        let target = lures.get(influence.lure).unwrap().translation;
-        let here = position.map_or(transform.translation, |p| p.0);
-        // It follows while it is controlled and can see, and walks to the
-        // lure while it is more than five metres off.
         let follows = influence.response == Response::Controlled
             && can_fight
             && !conditions.has(Condition::Blind);
-        let walks = follows && here.distance(target) > workings::LURE_HELD_AT;
+        let delta = follows.then(|| {
+            let target = lures.get(influence.lure).unwrap().translation;
+            target - position.map_or(transform.translation, |p| p.0)
+        });
         if let Some(mut walking) = walking {
-            *walking =
-                if walks { AgentTarget3d::Entity(influence.lure) } else { AgentTarget3d::None };
+            let next = if delta.is_some_and(|delta| delta.length() > workings::LURE_HELD_AT) {
+                AgentTarget3d::Entity(influence.lure)
+            } else {
+                AgentTarget3d::None
+            };
+            walking.set_if_neq(next);
         }
-        if follows && let Some(facing) = crate::game::world::facing(here, target) {
+        if let Some(facing) = delta.and_then(crate::game::world::facing_delta) {
             if let Some(mut rotation) = rotation {
-                rotation.0 = facing;
+                rotation.set_if_neq(avian3d::prelude::Rotation(facing));
             }
-            transform.rotation = facing;
+            transform.map_unchanged(|transform| &mut transform.rotation).set_if_neq(facing);
         }
     }
 }

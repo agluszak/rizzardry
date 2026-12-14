@@ -138,8 +138,8 @@ pub fn pose(keys: &[Transform], frame: f32) -> Transform {
     let last = keys.len() - 1;
     let frame = frame.clamp(0.0, last as f32);
     let (index, t) = (frame.floor() as usize, frame.fract());
-    if index >= last {
-        return keys[last];
+    if index >= last || t == 0.0 {
+        return keys[index.min(last)];
     }
     let (a, b) = (keys[index], keys[index + 1]);
     Transform {

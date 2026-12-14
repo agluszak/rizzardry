@@ -324,7 +324,7 @@ pub(super) struct Afflictions(bevy::ecs::entity::EntityHashMap<(Vec<Condition>, 
 pub(super) fn react_to_conditions(
     mut commands: Commands,
     members: Query<
-        (Entity, &Vitals, &crate::game::characters::Conditions),
+        (Entity, &Vitals, Ref<crate::game::characters::Conditions>),
         (
             Or<(Changed<Vitals>, Changed<crate::game::characters::Conditions>)>,
             With<crate::game::party::roster::PartyMember>,
@@ -343,6 +343,9 @@ pub(super) fn react_to_conditions(
             continue;
         };
         let (before, was_alive) = entry.get_mut();
+        if alive == *was_alive && !conditions.is_changed() {
+            continue;
+        }
         let worst = conditions.worst();
         let mut said = None;
         if alive && !*was_alive {
@@ -366,8 +369,10 @@ pub(super) fn react_to_conditions(
             };
             said = line.map(|line| (member, line));
         }
-        before.clear();
-        before.extend(conditions.iter().map(|&(c, _)| c));
+        if conditions.is_changed() {
+            before.clear();
+            before.extend(conditions.iter().map(|&(c, _)| c));
+        }
         *was_alive = alive;
         if let Some((speaker, event)) = said
             && speakers.includes(speaker)

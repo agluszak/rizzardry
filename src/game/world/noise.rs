@@ -73,12 +73,14 @@ pub(super) fn hear(
         let Ok((monster, at, side, nature, orders, fighting)) = leaders.get(leader.member()) else {
             continue;
         };
-        let deaf = orders.is_some_and(|orders| orders.authored.deaf);
+        if orders.is_some_and(|orders| orders.authored.deaf) {
+            continue;
+        }
         let passes = match noise.to {
             Hearers::Hostile => sides.own(&side) != Stance::Hostile,
             Hearers::All => fighting,
         };
-        if deaf || passes {
+        if passes {
             continue;
         }
         let far = at.0.distance(noise.at);
@@ -86,13 +88,14 @@ pub(super) fn hear(
         // A fight is heard only by those who could walk to it in two of
         // their moves (retail compares the way there with the move's range
         // in thousands of units).
-        let kind = &content.species[monster.species];
         if noise.to == Hearers::All && far > nature.stride.unwrap_or(0.0).floor() * 2.0 {
             continue;
         }
-        let senses = f32::from(kind.attributes.senses);
-        if left <= 0.0
-            || rng.below(100) as f32 >= left / 2.0 + senses
+        if left <= 0.0 {
+            continue;
+        }
+        let senses = f32::from(content.species[monster.species].attributes.senses);
+        if rng.below(100) as f32 >= left / 2.0 + senses
             || heard.is_some_and(|heard| left <= heard.margin)
         {
             continue;
@@ -107,8 +110,7 @@ pub(super) fn hear(
 const DOOR_COST: f32 = 50.0;
 
 /// Whether the straight step from one point to another passes through a box.
-fn crosses(from: Vec3, to: Vec3, min: Vec3, max: Vec3) -> bool {
-    let way = to - from;
+fn crosses(from: Vec3, way: Vec3, min: Vec3, max: Vec3) -> bool {
     let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
     for axis in 0..3 {
         if way[axis] == 0.0 {
@@ -186,8 +188,9 @@ pub(super) fn investigate(
                         .collect::<Vec<_>>()
                 });
                 super::navigation::walk_segments(archipelago, from, heard.at, |from, to| {
+                    let way = to - from;
                     crossings +=
-                        closed.iter().any(|&(min, max)| crosses(from, to, min, max)) as u32;
+                        closed.iter().any(|&(min, max)| crosses(from, way, min, max)) as u32;
                 })
             });
             let looked = (heard.reach * 1.5).min(FARTHEST);
@@ -208,7 +211,7 @@ pub(super) fn investigate(
             let fit = fit.contains(member);
             match heard.filter(|_| fit) {
                 Some(heard) if walks => {
-                    *target = AgentTarget3d::Point(heard.at);
+                    target.set_if_neq(AgentTarget3d::Point(heard.at));
                     if !investigating {
                         commands.entity(member).insert(Investigating);
                     }

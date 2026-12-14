@@ -58,7 +58,11 @@ impl ActorPoseItem<'_, '_> {
 /// The level rotation that looks from `here` toward `toward`, if they are
 /// apart.
 pub fn facing(here: Vec3, toward: Vec3) -> Option<Quat> {
-    let delta = (toward - here).with_y(0.0);
+    facing_delta(toward - here)
+}
+
+pub(crate) fn facing_delta(delta: Vec3) -> Option<Quat> {
+    let delta = delta.with_y(0.0);
     (delta.length_squared() > 0.0001)
         .then(|| Quat::from_rotation_y(crate::game::party::body::yaw_toward(delta)))
 }
