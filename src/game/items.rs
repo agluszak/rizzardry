@@ -568,6 +568,19 @@ impl Items<'_, '_> {
         ))
     }
 
+    pub(crate) fn details(
+        &self,
+        item: Entity,
+    ) -> Option<(&ItemDefinition, Known, Option<u16>, Option<u16>)> {
+        let (&Item(id), count, charges, known) = self.items.get(item).ok()?;
+        Some((
+            self.definition_for(id)?,
+            *known,
+            count.map(|count| count.of),
+            charges.map(|charges| charges.left),
+        ))
+    }
+
     pub(crate) fn label_parts(&self, item: Entity) -> Option<(Known, Option<u16>, Option<u16>)> {
         let (_, count, charges, known) = self.items.get(item).ok()?;
         Some((*known, count.map(|count| count.of), charges.map(|charges| charges.left)))

@@ -55,6 +55,7 @@ pub struct DoorLink {
     centre: Vec3,
     /// From the centre to one face of the closed door.
     half_thickness: Vec3,
+    axis: Vec3,
 }
 
 impl DoorLink {
@@ -64,13 +65,14 @@ impl DoorLink {
         let size = max - min;
         let across = if size.x < size.z { Vec3::X * size.x } else { Vec3::Z * size.z };
         let centre = ((min + max) / 2.0).with_y(min.y);
-        Self { centre, half_thickness: across / 2.0 }
+        let half_thickness = across / 2.0;
+        Self { centre, half_thickness, axis: half_thickness.normalize() }
     }
 
     /// The doorway crossing for walkers of `radius`: from a radius (and a
     /// margin) beyond one face to the same beyond the other.
     fn link(&self, radius: f32) -> LevelLink {
-        let offset = self.half_thickness + self.half_thickness.normalize() * (radius + 0.3);
+        let offset = self.half_thickness + self.axis * (radius + 0.3);
         LevelLink { kind: LinkKind::Door, from: self.centre + offset, to: self.centre - offset }
     }
 }

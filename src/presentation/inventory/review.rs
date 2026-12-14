@@ -436,7 +436,6 @@ pub(super) fn refresh(
     let armour_view = info.as_ref().is_some_and(|info| info.armour);
     let effect_filter = info.as_ref().map_or(EffectFilter::All, |info| info.filter);
     let show_items = info.as_ref().is_some_and(|info| info.items);
-    let catalog = &content.items;
     let worn = |slot| held.worn(member, slot);
     let main = worn(EquipSlot::Primary);
     let unarmed = main.is_none() && worn(EquipSlot::Secondary).is_none();
@@ -447,11 +446,11 @@ pub(super) fn refresh(
     let string = |id| table.and_then(|table| table.get(id)).unwrap_or("");
     let mut effects = Vec::new();
     if show_items {
-        let identified = |&(_, item): &(EquipSlot, Entity)| {
-            held.known(item).is_some_and(|known| known.identified)
-        };
-        for (slot, item) in held.in_use(member).filter(identified) {
-            let Some(definition) = held.id(item).map(|id| &catalog[id]) else { continue };
+        for (slot, item) in held.in_use(member) {
+            let Some((definition, known, ..)) = held.details(item) else { continue };
+            if !known.identified {
+                continue;
+            }
             let armour = if definition.armor_class_bonus < 0
                 || (!matches!(
                     slot,
@@ -550,6 +549,7 @@ pub(super) fn refresh(
             maximum as f32,
         );
     }
+    let mut best_by_skill = None;
     for (field, mut text) in &mut fields {
         let effect = match *field {
             Field::Effect(index) => effects.get(index + offset),
@@ -564,10 +564,16 @@ pub(super) fn refresh(
                 let level = skills[skill];
                 let best = level > 0
                     && roster.as_ref().is_some_and(|roster| {
-                        profiles
-                            .iter_many(roster.iter())
-                            .matched()
-                            .all(|other| other[skill] <= level)
+                        let best = best_by_skill.get_or_insert_with(|| {
+                            let mut best = enum_map::EnumMap::<Skill, u32>::default();
+                            for other in profiles.iter_many(roster.iter()).matched() {
+                                for (skill, level) in &mut best {
+                                    *level = (*level).max(other[skill]);
+                                }
+                            }
+                            best
+                        });
+                        best[skill] <= level
                     });
                 match (best, active) {
                     (true, true) => Some(art.yellow.clone()),
@@ -582,16 +588,30 @@ pub(super) fn refresh(
             text.palette = palette;
         }
         let value = match *field {
-            Field::String(id) => string(id).to_owned(),
+            Field::String(id) => {
+                let value = string(id);
+                if text.value != value {
+                    text.value = value.to_owned();
+                }
+                continue;
+            }
             Field::InfoString(combat, armour) => {
-                (if armour_view { armour } else { combat }).map_or("", string).to_owned()
+                let value = (if armour_view { armour } else { combat }).map_or("", string);
+                if text.value != value {
+                    text.value = value.to_owned();
+                }
+                continue;
             }
             Field::Attribute(attribute) => attributes[attribute].to_string(),
             Field::Kills => tally.kills.to_string(),
             Field::Deaths => tally.deaths.to_string(),
             Field::Skill(skill) => skills[skill].to_string(),
             Field::SkillName(skill) => {
-                string(crate::content::ui::SKILL_NAMES + skill as usize).to_owned()
+                let value = string(crate::content::ui::SKILL_NAMES + skill as usize);
+                if text.value != value {
+                    text.value = value.to_owned();
+                }
+                continue;
             }
             Field::Bonus => {
                 format!(

@@ -234,12 +234,11 @@ fn forget(
     mut commands: Commands,
 ) {
     for (group, set, members, leader) in &groups {
-        let fighting = monsters.iter_many(members.iter()).matched().any(|(_, fighting)| fighting);
         let expired = leader
             .and_then(|leader| monsters.get(leader.member()).ok())
             .and_then(|(monster, _)| species(content.as_deref(), Some(monster)))
             .is_some_and(|kind| forgets(kind, set.at, clock.ms, &factions));
-        if !fighting && expired {
+        if expired && !monsters.iter_many(members.iter()).matched().any(|(_, fighting)| fighting) {
             commands.trigger(Stand { group, stance: None });
         }
     }

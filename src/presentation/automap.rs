@@ -185,7 +185,8 @@ impl Automap {
         if self.span < halfway {
             self.span = halfway;
         } else {
-            self.reset();
+            self.span = full;
+            self.centre = (self.bounds_min + self.bounds_max) / 2.0;
         }
     }
 
@@ -400,7 +401,9 @@ fn floor_plan(collision: &CollisionMesh, layers: &[f32], automap: &Automap) -> I
         .vertices
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), v| (min.min(v.y), max.max(v.y)));
-    let to_map = |v: Vec3| automap.project(v.xz());
+    let scale = automap.pixels_per_metre();
+    let to_map = |v: Vec3| (v.xz() - automap.centre) * scale + VIEWPORT / 2.0;
+    let height_span = (max_height - min_height).max(1.0);
     for (triangle, _) in collision.triangles.iter().zip(&collision.walkable).filter(|(_, w)| **w) {
         let [a, b, c] = triangle.map(|i| collision.vertices[i as usize]);
         if a.y.min(b.y).min(c.y) > ceiling {
@@ -413,11 +416,12 @@ fn floor_plan(collision: &CollisionMesh, layers: &[f32], automap: &Automap) -> I
         if area.abs() < f32::EPSILON || min.x > max.x || min.y > max.y {
             continue; // flat, or off the map
         }
+        let (edge_u, edge_v) = (r - q, p - r);
         for y in min.y as usize..=max.y as usize {
             for x in min.x as usize..=max.x as usize {
                 let point = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let u = (r - q).perp_dot(point - q) / area;
-                let v = (p - r).perp_dot(point - r) / area;
+                let u = edge_u.perp_dot(point - q) / area;
+                let v = edge_v.perp_dot(point - r) / area;
                 if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
                     let height = u * a.y + v * b.y + (1.0 - u - v) * c.y;
                     let at = y * width + x;
@@ -425,8 +429,7 @@ fn floor_plan(collision: &CollisionMesh, layers: &[f32], automap: &Automap) -> I
                         continue;
                     }
                     depth[at] = height;
-                    let shade =
-                        0.55 + 0.35 * (height - min_height) / (max_height - min_height).max(1.0);
+                    let shade = 0.55 + 0.35 * (height - min_height) / height_span;
                     let colour =
                         [(150.0 * shade) as u8, (130.0 * shade) as u8, (95.0 * shade) as u8, 255];
                     rgba[at * 4..at * 4 + 4].copy_from_slice(&colour);
@@ -589,12 +592,6 @@ pub fn draw_notes(
     for (key, position, layer_index, value) in shown.chain(editing) {
         let at = map.project(position);
         let show = key.is_some() && key != hidden && layer_index == map.layer && !value.is_empty();
-        let text = BitmapText {
-            font: art.font.clone(),
-            value: value.to_owned(),
-            at: Vec2::new(MARKER + 2.0, MARKER / 2.0),
-            ..default()
-        };
         if let Some((_, _, mut node, mut visible, children)) =
             views.iter_mut().find(|(_, v, _, _, _)| v.0 == key)
         {
@@ -602,7 +599,12 @@ pub fn draw_notes(
             visible.set_if_neq(visible_if(key.is_none() || key != hidden));
             for child in children.iter() {
                 let Ok((mut label, mut visible)) = labels.get_mut(child) else { continue };
-                label.set_if_neq(text.clone());
+                if label.value != value {
+                    label.value = value.to_owned();
+                }
+                if label.font != art.font {
+                    label.font = art.font.clone();
+                }
                 visible.set_if_neq(visible_if(show));
             }
         } else {
@@ -615,6 +617,12 @@ pub fn draw_notes(
                     ChildOf(layer),
                 ))
                 .id();
+            let text = BitmapText {
+                font: art.font.clone(),
+                value: value.to_owned(),
+                at: Vec2::new(MARKER + 2.0, MARKER / 2.0),
+                ..default()
+            };
             commands.spawn((
                 text,
                 UiTransform::from_translation(bevy::ui::Val2::new(px(0), percent(-50))),
@@ -656,9 +664,10 @@ pub fn update_map_view(
     };
     if let Some(party) = party {
         let at = automap.project(party.0.xz()) - MARKER / 2.0;
+        let pixels = (Val::Px(at.x), Val::Px(at.y));
         for mut marker in &mut markers {
-            if (marker.left, marker.top) != (Val::Px(at.x), Val::Px(at.y)) {
-                (marker.left, marker.top) = (Val::Px(at.x), Val::Px(at.y));
+            if (marker.left, marker.top) != pixels {
+                (marker.left, marker.top) = pixels;
             }
         }
     }

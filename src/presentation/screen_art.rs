@@ -234,8 +234,9 @@ pub(super) fn place_skill_row(
     visibility: &mut Mut<Visibility>,
     at: Option<Vec2>,
 ) {
-    display_if(node, at.is_some());
-    visibility.set_if_neq(visible_if(at.is_some()));
+    let show = at.is_some();
+    display_if(node, show);
+    visibility.set_if_neq(visible_if(show));
     if let Some(at) = at {
         node.reborrow().map_unchanged(|node| &mut node.left).set_if_neq(px(at.x));
         node.reborrow().map_unchanged(|node| &mut node.top).set_if_neq(px(at.y));
@@ -270,7 +271,7 @@ pub fn render_pictures(
         &mut Node,
     )>,
 ) {
-    let removed: Vec<_> = removed_crops.read().collect();
+    let removed: bevy::ecs::entity::EntityHashSet = removed_crops.read().collect();
     let changed = changed_sheets(&mut events);
     for (entity, source, crop, mut image, mut node) in &mut pictures {
         if !source.is_changed()
@@ -298,15 +299,18 @@ pub fn render_pictures(
             image.image = handle.clone();
         }
         let offset = Vec2::new(f32::from(frame.offset[0]), f32::from(frame.offset[1]));
-        let full =
-            Rect::from_corners(offset, offset + Vec2::new(frame.width as f32, frame.height as f32));
-        let shown = crop.as_ref().map_or(full, |crop| full.intersect(crop.0));
-        let size = shown.size().max(Vec2::ZERO);
+        let native_size = Vec2::new(frame.width as f32, frame.height as f32);
+        let (origin, size, rect) = if let Some(crop) = crop {
+            let shown = Rect::from_corners(offset, offset + native_size).intersect(crop.0);
+            let rect = Some(Rect::from_corners(shown.min - offset, shown.max - offset));
+            (shown.min, shown.size().max(Vec2::ZERO), rect)
+        } else {
+            (offset, native_size, None)
+        };
         image.color.set_alpha(if size.x > 0.0 && size.y > 0.0 { 1.0 } else { 0.0 });
-        image.rect =
-            crop.as_ref().map(|_| Rect::from_corners(shown.min - offset, shown.max - offset));
-        node.left = px(source.at.x + shown.min.x);
-        node.top = px(source.at.y + shown.min.y);
+        image.rect = rect;
+        node.left = px(source.at.x + origin.x);
+        node.top = px(source.at.y + origin.y);
         node.width = px(size.x);
         node.height = px(size.y);
     }
@@ -331,7 +335,8 @@ pub fn render_text(
     >,
 ) {
     let changed = changed_sheets(&mut events);
-    let removed: Vec<_> = removed_wraps.read().chain(removed_inks.read()).collect();
+    let removed: bevy::ecs::entity::EntityHashSet =
+        removed_wraps.read().chain(removed_inks.read()).collect();
     for (entity, text, wrap, ink, mut image, mut node) in &mut labels {
         if !text.is_changed()
             && !removed.contains(&entity)

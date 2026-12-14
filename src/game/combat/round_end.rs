@@ -116,12 +116,12 @@ fn leave_fight(
     let fought: bevy::ecs::entity::EntityIndexSet =
         grouped.iter_many(combatants).flatten().map(|member| member.0).collect();
     let mut engaged = false;
-    let mut going: Vec<Entity> = Vec::new();
+    let mut going = bevy::ecs::entity::EntityHashSet::default();
     for group in fought {
         let Ok(group_members) = groups.get(group) else { continue };
         let fellows = || group_members.iter().filter(|m| living.contains_key(m));
         let Some(side) = fellows().next().map(|m| living[&m].own(&sides)) else {
-            going.push(group);
+            going.insert(group);
             continue;
         };
         let (stays, engages) = match side {
@@ -134,7 +134,7 @@ fn leave_fight(
         };
         engaged |= engages;
         if !stays {
-            going.push(group);
+            going.insert(group);
         }
     }
     Ok(combatants

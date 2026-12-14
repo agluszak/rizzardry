@@ -51,20 +51,19 @@ fn table_items(
             .any(|&(level, low, high)| level <= party_level && low <= value && value < high)
     };
     let mut candidates = Vec::new();
-    let (mut total, mut original) = (0, 0);
+    let mut total = 0;
     for &(item, weight) in entries {
-        original += u32::from(weight);
         if weight == 0 {
             items.push(item);
-        } else if scaled_for.is_none_or(|level| fits(item, level)) {
+        } else if wanted != 0 && scaled_for.is_none_or(|level| fits(item, level)) {
             candidates.push((item, weight));
             total += u32::from(weight);
         }
     }
-    if scaled_for.is_some() && candidates.len() < wanted as usize {
+    if wanted != 0 && scaled_for.is_some() && candidates.len() < wanted as usize {
         candidates.clear();
         candidates.extend_from_slice(entries);
-        total = original;
+        total = entries.iter().map(|&(_, weight)| u32::from(weight)).sum();
     }
     let mut taken = 0;
     while taken < wanted && !candidates.is_empty() {
@@ -94,17 +93,17 @@ pub fn monster_loot(
             continue;
         }
         let rolls = rng.roll(slot.dice);
-        for _ in 0..rolls {
-            match slot.drop {
-                Drop::Item(item) => items.push(item),
-                Drop::Table(table) => {
-                    if let Some(table) = tables.0.get(usize::from(table)) {
-                        let scaled_for = table.level_scaled.then_some(party_level);
+        match slot.drop {
+            Drop::Item(item) => items.extend(std::iter::repeat_n(item, rolls as usize)),
+            Drop::Table(table) => {
+                if let Some(table) = tables.0.get(usize::from(table)) {
+                    let scaled_for = table.level_scaled.then_some(party_level);
+                    for _ in 0..rolls {
                         items.extend(table_items(&table.entries, catalog, scaled_for, rolls, rng));
                     }
                 }
-                Drop::Nothing => {}
             }
+            Drop::Nothing => {}
         }
     }
     (items, rng.roll(species.gold))
@@ -119,10 +118,14 @@ pub fn npc_loot(
     catalog: &ItemCatalog,
     rng: &mut GameRng,
 ) -> (Vec<ItemId>, u32) {
-    let table = definition.item_table.and_then(|id| tables.0.get(usize::from(id)));
-    let wanted = table.map_or(0, |table| rng.roll(table.item_count));
-    let entries = table.map_or(&[][..], |table| &table.entries);
-    (table_items(entries, catalog, None, wanted, rng), definition.gold)
+    let items = definition.item_table.and_then(|id| tables.0.get(usize::from(id))).map_or_else(
+        Vec::new,
+        |table| {
+            let wanted = rng.roll(table.item_count);
+            table_items(&table.entries, catalog, None, wanted, rng)
+        },
+    );
+    (items, definition.gold)
 }
 
 #[cfg(test)]

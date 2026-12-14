@@ -123,8 +123,10 @@ pub(crate) fn take(
         return Ok(());
     }
     for &(item, amount) in &take.picks {
-        let units = held.units(item);
-        if held.stowed_at(item) != Some(device) || amount == 0 || u32::from(amount) > units {
+        if amount == 0
+            || held.stowed_at(item) != Some(device)
+            || u32::from(amount) > held.units(item)
+        {
             continue;
         }
         commands.trigger(Give {

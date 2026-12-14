@@ -475,23 +475,25 @@ fn admit_and_retire(
     clock: Res<GameClock>,
 ) -> Result {
     let (generator, owner) = generators.get(entity)?;
+    if battle.is_some() || !talking.is_empty() || !generator.enabled {
+        return Ok(());
+    }
     let Some(level) = level_data.of(owner.0) else { return Ok(()) };
     let encounters = &level.encounters;
     let definition = generator.authored(encounters);
     let at = definition.position;
+    if !forced {
+        let eye = PartyBody::eye(*position);
+        if !(NEAREST..=FARTHEST).contains(&eye.distance(at))
+            || obstacles.clear(eye, at + Vec3::Y * STEP_HEIGHT)
+        {
+            return Ok(());
+        }
+    }
     let room = capacity(budgets.get(owner.0)?.0, &encounters.limits);
-    if battle.is_some() || !talking.is_empty() || !generator.enabled {
-        return Ok(());
-    }
-    let eye = PartyBody::eye(*position);
-    if !forced
-        && (!(NEAREST..=FARTHEST).contains(&eye.distance(at))
-            || obstacles.clear(eye, at + Vec3::Y * STEP_HEIGHT))
-    {
-        return Ok(());
-    }
     let full = population.count(owner.0) >= room;
     let party_feet = PartyBody::feet(*position);
+    let mut retired = false;
     if full {
         let now_s = clock.ms / 1000;
         let lingers = encounters.limits.lingers as f32 * LINGER_SCALE;
@@ -505,8 +507,12 @@ fn admit_and_retire(
             });
             if at.is_none_or(|at| at.distance(party_feet) > RETIRED_BEYOND) {
                 commands.trigger(Retire { group: entity });
+                retired = true;
             }
         }
+    }
+    if full && !retired {
+        return Ok(());
     }
     commands.run_system_cached_with(
         spawn_encounter,
@@ -516,7 +522,7 @@ fn admit_and_retire(
             party_feet,
             tables: encounters.tables.clone(),
             table: generator.table_override.or(definition.table).expect("a generator has a table"),
-            room_after_retire: full.then_some(room),
+            room_after_retire: retired.then_some(room),
             chance: (!forced).then_some(if definition.uses_defaults {
                 encounters.default_chance as i32
             } else {
@@ -563,7 +569,6 @@ fn spawn_encounter(
 ) -> Result {
     let EncounterTry { root, at, party_feet, tables, table, room_after_retire, chance, harasses } =
         attempt;
-    let (navigation, bodies) = levels.get(root)?;
     if room_after_retire.is_some_and(|room| population.count(root) >= room)
         || chance.is_some_and(|chance| population.occupied(root, at) || rng.below(100) as i32 >= chance)
         // Harassment's possession gate is not implemented yet.
@@ -571,6 +576,7 @@ fn spawn_encounter(
     {
         return Ok(());
     }
+    let (navigation, bodies) = levels.get(root)?;
     let party_level = crate::game::party::mean_level(roster.iter().map(|member| {
         let (calling, companion) = characters.get(member).unwrap();
         (calling.level(), companion)

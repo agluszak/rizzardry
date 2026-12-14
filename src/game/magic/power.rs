@@ -91,8 +91,14 @@ pub fn auto(
         let Some(restores) = restores else { return 1 };
         let missing = match restores {
             Restores::Stamina => victim.stamina.missing(),
-            Restores::HealthThenStamina if victim.health.missing() == 0 => victim.stamina.missing(),
-            _ => victim.health.missing(),
+            _ => {
+                let health = victim.health.missing();
+                if health == 0 && restores == Restores::HealthThenStamina {
+                    victim.stamina.missing()
+                } else {
+                    health
+                }
+            }
         };
         // The average roll, cut down to a whole number.
         let average = |power: u32| {

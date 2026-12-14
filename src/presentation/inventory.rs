@@ -385,13 +385,17 @@ struct CellCount;
 
 /// A cell's count: a stack above one, charges or shots; `?` for charges
 /// not yet identified.
-fn count_label(held: &Items, item: Entity, kind: QuantityKind) -> Option<String> {
-    let count = held.charges(item).unwrap_or(held.units(item) as u16);
-    let identified = held.known(item).is_some_and(|known| known.identified);
+fn count_label(
+    known: crate::game::items::Known,
+    count: Option<u16>,
+    charges: Option<u16>,
+    kind: QuantityKind,
+) -> Option<String> {
+    let count = charges.or(count).unwrap_or(1);
     match kind {
         QuantityKind::None | QuantityKind::Unlabelled => None,
         QuantityKind::Stack if count <= 1 => None,
-        QuantityKind::Charges | QuantityKind::Uses if !identified => Some("?".to_owned()),
+        QuantityKind::Charges | QuantityKind::Uses if !known.identified => Some("?".to_owned()),
         _ => Some(count.to_string()),
     }
 }
@@ -716,12 +720,14 @@ fn draw_header_hands(
     mut parts: Query<(&HeaderHand, &mut Visibility, Option<&mut Picture>, Option<&mut BitmapText>)>,
 ) {
     let (birth, armour, places) = members.get(screen.member).unwrap();
-    let worn = |slot| held.worn(screen.member, slot);
-    let two_handed =
-        held.worn_definition(screen.member, EquipSlot::Primary).is_some_and(|d| d.two_handed);
+    let hands = [EquipSlot::Primary, EquipSlot::Secondary].map(|slot| {
+        let item = held.worn(screen.member, slot)?;
+        Some((item, held.definition(item)))
+    });
+    let two_handed = hands[0].and_then(|(_, def)| def).is_some_and(|d| d.two_handed);
     for (part, mut visibility, picture, text) in &mut parts {
         let off = matches!(*part, HeaderHand::Hand(true) | HeaderHand::Count(true));
-        let item = worn(if off { EquipSlot::Secondary } else { EquipSlot::Primary });
+        let item = hands[usize::from(off)];
         visibility.set_if_neq(visible_if(!(off && two_handed)));
         match (*part, picture, text) {
             (HeaderHand::Background, Some(mut picture), _) => {
@@ -733,15 +739,16 @@ fn draw_header_hands(
             }
             (HeaderHand::Hand(_), Some(mut picture), _) => {
                 let (path, frame) =
-                    hand_art(birth.race, off, item.and_then(|e| held.definition(e)));
+                    hand_art(birth.race, off, item.and_then(|(_, definition)| definition));
                 let x = if frame == 0 { 133.0 } else { 132.0 };
                 show_sheet(&mut picture, &assets, path);
                 picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(frame);
                 picture.reborrow().map_unchanged(|p| &mut p.at.x).set_if_neq(x);
             }
             (HeaderHand::Count(_), _, Some(mut text)) => {
-                let value =
-                    item.and_then(|e| held.count(e)).map_or_else(String::new, |n| n.to_string());
+                let value = item
+                    .and_then(|(e, _)| held.count(e))
+                    .map_or_else(String::new, |n| n.to_string());
                 text.reborrow().map_unchanged(|text| &mut text.value).set_if_neq(value);
             }
             (HeaderHand::Armour, _, Some(mut text)) => {
@@ -923,28 +930,36 @@ fn draw_cells(
     let (users, attributes, skills) = members.get(screen.member).unwrap();
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
     let pack = held.pack(screen.member);
+    let mut worn = enum_map::EnumMap::<EquipSlot, Option<Entity>>::default();
+    for (slot, item) in held.wearing(screen.member) {
+        worn[slot].get_or_insert(item);
+    }
+    let pool = held.pool(*party);
     for (&cell, children) in &cells {
         let item = match cell {
             Cell::Pack(slot) => pack[slot],
-            _ => held.at(*party, cell.place(screen.member, pool_start)),
+            Cell::Slot(slot) => worn[slot],
+            Cell::Pool(index) => pool.get(pool_start + index).copied(),
         };
-        let definition = item.and_then(|i| Some((i, held.definition(i)?)));
+        let details = item.and_then(|i| held.details(i));
+        let definition = details.map(|(definition, ..)| definition);
         let grid = !matches!(cell, Cell::Slot(_));
-        let count = definition.and_then(|(i, d)| count_label(&held, i, d.quantity));
+        let mut count = details
+            .and_then(|(d, known, count, charges)| count_label(known, count, charges, d.quantity));
         for child in children.iter() {
             if let Ok((part, mut visible)) = decorations.get_mut(child) {
                 visible.set_if_neq(visible_if(match *part {
                     CellPart::Unusable => {
-                        grid && definition
-                            .is_some_and(|(_, d)| !d.admits(users, attributes, skills))
+                        grid && definition.is_some_and(|d| !d.admits(users, attributes, skills))
                     }
-                    CellPart::Unidentified => definition
-                        .is_some_and(|(i, _)| held.known(i).is_some_and(|known| !known.identified)),
+                    CellPart::Unidentified => {
+                        details.is_some_and(|(_, known, ..)| !known.identified)
+                    }
                     CellPart::Rim => !grid && definition.is_some(),
                 }));
             } else if let Ok((mut icon, mut visible)) = icons.get_mut(child) {
                 visible.set_if_neq(visible_if(definition.is_some()));
-                if let Some((_, definition)) = definition {
+                if let Some(definition) = definition {
                     show_sheet(
                         &mut icon,
                         &assets,
@@ -953,9 +968,9 @@ fn draw_cells(
                 }
             } else if let Ok((mut label, mut visible)) = counts.get_mut(child) {
                 visible.set_if_neq(visible_if(count.is_some()));
-                let value = count.as_deref().unwrap_or_default();
+                let value = count.take().unwrap_or_default();
                 if label.value != value {
-                    label.value = value.to_owned();
+                    label.value = value;
                 }
             }
         }

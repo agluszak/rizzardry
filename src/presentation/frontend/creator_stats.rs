@@ -455,10 +455,9 @@ pub(super) fn refresh(
     let attributes_left = allotted.attributes_left();
     let (picks_left, picks) = super::spell_picks(&calling, &granted, &picked, &content);
     let string = |id| strings.get(id);
+    let font = sheets.get(&art.font);
     let wrap = |id, width| {
-        sheets
-            .get(&art.font)
-            .map(|font| crate::presentation::notices::wrap(font, string(id), width))
+        font.map(|font| crate::presentation::notices::wrap(font, string(id), width))
             .unwrap_or_default()
     };
     let mut paragraphs = bevy::platform::collections::HashMap::<_, _>::default();
@@ -470,7 +469,7 @@ pub(super) fn refresh(
             .cloned()
             .unwrap_or_default()
     };
-    let errors = sheets.get(&art.font).map_or_else(Vec::new, |font| {
+    let errors = font.map_or_else(Vec::new, |font| {
         crate::presentation::notices::wrap(font, &session.message, 180)
     });
     let race_chosen = session.choices.race;
@@ -486,13 +485,18 @@ pub(super) fn refresh(
     });
     let traits = (if profession_chosen { profession_row.traits } else { EnumSet::empty() })
         | (if race_chosen { race.row().traits } else { EnumSet::empty() });
-    let traits =
+    let trait_name = |i| {
         bonus
+            .as_deref()
             .into_iter()
-            .chain(traits.iter().map(|ability| {
-                string(crate::content::ui::ABILITY_NAMES + ability as usize).to_owned()
-            }))
-            .collect::<Vec<_>>();
+            .chain(
+                traits
+                    .iter()
+                    .map(|ability| string(crate::content::ui::ABILITY_NAMES + ability as usize)),
+            )
+            .nth(i)
+            .unwrap_or_default()
+    };
     let skill_name = |skill: Skill| string(crate::content::ui::SKILL_NAMES + skill as usize);
     let when = |show: bool, value: &dyn Fn() -> String| {
         if show { value() } else { String::new() }
@@ -597,7 +601,13 @@ pub(super) fn refresh(
                 };
                 if amount == 0 { "-".into() } else { format!("{amount:+}") }
             }
-            Value::Trait(i) => traits.get(i).cloned().unwrap_or_default(),
+            Value::Trait(i) => {
+                let value = trait_name(i);
+                if label.value != value {
+                    label.value = value.to_owned();
+                }
+                continue;
+            }
             Value::ProfessionSkill(i) => when(profession_chosen, &|| {
                 if i == 0 {
                     Some(profession_row.bonus_skill)
@@ -653,6 +663,10 @@ pub(super) fn refresh(
             picture.frame = frame;
         }
     }
+    let mut attributes_done = None;
+    let mut reset_attributes = None;
+    let mut reset_skills = None;
+    let mut names_entered = None;
     for (entity, action, disabled) in &controls {
         let enabled = match *action {
             Action::Allocate(what, up) => {
@@ -661,15 +675,23 @@ pub(super) fn refresh(
             }
             Action::Page(Page::Skills) if session.mode.page() == Page::Magic => picks_left < picks,
             Action::Page(Page::Skills) => {
-                session.choices.complete() && allotted.attributes_done(&abilities)
+                session.choices.complete()
+                    && *attributes_done.get_or_insert_with(|| allotted.attributes_done(&abilities))
             }
-            Action::ResetAttributes => allotted.attributes.values().any(|&put| put > 0),
-            Action::ResetSkills => allotted.skills.values().any(|&put| put > 0),
+            Action::ResetAttributes => *reset_attributes
+                .get_or_insert_with(|| allotted.attributes.values().any(|&put| put > 0)),
+            Action::ResetSkills => {
+                *reset_skills.get_or_insert_with(|| allotted.skills.values().any(|&put| put > 0))
+            }
             Action::Page(Page::Review) => allotted.skills_done((&training, &usable)),
-            Action::Finish => {
-                names.iter().filter(|name| name.value().chars().any(|c| !c.is_whitespace())).count()
+            Action::Finish => *names_entered.get_or_insert_with(|| {
+                names
+                    .iter()
+                    .filter(|name| name.value().chars().any(|c| !c.is_whitespace()))
+                    .take(3)
+                    .count()
                     == 2
-            }
+            }),
             Action::ChooseProfession(choice) => {
                 let gender = crate::game::characters::creation::default_gender(
                     choice,

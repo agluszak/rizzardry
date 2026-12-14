@@ -397,8 +397,7 @@ fn draw_device_panel(
     let member = selected.member(&roster).map(|m| (m, members.get(m).unwrap()));
     // What the selected member can do, they can do only while they can act.
     let able = member.as_ref().filter(|(m, _)| able.contains(*m));
-    let name =
-        member.as_ref().map_or(String::new(), |(_, ((identity, ..), ..))| identity.name.clone());
+    let name = member.as_ref().map_or("", |(_, ((identity, ..), ..))| identity.name.as_str());
     let skill = able.and_then(|(_, ((_, calling, abilities), _, _, skills))| {
         interaction::lock_skill(calling, abilities, skills, true)
     });
@@ -413,8 +412,15 @@ fn draw_device_panel(
         let name = strings.get(crate::content::ui::TRAP_NAMES + trap);
         if name.is_empty() { "Trap" } else { name }.to_owned()
     };
-    let grade =
-        guards.get(on.0).ok().and_then(|guard| locks.trap(on.0, guard)).map(|(_, grade)| grade);
+    let (observed, guessed, grade) = if let Work::Disarming(disarming) = &interaction.work {
+        (
+            member.as_ref().and_then(|(member, _)| disarming.observed(*member)),
+            Some(interaction::trap_kind(panel.guess as u8)),
+            guards.get(on.0).ok().and_then(|guard| locks.trap(on.0, guard)).map(|(_, grade)| grade),
+        )
+    } else {
+        (None, None, None)
+    };
     let percent = |value: Option<u32>| value.map_or("-".to_owned(), |v| format!("{v}%"));
 
     let text = |role: Caption, parent: Entity| -> String {
@@ -440,7 +446,7 @@ fn draw_device_panel(
                     *difficulty
                 )))
             ),
-            (Caption::Status, Work::Looting) => name.clone(),
+            (Caption::Status, Work::Looting) => name.to_owned(),
             (Caption::Guess, _) => trap_name(panel.guess),
             (Caption::Control, work) => match (buttons.get(parent).ok().map(|(_, c, ..)| *c), work)
             {
@@ -454,11 +460,7 @@ fn draw_device_panel(
                     let mark = if disarming.disarmed[index] {
                         "ok"
                     } else {
-                        match member
-                            .as_ref()
-                            .and_then(|(m, _)| disarming.observed(*m))
-                            .map(|s| s[index])
-                        {
+                        match observed.map(|s| s[index]) {
                             Some(Observation::Present) => "!",
                             Some(Observation::Absent) => "-",
                             Some(Observation::Unknown) | None => "?",
@@ -512,7 +514,7 @@ fn draw_device_panel(
             (Control::Force, Work::Picking(_)) => force.is_some(),
             (Control::Component(index), Work::Disarming(disarming)) => {
                 skill.is_some()
-                    && interaction::trap_kind(panel.guess as u8).has(index)
+                    && guessed.is_some_and(|kind| kind.has(index))
                     && !disarming.disarmed[index]
             }
             (Control::Inspect, _) => skill.is_some(),

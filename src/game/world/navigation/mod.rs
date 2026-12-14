@@ -285,14 +285,18 @@ fn track_party_character(
     mut characters: Query<&mut Velocity3d, With<PartyCharacter>>,
 ) {
     for mut tracked in &mut characters {
-        tracked.velocity = velocity.0;
+        if tracked.velocity != velocity.0 {
+            tracked.velocity = velocity.0;
+        }
     }
 }
 
 /// Feed each walker's physical velocity back to Landmass.
 fn sync_walker_velocity(mut walkers: Query<(&LinearVelocity, &mut Velocity3d), With<Walker>>) {
     for (linear, mut velocity) in &mut walkers {
-        velocity.velocity = linear.0;
+        if velocity.velocity != linear.0 {
+            velocity.velocity = linear.0;
+        }
     }
 }
 
