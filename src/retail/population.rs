@@ -141,7 +141,7 @@ fn read_locks(payload: &[u8]) -> Result<Vec<LockRecord>, DecodeError> {
     }
     let mut locks = Vec::new();
     for _ in 0..count {
-        let trigger = lenient_string(bytes.take(0x80)?).to_uppercase();
+        let trigger = bytes.take(0x80)?;
         let record_version = bytes.i32()?;
         let kind = bytes.i32()?;
         let difficulty = bytes.i32()?;
@@ -158,7 +158,7 @@ fn read_locks(payload: &[u8]) -> Result<Vec<LockRecord>, DecodeError> {
             _ => continue,
         };
         locks.push(LockRecord {
-            trigger,
+            trigger: lenient_string(trigger).to_uppercase(),
             kind,
             difficulty,
             trap: u8::try_from(device).ok().filter(|&t| usize::from(t) < TRAP_TYPES),
@@ -197,8 +197,7 @@ fn read_monsters(data: &[u8]) -> Result<Vec<MonsterPlacement>, DecodeError> {
             if bytes.u8()? != 0 {
                 let name = bytes.take(64)?;
                 let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
-                script = Some(String::from_utf8_lossy(&name[..end]).into_owned())
-                    .filter(|name| !name.is_empty());
+                script = (end != 0).then(|| String::from_utf8_lossy(&name[..end]).into_owned());
                 bytes.take(4 + 4)?; // wait, line
                 let conditions = bytes.i32()?.max(0) as usize;
                 bytes.take(conditions)?;

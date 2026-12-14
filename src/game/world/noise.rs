@@ -143,7 +143,7 @@ const FARTHEST: f32 = 250.0;
 pub(super) fn investigate(
     mut groups: Query<(Entity, &GroupMembers, &Leader, Option<&mut Heard>), With<MonsterGroup>>,
     mut walkers: Query<
-        (&Position, &mut AgentTarget3d, Has<Investigating>),
+        (&Position, Option<&Rotation>, &mut AgentTarget3d, Has<Investigating>),
         (With<Monster>, Without<Combatant>, Without<Charging>),
     >,
     (navigation, archipelagos): (
@@ -162,8 +162,13 @@ pub(super) fn investigate(
         let leader = leader.member();
         // Whether the way to it is walked, decided once, by the leader.
         let mut heard = heard;
-        let leader_at = walkers.get(leader).ok().map(|(at, ..)| at.0);
+        let leader_at = heard.as_ref().and_then(|_| walkers.get(leader).ok().map(|(at, ..)| at.0));
+        let been = heard
+            .as_ref()
+            .zip(leader_at)
+            .is_some_and(|(heard, at)| at.distance(heard.at) < AT_THE_NOISE);
         if let Some(heard) = heard.as_deref_mut()
+            && !been
             && heard.walks.is_none()
         {
             let from = leader_at.unwrap_or(heard.at);
@@ -199,17 +204,17 @@ pub(super) fn investigate(
             }));
         }
         let heard = heard.as_deref().copied();
-        let been =
-            heard.zip(leader_at).is_some_and(|(heard, at)| at.distance(heard.at) < AT_THE_NOISE);
+
         if been {
             commands.entity(group).remove::<Heard>();
         }
         let heard = heard.filter(|_| !been);
         let walks = heard.is_some_and(|heard| heard.walks == Some(true));
         for member in members.iter() {
-            let Ok((at, mut target, investigating)) = walkers.get_mut(member) else { continue };
-            let fit = fit.contains(member);
-            match heard.filter(|_| fit) {
+            let Ok((at, rotation, mut target, investigating)) = walkers.get_mut(member) else {
+                continue;
+            };
+            match heard.filter(|_| fit.contains(member)) {
                 Some(heard) if walks => {
                     target.set_if_neq(AgentTarget3d::Point(heard.at));
                     if !investigating {
@@ -217,12 +222,14 @@ pub(super) fn investigate(
                     }
                 }
                 Some(heard) => {
-                    if let Some(turned) = facing(at.0, heard.at) {
+                    if let Some(turned) = facing(at.0, heard.at)
+                        && rotation.is_none_or(|rotation| rotation.0 != turned)
+                    {
                         commands.entity(member).insert(Rotation(turned));
                     }
                 }
                 None if investigating => {
-                    *target = AgentTarget3d::None;
+                    target.set_if_neq(AgentTarget3d::None);
                     commands.entity(member).remove::<Investigating>();
                 }
                 None => {}
@@ -256,7 +263,11 @@ pub(super) fn footsteps(
         commands.entity(*body).insert(Footfalls::default());
         return;
     };
-    walked.0 += velocity.0.with_y(0.0).length() * time.delta_secs();
+    let distance = velocity.0.with_y(0.0).length() * time.delta_secs();
+    if distance == 0.0 {
+        return;
+    }
+    walked.0 += distance;
     if walked.0 > A_STEP {
         walked.0 = 0.0;
         let loud = movement.running || search.on(false);

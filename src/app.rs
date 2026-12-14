@@ -130,7 +130,7 @@ pub fn build(options: &Options) -> Result<App, String> {
         Vec::new()
     };
     let start = PartyStart {
-        entrance: options.entrance(&level).map(str::to_owned),
+        entrance: options.entrance(&level).map(Into::into),
         eye: options.start,
         yaw: options.yaw.map(f32::to_radians),
         pitch: options.pitch.to_radians(),

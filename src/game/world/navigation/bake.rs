@@ -75,81 +75,130 @@ pub fn bake(
     collision: &CollisionMesh,
     settings: &NavmeshBakeSettings,
 ) -> Result<(NavigationMesh3d, RepairReport), String> {
-    let trimesh = TriMesh {
-        vertices: collision.vertices.iter().map(|&v| Vec3A::from(v)).collect(),
-        indices: collision.triangles.iter().map(|&t| UVec3::from_array(t)).collect(),
-        area_types: collision
-            .walkable
-            .iter()
-            .map(
-                |&walkable| {
-                    if walkable { AreaType::DEFAULT_WALKABLE } else { AreaType::NOT_WALKABLE }
-                },
-            )
-            .collect(),
-    };
-    let mut builder = ConfigBuilder {
-        agent_radius: settings.agent_radius,
-        agent_height: settings.agent_height,
-        walkable_climb: settings.walkable_climb,
-        walkable_slope_angle: settings.walkable_slope_degrees.to_radians(),
-        cell_size_fraction: settings.cell_size_fraction,
-        ..Default::default()
-    };
-    builder.aabb = trimesh.compute_aabb().ok_or("the level has no solid triangles")?;
-    let config = builder.build();
+    BakeInput::new(collision)?.bake(settings)
+}
 
-    // The pipeline of `bevy_rerecast_core`'s generator.
-    let error = |e: &dyn std::fmt::Display| e.to_string();
-    let mut heightfield = HeightfieldBuilder {
-        aabb: config.aabb,
-        cell_size: config.cell_size,
-        cell_height: config.cell_height,
+/// One collision projection feeds every requested walker size.
+pub(crate) struct BakeInput {
+    trimesh: TriMesh,
+    bounds: rerecast::Aabb3d,
+}
+
+impl BakeInput {
+    pub(crate) fn new(collision: &CollisionMesh) -> Result<Self, String> {
+        Self::with_props(collision, std::iter::empty())
     }
-    .build()
-    .map_err(|e| error(&e))?;
-    heightfield.rasterize_triangles(&trimesh, config.walkable_climb).map_err(|e| error(&e))?;
-    heightfield.filter_low_hanging_walkable_obstacles(config.walkable_climb);
-    heightfield.filter_ledge_spans(config.walkable_height, config.walkable_climb);
-    heightfield.filter_walkable_low_height_spans(config.walkable_height);
-    let mut compact = heightfield
-        .into_compact(config.walkable_height, config.walkable_climb)
+
+    pub(crate) fn with_props<'a>(
+        collision: &CollisionMesh,
+        props: impl Iterator<Item = &'a crate::content::level::PropModelPart>,
+    ) -> Result<Self, String> {
+        let mut trimesh = TriMesh {
+            vertices: collision.vertices.iter().map(|&v| Vec3A::from(v)).collect(),
+            indices: collision.triangles.iter().map(|&t| UVec3::from_array(t)).collect(),
+            area_types: collision
+                .walkable
+                .iter()
+                .map(
+                    |&walkable| {
+                        if walkable { AreaType::DEFAULT_WALKABLE } else { AreaType::NOT_WALKABLE }
+                    },
+                )
+                .collect(),
+        };
+        for part in props {
+            let base = trimesh.vertices.len() as u32;
+            trimesh.vertices.extend(
+                part.collision
+                    .vertices
+                    .iter()
+                    .map(|&v| Vec3A::from(part.transform.transform_point(v))),
+            );
+            trimesh.indices.extend(
+                part.collision.triangles.iter().map(|&triangle| UVec3::from_array(triangle) + base),
+            );
+            trimesh.area_types.extend(std::iter::repeat_n(
+                AreaType::NOT_WALKABLE,
+                part.collision.triangles.len(),
+            ));
+        }
+        let bounds = trimesh.compute_aabb().ok_or("the level has no solid triangles")?;
+        Ok(Self { trimesh, bounds })
+    }
+
+    pub(crate) fn bake(
+        &self,
+        settings: &NavmeshBakeSettings,
+    ) -> Result<(NavigationMesh3d, RepairReport), String> {
+        let config = ConfigBuilder {
+            aabb: self.bounds,
+            agent_radius: settings.agent_radius,
+            agent_height: settings.agent_height,
+            walkable_climb: settings.walkable_climb,
+            walkable_slope_angle: settings.walkable_slope_degrees.to_radians(),
+            cell_size_fraction: settings.cell_size_fraction,
+            ..Default::default()
+        }
+        .build();
+
+        // The pipeline of `bevy_rerecast_core`'s generator.
+        let error = |e: &dyn std::fmt::Display| e.to_string();
+        let mut heightfield = HeightfieldBuilder {
+            aabb: config.aabb,
+            cell_size: config.cell_size,
+            cell_height: config.cell_height,
+        }
+        .build()
         .map_err(|e| error(&e))?;
-    compact.erode_walkable_area(config.walkable_radius);
-    compact.build_distance_field();
-    compact
-        .build_regions(config.border_size, config.min_region_area, config.merge_region_area)
+        heightfield
+            .rasterize_triangles(&self.trimesh, config.walkable_climb)
+            .map_err(|e| error(&e))?;
+        heightfield.filter_low_hanging_walkable_obstacles(config.walkable_climb);
+        heightfield.filter_ledge_spans(config.walkable_height, config.walkable_climb);
+        heightfield.filter_walkable_low_height_spans(config.walkable_height);
+        let mut compact = heightfield
+            .into_compact(config.walkable_height, config.walkable_climb)
+            .map_err(|e| error(&e))?;
+        compact.erode_walkable_area(config.walkable_radius);
+        compact.build_distance_field();
+        compact
+            .build_regions(config.border_size, config.min_region_area, config.merge_region_area)
+            .map_err(|e| error(&e))?;
+        let contours = compact.build_contours(
+            config.max_simplification_error,
+            config.max_edge_len,
+            config.contour_flags,
+        );
+        let polygons =
+            contours.into_polygon_mesh(config.max_vertices_per_polygon).map_err(|e| error(&e))?;
+        let detail = DetailNavmesh::new(
+            &polygons,
+            &compact,
+            config.detail_sample_dist,
+            config.detail_sample_max_error,
+        )
         .map_err(|e| error(&e))?;
-    let contours = compact.build_contours(
-        config.max_simplification_error,
-        config.max_edge_len,
-        config.contour_flags,
-    );
-    let polygons =
-        contours.into_polygon_mesh(config.max_vertices_per_polygon).map_err(|e| error(&e))?;
-    let detail = DetailNavmesh::new(
-        &polygons,
-        &compact,
-        config.detail_sample_dist,
-        config.detail_sample_max_error,
-    )
-    .map_err(|e| error(&e))?;
-    let mut mesh = to_landmass(&polygons, &detail);
-    let report = repair(&mut mesh)?;
-    Ok((mesh, report))
+        let mut mesh = to_landmass(polygons, detail);
+        let report = repair(&mut mesh)?;
+        Ok((mesh, report))
+    }
 }
 
 /// Rerecast's polygon and detail meshes as an unvalidated Landmass navmesh.
 ///
 /// Adapted from `landmass_rerecast::convert_rerecast_navmesh_to_landmass_navmesh`
 /// (MIT OR Apache-2.0).
-fn to_landmass(polygon: &PolygonNavmesh, detail: &DetailNavmesh) -> NavigationMesh3d {
+fn to_landmass(polygon: PolygonNavmesh, mut detail: DetailNavmesh) -> NavigationMesh3d {
     let origin = polygon.aabb.min;
     let to_world = Vec3::new(polygon.cell_size, polygon.cell_height, polygon.cell_size);
     let per_polygon = polygon.max_vertices_per_polygon as usize;
+    let polygon_count = polygon.polygon_count();
+    for triangle in &mut detail.triangles {
+        triangle.swap(1, 2);
+    }
     NavigationMesh3d {
-        vertices: polygon.vertices.iter().map(|v| origin + v.as_vec3() * to_world).collect(),
-        polygons: (0..polygon.polygon_count())
+        vertices: polygon.vertices.into_iter().map(|v| origin + v.as_vec3() * to_world).collect(),
+        polygons: (0..polygon_count)
             .map(|i| {
                 polygon.polygons[i * per_polygon..][..per_polygon]
                     .iter()
@@ -159,7 +208,7 @@ fn to_landmass(polygon: &PolygonNavmesh, detail: &DetailNavmesh) -> NavigationMe
                     .collect()
             })
             .collect(),
-        polygon_type_indices: polygon.areas.iter().map(|a| a.0 as usize).collect(),
+        polygon_type_indices: polygon.areas.into_iter().map(|a| a.0 as usize).collect(),
         height_mesh: Some(HeightNavigationMesh3d {
             polygons: detail
                 .meshes
@@ -171,8 +220,8 @@ fn to_landmass(polygon: &PolygonNavmesh, detail: &DetailNavmesh) -> NavigationMe
                     triangle_count: m.triangle_count,
                 })
                 .collect(),
-            triangles: detail.triangles.iter().map(|&[a, b, c]| [a, c, b]).collect(),
-            vertices: detail.vertices.clone(),
+            triangles: detail.triangles,
+            vertices: detail.vertices,
         }),
     }
 }
@@ -205,6 +254,7 @@ pub fn repair(mesh: &mut NavigationMesh3d) -> Result<RepairReport, String> {
     let mut report = RepairReport::default();
     let vertices = &mesh.vertices;
     let mut keep = vec![true; mesh.polygons.len()];
+    let mut corners = Vec::new();
     for (index, polygon) in mesh.polygons.iter_mut().enumerate() {
         // Landmass checks the reversed order; work in that order.
         polygon.reverse();
@@ -229,10 +279,16 @@ pub fn repair(mesh: &mut NavigationMesh3d) -> Result<RepairReport, String> {
             }
         }
         let n = polygon.len();
-        let corners: Vec<Vec2> = polygon.iter().map(|&v| plane(vertices[v])).collect();
+        if n < 3 {
+            keep[index] = false;
+            report.degenerate_polygons += 1;
+            continue;
+        }
+        corners.clear();
+        corners.extend(polygon.iter().map(|&v| plane(vertices[v])));
         let area: f32 = (0..n).map(|i| corners[i].perp_dot(corners[(i + 1) % n])).sum();
         polygon.reverse();
-        if n < 3 || area == 0.0 {
+        if area == 0.0 {
             keep[index] = false;
             report.degenerate_polygons += 1;
         } else if area < 0.0 {

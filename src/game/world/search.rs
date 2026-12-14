@@ -180,7 +180,7 @@ pub fn search_pulse(
     let (the_party, position, body, movement, roster) = *party;
     let (from, forward) = (PartyBody::eye(position), body.forward());
     let running = movement.running;
-    let detects = laid.bonus(the_party).reveals;
+    let detects = laid.reveals(the_party);
     let mut best: Option<(u32, &Identity)> = None;
     for ((traits, member), attributes, skills) in members.iter_many(roster.iter()).matched() {
         let score = search_score(traits, skills, attributes, search.requested, running);

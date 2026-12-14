@@ -84,7 +84,8 @@ impl GameClock {
     pub fn advance_real(&mut self, real: std::time::Duration, rate: u64) -> Ticks {
         let nanos = self.nanos + real.as_nanos() as u64 * rate;
         self.nanos = nanos % 1_000_000;
-        self.advance(nanos / 1_000_000)
+        let millis = nanos / 1_000_000;
+        if millis == 0 { Ticks::default() } else { self.advance(millis) }
     }
 
     /// Pass `ms` of game time; returns the ticks crossed.
@@ -128,29 +129,31 @@ pub(crate) fn pass_time(
     let (party, position, body, velocity) = *party;
     let rate = if camp.is_some() { CAMPING_RATE } else { EXPLORATION_RATE };
     let ticks = clock.advance_real(time.delta(), rate);
-    // Retail tells running (fast movement) from walking; here the speed
-    // does, horizontally so that falling is not running.
-    let speed = Vec2::new(velocity.x, velocity.z).length();
+    if ticks.stamina == 0 && ticks.aging == 0 {
+        return;
+    }
     let pace = if camp.is_some() {
         Pace::Camping
-    } else if speed < RESTING_BELOW {
-        Pace::Still
-    } else if speed <= RUNNING_ABOVE {
-        Pace::Walking
     } else {
-        Pace::Running
+        // Horizontal speed: falling does not make the party run.
+        let speed = Vec2::new(velocity.x, velocity.z).length();
+        if speed < RESTING_BELOW {
+            Pace::Still
+        } else if speed <= RUNNING_ABOVE {
+            Pace::Walking
+        } else {
+            Pace::Running
+        }
     };
-    if ticks.stamina > 0 || ticks.aging > 0 {
-        commands.trigger(Elapsed { ticks, pace });
+    commands.trigger(Elapsed { ticks, pace });
+    if ticks.aging == 0 {
+        return;
     }
+    let eye = PartyBody::eye(position);
+    let forward = body.forward();
+    let warns = laid.warns(party);
+    let searching = search.on(false);
     for _ in 0..ticks.aging {
-        recognition.detect(
-            PartyBody::eye(position),
-            body.forward(),
-            None,
-            laid.bonus(party).warns,
-            search.on(false),
-            &mut rng,
-        );
+        recognition.detect(eye, forward, None, warns, searching, &mut rng);
     }
 }

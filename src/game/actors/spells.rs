@@ -202,11 +202,31 @@ impl Laid<'_, '_> {
     }
 
     pub fn get(&self, bearer: Entity, spell: SpellId) -> Option<Enchantment> {
-        self.listed(bearer).map(|(laid, _)| laid).find(|laid| laid.spell == spell)
+        self.enchantments(bearer).find(|laid| laid.spell == spell)
     }
 
     pub fn has(&self, bearer: Entity, spell: SpellId) -> bool {
         self.get(bearer, spell).is_some()
+    }
+
+    pub fn warns(&self, bearer: Entity) -> bool {
+        self.any_bonus(bearer, |row| row.warns)
+    }
+
+    pub fn reveals(&self, bearer: Entity) -> bool {
+        self.any_bonus(bearer, |row| row.reveals)
+    }
+
+    fn enchantments(&self, bearer: Entity) -> impl Iterator<Item = Enchantment> + '_ {
+        entities(&self.bearers, bearer)
+            .map(|entity| *self.spells.get(entity).expect("a spell laid").0)
+    }
+
+    fn any_bonus(&self, bearer: Entity, receives: impl Fn(&WhileLaid) -> bool) -> bool {
+        let Some(content) = &self.content else { return false };
+        self.enchantments(bearer).any(|laid| {
+            content.spells.get(laid.spell).is_some_and(|spell| receives(&spell.facts.laid))
+        })
     }
 
     pub fn for_actor(&self, actor: Entity) -> Bonus {
@@ -233,7 +253,7 @@ impl Laid<'_, '_> {
     /// What the spells on a bearer add together.
     pub fn bonus(&self, bearer: Entity) -> Bonus {
         let Some(content) = &self.content else { return Bonus::default() };
-        self.listed(bearer).fold(Bonus::default(), |mut sum, (laid, _)| {
+        self.enchantments(bearer).fold(Bonus::default(), |mut sum, laid| {
             if let Some(spell) = content.spells.get(laid.spell) {
                 sum += bonus(laid, &spell.facts.laid);
             }

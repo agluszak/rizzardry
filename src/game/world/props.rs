@@ -137,7 +137,8 @@ impl PropMotion {
 pub fn pose(keys: &[Transform], frame: f32) -> Transform {
     let last = keys.len() - 1;
     let frame = frame.clamp(0.0, last as f32);
-    let (index, t) = (frame.floor() as usize, frame.fract());
+    let index = frame as usize;
+    let t = frame - index as f32;
     if index >= last || t == 0.0 {
         return keys[index.min(last)];
     }
@@ -167,16 +168,19 @@ pub(super) fn animate_props(
         }
         let Some(model) = prop.model(owner, &definitions) else { continue };
         let step = model.frames_per_second * seconds;
-        motion.frame = if motion.target > motion.frame {
+        let frame = if motion.target > motion.frame {
             (motion.frame + step).min(motion.target)
         } else {
             (motion.frame - step).max(motion.target)
         };
+        if frame != motion.frame {
+            motion.frame = frame;
+        }
         for child in children {
             if let Ok((part, mut transform)) = parts.get_mut(*child) {
                 let keys = &model.parts[part.part].keys;
                 if !keys.is_empty() {
-                    transform.set_if_neq(pose(keys, motion.frame));
+                    transform.set_if_neq(pose(keys, frame));
                 }
             }
         }

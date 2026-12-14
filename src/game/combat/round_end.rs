@@ -340,7 +340,7 @@ fn look_again(
         PartyBody::eye(position),
         body.forward(),
         Some(combatants),
-        laid.bonus(party).warns,
+        laid.warns(party),
         false,
         &mut rng,
     );

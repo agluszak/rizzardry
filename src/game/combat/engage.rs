@@ -319,7 +319,7 @@ fn open_battle(
     info!("combat: {} monsters", joined.len());
     let (position, body, the_party, roster, movement) = *party;
     let (eye, forward) = (PartyBody::eye(position), body.forward());
-    let shadow_hound = laid.bonus(the_party).warns;
+    let shadow_hound = laid.warns(the_party);
     let searching = search.on(false);
     let view = crate::game::world::perception::View { eye, forward, far, searching };
     let members: Vec<_> = members.iter_many(roster.iter()).matched().collect();

@@ -918,12 +918,14 @@ pub(super) fn befalls_the_level(
         }
         // A named particle system of the level starts over.
         LevelAct::ParticleOff(ref name) | LevelAct::Particle(ref name) => {
-            let named = spots.definition().and_then(|definition| {
-                definition.particles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
-            });
-            for mut emitter in &mut emitters {
-                if Some(emitter.definition()) == named {
-                    emitter.set_active(matches!(&row, LevelAct::Particle(_)));
+            if let Some(named) = spots.definition().and_then(|level| {
+                level.particles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
+            }) {
+                let active = matches!(&row, LevelAct::Particle(_));
+                for mut emitter in &mut emitters {
+                    if emitter.definition() == named {
+                        emitter.set_active(active);
+                    }
                 }
             }
         }
@@ -942,7 +944,8 @@ pub(super) fn befalls_the_level(
         // The party goes in by an entrance, of this level or another.
         LevelAct::Travel(entrance) => {
             commands.queue(move |world: &mut World| {
-                world.write_message(crate::game::world::level::Travel { entrance });
+                world
+                    .write_message(crate::game::world::level::Travel { entrance: entrance.into() });
             });
         }
         // One of these, each as likely as another.
@@ -1458,9 +1461,9 @@ impl Readings<'_, '_> {
                 *count == 0 || own.into_iter().nth(*count - 1).is_some()
             }
             Reading::Level(number) => {
-                let asked = crate::content::levels::LEVELS.get(usize::from(*number));
-                let asked = asked.map(|level| level.path());
-                self.levels.iter().any(|(level, _)| Some(&level.path) == asked.as_ref())
+                crate::content::levels::LEVELS.get(usize::from(*number)).is_some_and(|asked| {
+                    self.levels.iter().any(|(level, _)| level.info == Some(asked))
+                })
             }
             Reading::LevelVar(name, value) => {
                 self.levels.iter().any(|(_, state)| state.value(name) == *value)

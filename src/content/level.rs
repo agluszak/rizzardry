@@ -363,7 +363,7 @@ pub enum Arrival {
     /// An entrance trigger of another level, named by its location code and
     /// number, e.g. `MO201`.
     Entrance {
-        entrance: String,
+        entrance: std::sync::Arc<str>,
         /// Ask "Proceed to <level>?" first.
         ask: bool,
     },

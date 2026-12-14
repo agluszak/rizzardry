@@ -54,7 +54,7 @@ pub(super) fn arrival(sections: &LevelSections, name: &str, ask: bool) -> Option
         });
     }
     crate::content::levels::LevelInfo::for_entrance(name)?;
-    Some(Arrival::Entrance { entrance: name.to_uppercase(), ask })
+    Some(Arrival::Entrance { entrance: name.to_uppercase().into(), ask })
 }
 
 pub fn teleport_arrival(sections: &LevelSections, item: &ItemTrigger) -> Option<Arrival> {
@@ -156,7 +156,10 @@ mod tests {
             let to = crate::content::levels::LevelInfo::for_entrance(entrance)
                 .unwrap_or_else(|| panic!("{from}: {entrance} names no level"))
                 .path();
-            assert!(entrances[&to].contains(entrance), "{from}: {entrance} is not in {to}");
+            assert!(
+                entrances[&to].iter().any(|name| name == entrance.as_ref()),
+                "{from}: {entrance} is not in {to}"
+            );
         }
         // 43 triggers name a destination in their own level; random ones
         // name several.

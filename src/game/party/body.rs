@@ -223,7 +223,7 @@ impl PartyPlacement<'_, '_> {
 /// trigger, unless an explicit eye position (metres) or facing overrides it.
 #[derive(Debug, Clone, Default)]
 pub struct PartyStart {
-    pub entrance: Option<String>,
+    pub entrance: Option<std::sync::Arc<str>>,
     pub eye: Option<Vec3>,
     pub yaw: Option<f32>,
     pub pitch: f32,

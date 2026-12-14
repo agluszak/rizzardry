@@ -8,7 +8,7 @@ use bevy::asset::LoadContext;
 use bevy::prelude::*;
 use bevy_landmass::{HeightNavigationMesh3d, HeightPolygon, NavMesh3d, NavigationMesh3d};
 
-use super::bake::{NavmeshBakeSettings, SIZE_CLASSES, bake};
+use super::bake::{BakeInput, NavmeshBakeSettings, SIZE_CLASSES};
 use crate::bytes::{Bytes, Truncated};
 use crate::content::level::CollisionMesh;
 
@@ -32,6 +32,7 @@ pub enum NavmeshAssetError {
 // little-endian counts and values.
 const MAGIC: &[u8; 4] = b"RZNM";
 const VERSION: u32 = 1;
+const COLLISION_KEY_FORMAT: u8 = 2;
 
 fn encode(mesh: &NavigationMesh3d) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
@@ -130,13 +131,45 @@ pub fn cache_stem(level: &Path, class: usize) -> PathBuf {
 
 /// Hash the collision once, rather than serializing it for each size class.
 pub fn collision_key(mesh: &CollisionMesh) -> u64 {
+    collision_key_with(mesh, &[])
+}
+
+fn collision_key_with(
+    mesh: &CollisionMesh,
+    parts: &[&crate::content::level::PropModelPart],
+) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
-    mesh.vertices.len().hash(&mut hasher);
+    COLLISION_KEY_FORMAT.hash(&mut hasher);
+    let vertex_count =
+        mesh.vertices.len() + parts.iter().map(|part| part.collision.vertices.len()).sum::<usize>();
+    vertex_count.hash(&mut hasher);
     for v in &mesh.vertices {
         v.to_array().map(f32::to_bits).hash(&mut hasher);
     }
-    mesh.triangles.hash(&mut hasher);
-    mesh.walkable.hash(&mut hasher);
+    for part in parts {
+        for &v in &part.collision.vertices {
+            part.transform.transform_point(v).to_array().map(f32::to_bits).hash(&mut hasher);
+        }
+    }
+    let prop_triangles = parts.iter().map(|part| part.collision.triangles.len()).sum::<usize>();
+    (mesh.triangles.len() + prop_triangles).hash(&mut hasher);
+    for triangle in &mesh.triangles {
+        triangle.hash(&mut hasher);
+    }
+    let mut base = mesh.vertices.len() as u32;
+    for part in parts {
+        for triangle in &part.collision.triangles {
+            triangle.map(|index| base + index).hash(&mut hasher);
+        }
+        base += part.collision.vertices.len() as u32;
+    }
+    (mesh.walkable.len() + prop_triangles).hash(&mut hasher);
+    for &walkable in &mesh.walkable {
+        walkable.hash(&mut hasher);
+    }
+    for _ in 0..prop_triangles {
+        false.hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -147,7 +180,20 @@ impl NavmeshCache {
         class: usize,
         collision: &CollisionMesh,
         key: u64,
-    ) -> Result<NavigationMesh3d, NavmeshAssetError> {
+    ) -> Result<bevy_landmass::ValidNavigationMesh3d, NavmeshAssetError> {
+        let baked = std::cell::OnceCell::new();
+        self.cached_navmesh(level, class, key, || {
+            baked.get_or_init(|| BakeInput::new(collision)).as_ref().map_err(Clone::clone)
+        })
+    }
+
+    fn cached_navmesh<'a>(
+        &self,
+        level: &Path,
+        class: usize,
+        key: u64,
+        input: impl FnOnce() -> Result<&'a BakeInput, String>,
+    ) -> Result<bevy_landmass::ValidNavigationMesh3d, NavmeshAssetError> {
         let settings = NavmeshBakeSettings { agent_radius: SIZE_CLASSES[class], ..default() };
         let mut hasher = std::hash::DefaultHasher::new();
         (key, format!("{settings:?}"), VERSION).hash(&mut hasher);
@@ -155,16 +201,23 @@ impl NavmeshCache {
             .cache
             .join(cache_stem(level, class))
             .with_extension(format!("{:016x}.{NAVMESH_EXTENSION}", hasher.finish()));
-        if let Some(mesh) = std::fs::read(&cached).ok().and_then(|bytes| decode(&bytes).ok()) {
+        if let Some(mesh) = std::fs::read(&cached)
+            .ok()
+            .and_then(|bytes| decode(&bytes).ok())
+            .and_then(|mesh| mesh.validate().ok())
+        {
             return Ok(mesh);
         }
-        let (mesh, report) = bake(collision, &settings).map_err(NavmeshAssetError::Bake)?;
+        let (mesh, report) =
+            input().and_then(|input| input.bake(&settings)).map_err(NavmeshAssetError::Bake)?;
         if report.inverted_polygons > 0 {
             warn!("navmesh dropped folded polygons: {report:?}");
         } else if report != Default::default() {
             info!("navmesh repaired: {report:?}");
         }
-        match publish(&cached, &encode(&mesh)) {
+        let encoded = encode(&mesh);
+        let mesh = mesh.validate().map_err(|e| NavmeshAssetError::Invalid(format!("{e:?}")))?;
+        match publish(&cached, &encoded) {
             Ok(()) => remove_superseded(&cached),
             Err(error) => warn!("could not cache {}: {error}", cached.display()),
         }
@@ -211,23 +264,47 @@ impl NavmeshCache {
         props: &[crate::content::level::PropModel],
     ) -> Result<Vec<Handle<NavMesh3d>>, NavmeshAssetError> {
         let path = context.path().path().to_owned();
-        let mut collision = collision.clone();
-        for prop in props.iter().filter(|prop| prop.collidable) {
-            for part in &prop.parts {
-                collision.append(&part.collision, &part.transform, false);
-            }
-        }
-        let key = collision_key(&collision);
+        let props: Vec<_> =
+            props.iter().filter(|prop| prop.collidable).flat_map(|prop| &prop.parts).collect();
+        let key = collision_key_with(collision, &props);
+        let baked = std::cell::OnceCell::new();
         (0..SIZE_CLASSES.len())
             .map(|class| {
-                let mesh = self.navmesh(&path, class, &collision, key)?;
-                let valid =
-                    mesh.validate().map_err(|e| NavmeshAssetError::Invalid(format!("{e:?}")))?;
+                let mesh = self.cached_navmesh(&path, class, key, || {
+                    baked
+                        .get_or_init(|| BakeInput::with_props(collision, props.iter().copied()))
+                        .as_ref()
+                        .map_err(Clone::clone)
+                })?;
                 Ok(context.add_labeled_asset(
                     format!("walker_{class}"),
-                    NavMesh3d { nav_mesh: Arc::new(valid) },
+                    NavMesh3d { nav_mesh: Arc::new(mesh) },
                 ))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::level::PropModelPart;
+
+    #[test]
+    fn prebake_and_game_hash_the_same_placed_collision() {
+        let triangle = CollisionMesh {
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+            triangles: vec![[0, 1, 2]],
+            walkable: vec![true],
+        };
+        let part = PropModelPart {
+            transform: Transform::from_xyz(5.0, 3.0, 11.0)
+                .with_rotation(Quat::from_rotation_y(0.3)),
+            keys: vec![],
+            collision: triangle.clone(),
+        };
+        let mut combined = triangle.clone();
+        combined.append(&part.collision, &part.transform, false);
+        assert_eq!(collision_key(&combined), collision_key_with(&triangle, &[&part]));
     }
 }

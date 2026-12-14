@@ -45,14 +45,15 @@ pub struct Level {
 impl Level {
     /// The level at a retail `.pvl` path, with its gameplay prerequisites.
     pub fn load(path: &str, assets: &AssetServer) -> Self {
-        Self::load_known(path, LevelInfo::for_path(path), assets)
+        Self::from_path(path.to_owned(), LevelInfo::for_path(path), assets)
     }
 
-    fn load_known(path: &str, info: Option<&'static LevelInfo>, assets: &AssetServer) -> Self {
-        Level {
-            path: path.to_owned(),
+    fn from_path(path: String, info: Option<&'static LevelInfo>, assets: &AssetServer) -> Self {
+        let definition = assets.load(crate::content::paths::retail(&path));
+        Self {
+            path,
             info,
-            definition: assets.load(crate::content::paths::retail(path)),
+            definition,
             messages: info
                 .map(|info| assets.load(crate::content::paths::level_messages(info.folder))),
         }
@@ -96,12 +97,16 @@ impl LevelEntities {
 #[derive(Component, Debug, Clone)]
 #[component(immutable)]
 pub struct TravelQuestion {
-    pub entrance: String,
+    pub entrance: std::sync::Arc<str>,
 }
 
 /// Replace the one pending question. The new identity rejects answers from
 /// the dismissed dialog, including two asks before presentation has run.
-pub fn ask_travel(world: &mut World, level: Entity, entrance: String) -> Option<Entity> {
+pub fn ask_travel(
+    world: &mut World,
+    level: Entity,
+    entrance: std::sync::Arc<str>,
+) -> Option<Entity> {
     world.get::<InPlay>(level)?;
     let pending = world.get::<LevelEntities>(level).and_then(|owned| {
         owned
@@ -127,7 +132,7 @@ pub struct TravelAnswer {
 /// Leave the level for one of another level's entrances, e.g. `MO201`.
 #[derive(Message, Debug, Clone)]
 pub struct Travel {
-    pub entrance: String,
+    pub entrance: std::sync::Arc<str>,
 }
 
 /// Accept travel: from here until the destination commits or fails, the
@@ -145,7 +150,7 @@ pub fn travel(
     camp: Option<Res<crate::game::camp::Camp>>,
     mut movement: Query<&mut crate::game::party::body::PartyMovement>,
 ) {
-    let mut entrance = requests.read().last().map(|request| request.entrance.as_str());
+    let mut entrance = requests.read().last().map(|request| &request.entrance);
     let mut answered = None;
     for answer in answers.read() {
         // Only one question is allowed at a time; the first valid answer spends it.
@@ -175,13 +180,14 @@ pub fn travel(
         }
     }
     for mut movement in &mut movement {
-        *movement = default();
+        movement.set_if_neq(default());
     }
     let path = info.path();
-    let start = PartyStart { entrance: Some(entrance.to_owned()), ..default() };
+    let start = PartyStart { entrance: Some(entrance.clone()), ..default() };
+    let name = Name::new(path.clone());
     commands.spawn((
-        Name::new(path.clone()),
-        Destination::new(Level::load_known(&path, Some(info), &assets), start, Entry::Travel),
+        name,
+        Destination::new(Level::from_path(path, Some(info), &assets), start, Entry::Travel),
     ));
 }
 
@@ -523,7 +529,7 @@ mod tests {
         assert!(world.get::<TravelQuestion>(first).is_some());
         let next = ask_travel(&mut world, played, "next".into()).unwrap();
         assert!(world.get_entity(first).is_err());
-        assert_eq!(world.get::<TravelQuestion>(next).unwrap().entrance, "next");
+        assert_eq!(world.get::<TravelQuestion>(next).unwrap().entrance.as_ref(), "next");
         assert_eq!(world.get::<LevelOwned>(next).unwrap().0, played);
     }
 }
