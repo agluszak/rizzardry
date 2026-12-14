@@ -10,18 +10,17 @@ use super::identify::{GroupMember, MonsterGroup};
 use crate::content::level::LevelDefinition;
 use crate::content::monster::MonsterBody;
 use crate::content::species::MonsterCatalog;
-use crate::content::spells::SpellCatalog;
 use crate::game::data::Catalogs;
 use crate::game::rng::GameRng;
 use crate::game::world::items::place_item;
 use crate::game::world::level::InPlay;
 
-/// A monster in the level: which one (its level-unique location id), what
-/// it is and its body. Its health, stamina, conditions and spells are its
+/// A monster in the level: what it is and its body. Its health, stamina, conditions and spells are its
 /// [`Vitals`](crate::game::characters::Vitals).
 #[derive(Component, Clone, Debug)]
 pub struct Monster {
-    pub location: i32,
+    /// An authored placement order, not an actor ID. Spawned actors have none.
+    pub placement: Option<i32>,
     pub species: u32,
     pub body: ScaledBody,
 }
@@ -36,6 +35,7 @@ pub struct Newborn {
     pub conditions: crate::game::characters::Conditions,
     /// Stamina already spent by a companion returning to their world body.
     pub retained_stamina: Option<u32>,
+    speed: f32,
     frame: crate::game::actors::Frame,
     pub feet: Vec3,
     pub yaw: f32,
@@ -51,12 +51,9 @@ impl Newborn {
         body: &MonsterBody,
         rng: &mut GameRng,
     ) -> Self {
-        let rolled = Self::rolled(
-            (placed.location, placed.species),
-            (placed.position, placed.yaw),
-            (kind, body),
-            rng,
-        );
+        let mut rolled =
+            Self::rolled(placed.species, (placed.position, placed.yaw), (kind, body), rng);
+        rolled.monster.placement = Some(placed.location);
         Self { script: placed.script.clone(), ..rolled }
     }
 
@@ -65,18 +62,20 @@ impl Newborn {
     /// Random(1000) for the size; its left-handed mirror draw, presentation
     /// only, is not taken from gameplay's stream.
     pub fn rolled(
-        (location, species): (i32, u32),
+        species: u32,
         (feet, yaw): (Vec3, f32),
         (kind, body): (&crate::content::species::Species, &MonsterBody),
         rng: &mut GameRng,
     ) -> Self {
         let max_hp = rng.roll(kind.hit_points).max(1);
         let max_stamina = rng.roll(kind.stamina);
-        let body = ScaledBody::new(body, rng.below(1000));
+        let scaled = ScaledBody::new(body, rng.below(1000));
+        let speed = body.movement_rate * scaled.scale;
         Newborn {
-            monster: Monster { location, species, body },
+            monster: Monster { placement: None, species, body: scaled },
             conditions: default(),
             retained_stamina: None,
+            speed,
             frame: crate::game::actors::Frame { health: max_hp, stamina: max_stamina },
             feet,
             yaw,
@@ -115,9 +114,6 @@ pub struct ScaledBody {
     pub radius: f32,
     /// Its eyes above its feet (its scaled target height).
     pub eye_height: f32,
-    /// How fast it walks, in metres a second; 0 for those that do not
-    /// (retail's navigator scales speed with size, `Navigator::SetScale`).
-    pub speed: f32,
 }
 
 impl ScaledBody {
@@ -128,7 +124,6 @@ impl ScaledBody {
             scale,
             radius: definition.fight_radius * scale,
             eye_height: definition.target_height * scale,
-            speed: definition.movement_rate * scale,
         }
     }
 }
@@ -150,6 +145,17 @@ impl MonsterBodies {
         assets.get(self.0.get(&species)?)
     }
 
+    pub fn request(
+        &mut self,
+        species: u32,
+        kind: &crate::content::species::Species,
+        assets: &AssetServer,
+    ) -> &Handle<MonsterBody> {
+        self.0
+            .entry(species)
+            .or_insert_with(|| assets.load(crate::content::paths::monster(&kind.model)))
+    }
+
     /// The bodies of every species a level may bring into play, loading any
     /// not yet requested, since a group called up in play must have its
     /// body ready: those it places, its random encounters and their
@@ -160,79 +166,64 @@ impl MonsterBodies {
         species: &MonsterCatalog,
         assets: &AssetServer,
     ) -> Self {
+        let mut seen = std::collections::HashSet::new();
         let encountered = geometry
             .encounters
             .generators
             .iter()
             .filter_map(|generator| generator.table)
-            .flat_map(|table| &geometry.encounters.tables[table].entries)
-            .flat_map(|entry| {
-                std::iter::once(entry.species)
-                    .chain(species[entry.species].companions.iter().flatten().map(|&(id, _)| id))
-            });
-        let mut spawnable: Vec<_> =
-            geometry.monsters.iter().map(|placed| placed.species).chain(encountered).collect();
-        spawnable.extend(crate::game::magic::workings::ELEMENTALS);
-        let mut next = 0;
-        while let Some(&id) = spawnable.get(next) {
-            if let Some(called) = species
-                .kind(id)
-                .and_then(|kind| crate::game::hits::specials::special(kind.special.kind?).summons)
-                && !spawnable.contains(&called)
-            {
-                spawnable.push(called);
+            .filter(|&table| seen.insert(table))
+            .map(|table| &geometry.encounters.tables[table])
+            .flat_map(|table| table_species(table, species));
+        let placed = geometry.monsters.iter().map(|placed| placed.species);
+        let mut bodies = Self::default();
+        bodies.request_all(
+            placed.chain(encountered).chain(crate::game::magic::workings::ELEMENTALS),
+            species,
+            assets,
+        );
+        bodies
+    }
+
+    /// Prepare a set of bodies and those their special attacks can summon.
+    pub(crate) fn request_all(
+        &mut self,
+        ids: impl IntoIterator<Item = u32>,
+        species: &MonsterCatalog,
+        assets: &AssetServer,
+    ) {
+        let mut considered = std::collections::HashSet::new();
+        for mut id in ids {
+            while considered.insert(id) {
+                let Some(kind) = species.kind(id) else { break };
+                self.request(id, kind, assets);
+                let Some(called) = kind
+                    .special
+                    .kind
+                    .and_then(|kind| crate::game::hits::specials::special(kind).summons)
+                else {
+                    break;
+                };
+                id = called;
             }
-            next += 1;
         }
-        Self(
-            spawnable
-                .into_iter()
-                .filter_map(|id| {
-                    let kind = species.kind(id)?;
-                    Some((id, assets.load(crate::content::paths::monster(&kind.model))))
-                })
-                .collect(),
-        )
     }
 }
 
-/// The name an actor goes by in the world's inspector.
-fn actor_name(species: &MonsterCatalog, (id, location): (u32, i32)) -> String {
-    format!("{} #{location}", species[id].name)
+pub(crate) fn table_species<'a>(
+    table: &'a crate::content::level::EncounterTable,
+    species: &'a MonsterCatalog,
+) -> impl Iterator<Item = u32> + 'a {
+    table.entries.iter().flat_map(|entry| {
+        std::iter::once(entry.species)
+            .chain(species[entry.species].companions.iter().flatten().map(|&(id, _)| id))
+    })
 }
 
 /// A monster of a species magic never takes as a target or victim (retail
 /// `untargetable`).
 #[derive(Component, Debug)]
 pub struct Untargetable;
-
-/// How well a monster's kind hides outside a fight: the rating the Monster
-/// Editor gives it (retail record 0x248). The party makes it out less far for
-/// each point (`docs/rules/monsters.md` section 2).
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Camouflage(pub u8);
-
-/// What a monster's death is worth in experience to a fight: its species'.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Worth(pub u32);
-
-/// Killing it is something for its killer to speak of.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Notable;
-
-/// How a body carries itself in a fight when it decides for itself: its
-/// species' temper.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Temper(pub crate::content::species::Temper);
-
-/// The special attack a body may make at its turn: its species'.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Special(pub crate::content::species::SpecialAttack);
-
-/// The chance in percent a body casts at its turn when it decides for
-/// itself and has a spell worth casting.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct CastChance(pub u8);
 
 /// What a species makes one of its own of: its abilities, level, kind and
 /// what that lets it do, its natural guard, resistances and mending, and
@@ -272,34 +263,31 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
     // What it strikes with: each of its species' attacks an arm, all in its
     // main hand.
     let rogue = kind.kind == MonsterKind::Rogue;
-    let (attacks, swings) =
-        (u32::from(kind.attacks_per_round), u32::from(kind.swings_per_round.max(1)));
-    let lands = kind.hits_on_party;
-    let arms = Arms::Natural(
-        kind.attacks
+    let arms = Arms::Natural {
+        attacks_per_round: u32::from(kind.attacks_per_round),
+        swings: Swings { most: u32::from(kind.swings_per_round.max(1)), extra: 0 },
+        attacks: kind
+            .attacks
             .iter()
             .map(|swung| Arm {
                 hand: WeaponSlot::Primary,
                 reach: swung.reach,
                 modes: swung.modes,
-                rolls: Rolls { dice: swung.damage, punch: swung.damage, kick: swung.damage },
+                rolls: Rolls { dice: swung.damage, unarmed: None },
                 effects: swung.effects,
                 rating: swung.score as i32,
-                attacks,
-                swings: Swings { most: swings, extra: 0 },
                 word: Some((swung.word, swung.named())),
-                lands_on_party: Some(lands),
                 sound: swung.sound_class,
                 modern: swung.tires_little(),
-                fatigue_pierces: swung.tires_little(),
                 ambushes: rogue && swung.reach <= Reach::Touch,
                 ..default()
             })
             .collect(),
-    );
+        hit_weights: kind.hits_on_party,
+    };
     (
         abilities,
-        (Level(u32::from(kind.level)), crate::game::actors::Mastery(kind.level)),
+        Level(kind.level as u32),
         Kind(kind.kind),
         crate::game::actors::Immune(crate::game::hits::defences::immune(kind.kind)),
         nature,
@@ -310,23 +298,20 @@ pub(crate) fn made_of(kind: &crate::content::species::Species) -> impl Bundle {
 
 /// Make a monster an actor of its level: standing at its feet and facing
 /// its heading, in its group, and a walker if it walks.
-pub(crate) fn embody(
+fn embody(
     entity: &mut EntityCommands,
     root: Entity,
-    (feet, yaw, body): (Vec3, f32, ScaledBody),
-    (group, kind, spells): (Option<Entity>, &crate::content::species::Species, &SpellCatalog),
+    (feet, yaw, radius, speed): (Vec3, f32, f32, f32),
+    (group, kind): (Option<Entity>, &crate::content::species::Species),
     (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
 ) {
-    let ScaledBody { radius, speed, .. } = body;
-    entity.insert((
-        Transform::from_translation(feet + Vec3::Y * super::navigation::float_height(speed))
-            .with_rotation(Quat::from_rotation_y(yaw)),
-        LevelOwned(root),
-    ));
+    let height = super::navigation::float_height(speed);
+    let centre = feet + Vec3::Y * height;
+    let rotation = Quat::from_rotation_y(yaw);
+    entity.insert((Transform::from_translation(centre).with_rotation(rotation), LevelOwned(root)));
     if let Some(group) = group {
         entity.insert(GroupMember(group));
     }
-    let allegiance = super::hostility::Allegiance::of(kind);
     entity.insert(made_of(kind));
     if kind.vulnerable_from_behind {
         entity.insert(crate::game::actors::VulnerableFromBehind);
@@ -337,32 +322,17 @@ pub(crate) fn embody(
             crate::content::characters::Trait::EffectiveWhileBlind.into(),
         ));
     }
-    entity.insert((
-        allegiance,
-        Worth(kind.experience),
-        crate::game::combat::effort::Labours,
-        Camouflage(kind.camouflage),
-        Temper(kind.temper),
-        Special(kind.special),
-        CastChance(kind.magic.chance),
-        crate::game::combat::monster::slot::of_kind(kind, spells),
-    ));
-    if matches!(
-        kind.kind,
-        crate::content::species::MonsterKind::Ranger
-            | crate::content::species::MonsterKind::Alchemist
-            | crate::content::species::MonsterKind::Ninja
-    ) {
-        entity.insert(crate::game::actors::KeepsAlchemy);
-    }
-    if kind.notable {
-        entity.insert(Notable);
-    }
     if kind.untargetable {
         entity.insert(Untargetable);
     }
     if speed > 0.0 {
-        super::navigation::insert_walker(entity, (feet, yaw), (radius, speed), navigation, configs);
+        super::navigation::insert_walker(
+            entity,
+            (centre, rotation, height),
+            (radius, speed),
+            navigation,
+            configs,
+        );
     }
 }
 
@@ -414,19 +384,21 @@ pub fn scatter(
 }
 
 /// A group come into the level (retail `CreateGroup`): its members as
-/// rolled and placed, under the group id given, with the stance something
-/// set on it. Returns the group and its members.
+/// rolled and placed, with the stance something set on it.
 pub fn spawn_group(
     commands: &mut Commands,
     root: Entity,
     members: impl IntoIterator<Item = Newborn>,
-    (authored, set): (i32, Option<super::hostility::SetStance>),
+    set: Option<super::hostility::SetStance>,
     content: &Catalogs,
     navigation: (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
     mut member_added: impl FnMut(&mut EntityCommands),
 ) -> Entity {
-    let group =
-        commands.spawn((MonsterGroup { authored, set, ..default() }, LevelOwned(root))).id();
+    let mut group = commands.spawn((MonsterGroup::default(), LevelOwned(root)));
+    if let Some(set) = set {
+        group.insert(set);
+    }
+    let group = group.id();
     let (navigation, configs) = navigation;
     for member in members {
         member_added(&mut member.spawn(
@@ -452,68 +424,39 @@ impl Newborn {
         content: &Catalogs,
         navigation: (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
     ) -> EntityCommands<'a> {
-        let Self { monster, conditions, retained_stamina, frame, feet, yaw, script } = self;
+        let Self { monster, conditions, retained_stamina, speed, frame, feet, yaw, script } = self;
         let mut vitals = crate::game::characters::Vitals::full(frame.health, frame.stamina);
         if let Some(current) = retained_stamina {
             vitals.stamina.current = current.min(frame.stamina);
         }
-        let (body, id, location) = (monster.body, monster.species, monster.location);
+        let (body, id) = (monster.body, monster.species);
         let kind = &content.species[id];
         let budget = SpellBudget(kind.magic.budget.max(0) as u32);
-        let name = actor_name(&content.species, (id, location));
-        let mut entity =
-            commands.spawn((Name::new(name), monster, vitals, frame, conditions, budget));
+        let name = Name::new(kind.name.clone());
+        let mut entity = commands.spawn((name, monster, vitals, frame, conditions, budget));
         if let Some(person) = person {
             entity.insert(crate::game::npcs::Embodies(person));
         }
         if let Some(script) = script {
             entity.insert((super::bidden::Script(script), super::bidden::Home(feet)));
         }
-        embody(&mut entity, root, (feet, yaw, body), (group, kind, &content.spells), navigation);
+        embody(&mut entity, root, (feet, yaw, body.radius, speed), (group, kind), navigation);
         entity
     }
 }
 
-/// On a level root: its monsters still unborn, as rolled with the rest
-/// (retail `plsUnbornMonsterList`). They are not in the world, so they take
-/// no part in anything until their group is born.
-#[derive(Component, Clone, Debug, Default)]
-pub struct Unborn(pub Vec<(i32, Newborn)>);
+/// The members waiting for their group to enter play. Their group already
+/// exists; nothing has to look it up or recreate it when they are born.
+#[derive(Component, Debug)]
+pub struct Unborn(pub Vec<Newborn>);
 
-/// The next free monster location and group ids of a level: past every
-/// one its monsters and groups hold, the unborn's included.
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct PopulationIds<'w, 's> {
-    monsters: Query<'w, 's, (&'static Monster, &'static LevelOwned)>,
-    groups: Query<'w, 's, (&'static MonsterGroup, &'static LevelOwned)>,
-}
-
-impl PopulationIds<'_, '_> {
-    pub fn next(&self, root: Entity, unborn: &Unborn) -> (i32, i32) {
-        let locations =
-            self.monsters.iter().filter(|(_, owner)| owner.0 == root).map(|(m, _)| m.location);
-        let groups =
-            self.groups.iter().filter(|(_, owner)| owner.0 == root).map(|(g, _)| g.authored);
-        (
-            locations.chain(unborn.0.iter().map(|(_, k)| k.monster.location)).max().unwrap_or(0)
-                + 1,
-            groups.chain(unborn.0.iter().map(|&(group, _)| group)).max().unwrap_or(0) + 1,
-        )
-    }
-}
-
-/// A group of `count` of a species called up in play, nine at most, rolled
-/// in order: the first takes
-/// `location`, the next the one after, and so on.
+/// A group called up in play rolls up to nine bodies.
 pub fn roll_group(
-    location: i32,
     (id, count): (u32, u32),
     (kind, body): (&crate::content::species::Species, &MonsterBody),
     rng: &mut GameRng,
 ) -> Vec<Newborn> {
-    (0..count.min(9) as i32)
-        .map(|i| Newborn::rolled((location + i, id), (Vec3::ZERO, 0.0), (kind, body), rng))
-        .collect()
+    (0..count.min(9)).map(|_| Newborn::rolled(id, (Vec3::ZERO, 0.0), (kind, body), rng)).collect()
 }
 
 /// A monster the story brings into the level the party is in (retail
@@ -538,12 +481,8 @@ pub struct Coming {
 pub fn come(
     mut commands: Commands,
     coming: Query<(Entity, &Coming, &LevelOwned)>,
-    level: Single<
-        (Entity, &super::level::Level, &LevelNavigation, &mut MonsterBodies, &Unborn),
-        With<InPlay>,
-    >,
-    population: PopulationIds,
-    definitions: Res<Assets<crate::content::level::LevelDefinition>>,
+    level: Single<(Entity, &LevelNavigation, &mut MonsterBodies), With<InPlay>>,
+    played: super::level::PlayedLevel,
     (bodies, server): (Res<Assets<MonsterBody>>, Res<AssetServer>),
     (content, clock): (If<Res<Catalogs>>, Res<crate::game::time::GameClock>),
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
@@ -552,9 +491,8 @@ pub fn come(
     if coming.is_empty() {
         return;
     }
-    let (root, played, navigation, mut handles, unborn) = level.into_inner();
-    let Some(definition) = definitions.get(&played.definition) else { return };
-    let mut ids = None;
+    let (root, navigation, mut handles) = level.into_inner();
+    let Some(definition) = played.definition() else { return };
     for (request, arrival, &LevelOwned(owner)) in &coming {
         if owner != root {
             continue;
@@ -565,30 +503,22 @@ pub fn come(
             commands.entity(request).despawn();
             continue;
         };
-        handles
-            .0
-            .entry(arrival.species)
-            .or_insert_with(|| server.load(crate::content::paths::monster(&kind.model)));
-        let Some(shape) = handles.get(arrival.species, &bodies) else { continue };
-        let next = ids.get_or_insert_with(|| population.next(root, unborn));
-        let reserved = *next;
-        next.0 += arrival.count.min(9) as i32;
-        next.1 += 1;
+        let Some(shape) = bodies.get(handles.request(arrival.species, kind, &server)) else {
+            continue;
+        };
         let facing = arrival.faces.as_deref().and_then(|spot| definition.spot(spot));
         let yaw = facing.map_or(0.0, |at| crate::game::party::body::yaw_toward(at - feet));
-        let mut members =
-            roll_group(reserved.0, (arrival.species, arrival.count), (kind, shape), &mut rng);
-        for member in &mut members {
-            member.feet = feet + arrival.shift;
-            member.yaw = yaw;
-            member.script = arrival.script.clone();
-        }
+        let from = feet + arrival.shift;
+        let members = (0..arrival.count.min(9)).map(|_| Newborn {
+            script: arrival.script.clone(),
+            ..Newborn::rolled(arrival.species, (from, yaw), (kind, shape), &mut rng)
+        });
         let set = super::hostility::SetStance { stance: arrival.stance, at: clock.ms };
         spawn_group(
             &mut commands,
             root,
             members,
-            (reserved.1, Some(set)),
+            Some(set),
             &content,
             (navigation, &mut configs),
             |_| {},
@@ -597,47 +527,42 @@ pub fn come(
     }
 }
 
-/// Birth an unborn group of the played level, by the level's id for it
-/// (retail `GiveBirthToMonster`): its members come into the world where
-/// they were placed. A group already born, or with no unborn members, is
-/// left as it is.
+/// Bring every unborn group of this species into play. The group is
+/// the same entity before and after birth, including mixed authored groups.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Birth(pub i32);
+pub struct Birth(pub u32);
 
-/// Bring unborn groups into the world as they are born.
 pub fn give_birth(
     mut commands: Commands,
     mut births: MessageReader<Birth>,
-    mut levels: Query<(Entity, &mut Unborn, &LevelNavigation), With<InPlay>>,
-    groups: Query<(Entity, &MonsterGroup, &LevelOwned)>,
+    level: Single<(Entity, &LevelNavigation), With<InPlay>>,
+    mut waiting: Query<(Entity, &LevelOwned, &MonsterGroup, &mut Unborn)>,
     mut configs: ResMut<Assets<WalkerMotionConfig>>,
     content: If<Res<Catalogs>>,
 ) {
-    let Ok((root, mut unborn, navigation)) = levels.single_mut() else {
-        births.clear();
-        return;
-    };
-    for &Birth(authored) in births.read() {
-        let mut born = unborn.0.extract_if(.., |(group, _)| *group == authored).peekable();
-        if born.peek().is_none() {
-            continue;
-        }
-        let group = groups
+    let (root, navigation) = *level;
+    for &Birth(species) in births.read() {
+        let mut ready: Vec<_> = waiting
             .iter()
-            .find(|(_, group, owner)| owner.0 == root && group.authored == authored)
-            .map(|(entity, ..)| entity)
-            .unwrap_or_else(|| {
-                commands.spawn((MonsterGroup { authored, ..default() }, LevelOwned(root))).id()
-            });
-        for (_, kept) in born {
-            kept.spawn(
-                &mut commands,
-                root,
-                Some(group),
-                None,
-                &content,
-                (navigation, &mut configs),
-            );
+            .filter(|(_, owner, _, unborn)| {
+                owner.0 == root && unborn.0.iter().any(|member| member.monster.species == species)
+            })
+            .map(|(group, _, kind, _)| (kind.authored.is_none(), kind.authored, group))
+            .collect();
+        ready.sort_unstable();
+        for (_, _, group) in ready {
+            let (_, _, _, mut waiting) = waiting.get_mut(group).expect("an unborn group");
+            for member in std::mem::take(&mut waiting.0) {
+                member.spawn(
+                    &mut commands,
+                    root,
+                    Some(group),
+                    None,
+                    &content,
+                    (navigation, &mut configs),
+                );
+            }
+            commands.entity(group).remove::<Unborn>();
         }
     }
 }
@@ -656,50 +581,59 @@ pub fn populate(
     (handles, bodies): (&MonsterBodies, &Assets<MonsterBody>),
     (navigation, configs): (&LevelNavigation, &mut Assets<WalkerMotionConfig>),
     rng: &mut GameRng,
-) {
-    let (species, items) = (&catalogs.species, &catalogs.items);
+) -> Vec<(crate::content::npcs::NpcId, Entity)> {
+    let species = &catalogs.species;
     // Every placed monster is rolled in placement order, the unborn too.
     let mut groups = HashMap::new();
-    let mut unborn = Vec::new();
-    let mut count = 0;
-    let mut spawn = |commands: &mut Commands, actor: Newborn, authored, person| {
-        let group = *groups.entry(authored).or_insert_with(|| {
-            commands.spawn((MonsterGroup { authored, ..default() }, LevelOwned(root))).id()
-        });
-        actor.spawn(commands, root, Some(group), person, catalogs, (navigation, configs));
-        count += 1;
+    let mut unborn = bevy::ecs::entity::EntityHashMap::<Vec<Newborn>>::default();
+    let mut group_for = |commands: &mut Commands, authored| {
+        *groups.entry(authored).or_insert_with(|| {
+            commands
+                .spawn((MonsterGroup { authored: Some(authored), ..default() }, LevelOwned(root)))
+                .id()
+        })
     };
+    let mut people = Vec::new();
     for placed in &geometry.monsters {
         let kind = &species[placed.species];
-        if kind.npc.is_some() {
+        if let Some(id) = kind.npc {
+            if !placed.unborn {
+                people.push((placed, kind, id));
+            }
             continue;
         }
         let actor =
             Newborn::placed(placed, kind, handles.get(placed.species, bodies).unwrap(), rng);
+        let group = group_for(commands, placed.group);
         if placed.unborn {
-            unborn.push((placed.group, actor));
+            unborn.entry(group).or_default().push(actor);
         } else {
-            spawn(commands, actor, placed.group, None);
+            actor.spawn(commands, root, Some(group), None, catalogs, (navigation, configs));
         }
     }
-    commands.entity(root).insert(Unborn(unborn));
+    for (group, members) in unborn {
+        commands.entity(group).insert(Unborn(members));
+    }
     // The encounters' timers jitter after the placed monsters' rolls.
     super::encounters::spawn_generators(commands, root, &geometry.encounters, rng);
     let average = npcs.average_level();
     let mut placed_actors = std::collections::HashSet::new();
-    for placed in geometry.monsters.iter().filter(|placed| !placed.unborn) {
-        let kind = &species[placed.species];
-        let Some(id) = kind.npc else { continue };
+    let mut speakers = Vec::new();
+    for (placed, kind, id) in people {
         let Some(person) = npcs.place(commands, id, average, catalogs, &mut placed_actors, rng)
         else {
             continue;
         };
         let actor =
             Newborn::placed(placed, kind, handles.get(placed.species, bodies).unwrap(), rng);
-        spawn(commands, actor, placed.group, Some(person));
+        let group = group_for(commands, placed.group);
+        actor.spawn(commands, root, Some(group), Some(person), catalogs, (navigation, configs));
+        if catalogs.npcs[id].monster_bound {
+            speakers.push((id, person));
+        }
     }
-    info!("placed {count} monsters and {} items", geometry.items.len());
     for placement in &geometry.items {
-        place_item(commands, root, placement, &items[placement.item]);
+        place_item(commands, root, placement, &catalogs.items[placement.item]);
     }
+    speakers
 }

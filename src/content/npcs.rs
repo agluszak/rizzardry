@@ -72,17 +72,30 @@ impl NpcDefinition {
     /// The file of the lines of one going by `name` (retail
     /// `ReloadNpcScriptResources`); their own name, if none is given.
     pub fn script_path(&self, name: Option<&str>) -> String {
-        format!("data/npc scripts/{}.nsf", self.voice_stem(name))
+        let mut path = String::from("data/npc scripts/");
+        self.write_voice_stem(&mut path, name);
+        path.push_str(".nsf");
+        path
     }
     /// The sound set of one going by `name` (retail
     /// `FormatNpcVoiceSoundPath`).
     pub fn voice_stem(&self, name: Option<&str>) -> String {
-        format!(
-            "{}_{}",
-            if self.voice_script { "voc" } else { "npc" },
-            name.unwrap_or(&self.display_name).to_lowercase()
-        )
+        let mut stem = String::new();
+        self.write_voice_stem(&mut stem, name);
+        stem
     }
+
+    fn write_voice_stem(&self, out: &mut String, name: Option<&str>) {
+        out.push_str(if self.voice_script { "voc_" } else { "npc_" });
+        let name = name.unwrap_or(&self.display_name);
+        if name.is_ascii() {
+            out.extend(name.chars().map(|letter| letter.to_ascii_lowercase()));
+        } else {
+            // Keep full Unicode string case mapping, including contextual sigma.
+            out.push_str(&name.to_lowercase());
+        }
+    }
+
     /// The sound set it remarks with as a party member (retail
     /// `FormatNpcVoiceSoundPath` for a grouped NPC): `data/sound/pcs/rpc_<name>`.
     pub fn party_voice_stem(&self) -> String {
@@ -212,7 +225,7 @@ pub enum Gift {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Quote {
-    pub text: Vec<String>,
+    pub text: Vec<std::sync::Arc<str>>,
     pub operations: Vec<DialogueOp>,
     pub alert: bool,
 }
@@ -234,8 +247,30 @@ impl DialogueScript {
         })
     }
     pub fn topic(&self, text: &str) -> Option<u16> {
-        self.quotes.iter().position(|q| q.operations.iter().any(|op| matches!(op,
-            DialogueOp::Keywords(words) if words.iter().any(|w| w.eq_ignore_ascii_case(text.trim())))))
+        let text = text.trim();
+        self.topic_matching(|word| word.eq_ignore_ascii_case(text))
+    }
+
+    /// Match a retail topic made by joining adjacent words with one space,
+    /// without writing out the joined input.
+    pub(crate) fn topic_prefixed(&self, prefix: &str, tail: &str) -> Option<u16> {
+        self.topic_matching(|word| {
+            word.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                && word
+                    .get(prefix.len()..)
+                    .and_then(|rest| rest.strip_prefix(' '))
+                    .is_some_and(|rest| rest.eq_ignore_ascii_case(tail))
+        })
+    }
+
+    fn topic_matching(&self, matches: impl Fn(&str) -> bool) -> Option<u16> {
+        self.quotes
+            .iter()
+            .position(|q| {
+                q.operations.iter().any(|op| {
+                matches!(op, DialogueOp::Keywords(words) if words.iter().any(|w| matches(w)))
+            })
+            })
             .map(|i| i as u16)
     }
 }

@@ -58,21 +58,17 @@ pub(super) fn spawn_record(
     rng: &mut GameRng,
 ) -> Entity {
     let def = &content.npcs[id];
-    let mut person =
-        commands.spawn((ActorId(id), Npc::from_definition(def), Whereabouts::AsPlaced));
-    if let Some(species) = content.species.0.iter().position(|kind| kind.npc == Some(id)) {
-        person.insert(Shape(species as u32));
-    }
-    let person = person.id();
+    let person =
+        commands.spawn((ActorId(id), Npc::from_definition(def), Whereabouts::AsPlaced)).id();
     if let Some(template) = &def.character {
-        recruit::companion(commands, person, template, content, rng);
+        recruit::companion(commands, person, template, content);
     }
     if def.owns_stock {
         trade::open(commands, person, def, &content.items, average, now, rng);
     }
     person
 }
-/// The speakers authored into a destination, resolved once while it loads.
+/// The speakers a destination needs, by device.
 #[derive(Debug)]
 pub struct LevelSpeakers {
     pub devices: HashMap<usize, Vec<NpcId>>,
@@ -80,48 +76,28 @@ pub struct LevelSpeakers {
 }
 
 impl LevelSpeakers {
-    fn load(
-        content: &Catalogs,
-        geometry: &crate::content::level::LevelDefinition,
-        server: &AssetServer,
-        assets: &mut NpcAssets,
-    ) -> Self {
-        let mut names = HashMap::<_, Vec<_>>::new();
-        for (index, npc) in content.npcs.0.iter().enumerate() {
-            if npc.voice_script || npc.merchant {
-                names
-                    .entry(npc.source_name.to_ascii_lowercase())
-                    .or_default()
-                    .push(NpcId(index as u16));
-            }
-        }
-        let devices: HashMap<_, _> = geometry
+    fn new(content: &Catalogs, geometry: &crate::content::level::LevelDefinition) -> Self {
+        let devices: HashMap<_, Vec<_>> = geometry
             .triggers
             .iter()
             .enumerate()
             .filter_map(|(index, trigger)| {
-                let name = trigger.name.strip_prefix('_')?.to_ascii_lowercase();
-                Some((index, names.get(&name)?.clone()))
+                let name = trigger.name.strip_prefix('_')?;
+                let ids: Vec<_> = content
+                    .npcs
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, npc)| {
+                        (npc.voice_script || npc.merchant)
+                            && npc.source_name.eq_ignore_ascii_case(name)
+                    })
+                    .map(|(index, _)| NpcId(index as u16))
+                    .collect();
+                (!ids.is_empty()).then_some((index, ids))
             })
             .collect();
-
-        let ids: BTreeSet<_> = geometry
-            .monsters
-            .iter()
-            .filter_map(|p| content.species[p.species].npc)
-            .chain(devices.values().flatten().copied())
-            .collect();
-        let mut scripts = Vec::new();
-        for id in ids {
-            let definition = &content.npcs[id];
-            let load =
-                |name| server.load(crate::content::paths::retail(&definition.script_path(name)));
-            scripts.push(assets.scripts.entry(id).or_insert_with(|| load(None)).clone());
-            if let Some(name) = story::alias_of(definition.kind) {
-                scripts.push(assets.renamed.entry(id).or_insert_with(|| load(Some(name))).clone());
-            }
-        }
-        Self { devices, scripts }
+        Self { devices, scripts: Vec::new() }
     }
 }
 
@@ -157,15 +133,51 @@ impl NpcPopulation<'_, '_> {
             return false;
         }
         let prepared = prepared.get_or_insert_with(|| {
-            LevelSpeakers::load(content, geometry, server, &mut self.assets)
+            let mut speakers = LevelSpeakers::new(content, geometry);
+            let scripts: BTreeSet<_> = geometry
+                .monsters
+                .iter()
+                .filter_map(|placement| content.species[placement.species].npc)
+                .chain(speakers.devices.values().flatten().copied())
+                .collect();
+            for id in scripts {
+                let definition = &content.npcs[id];
+                let load = |name| {
+                    server.load(crate::content::paths::retail(&definition.script_path(name)))
+                };
+                speakers
+                    .scripts
+                    .push(self.assets.scripts.entry(id).or_insert_with(|| load(None)).clone());
+                if let Some(name) = story::alias_of(definition.kind) {
+                    speakers.scripts.push(
+                        self.assets.renamed.entry(id).or_insert_with(|| load(Some(name))).clone(),
+                    );
+                }
+            }
+            speakers
         });
-        prepared.scripts.iter().all(|handle| {
+        let mut ready = true;
+        for handle in &prepared.scripts {
             assert!(
                 !matches!(server.get_load_state(handle), Some(bevy::asset::LoadState::Failed(_))),
                 "NPC script failed to load"
             );
-            self.scripts.contains(handle)
-        })
+            ready &= self.scripts.contains(handle);
+        }
+        ready
+    }
+
+    /// Find a device's person among those already present or just placed.
+    pub(crate) fn speaker(
+        &self,
+        ids: &[NpcId],
+        placed: &[(NpcId, Entity)],
+    ) -> Option<super::NpcSpeaker> {
+        self.persons
+            .iter()
+            .find_map(|(person, id, _)| ids.contains(&id.0).then_some(person))
+            .or_else(|| placed.iter().find_map(|(id, entity)| ids.contains(id).then_some(*entity)))
+            .map(super::NpcSpeaker)
     }
 
     pub fn place(
@@ -208,39 +220,35 @@ pub struct GreetsOnArrival;
 /// place there (retail `RestoreNpcMonster`): a body of the species that is
 /// theirs, at the spot named, once that body is loaded.
 pub(super) fn station(
-    posted: Query<
-        (Entity, &Whereabouts, &Shape, Has<GreetsOnArrival>),
-        (With<ActorId>, Without<Embodied>),
-    >,
+    posted: Query<(Entity, &ActorId, &Whereabouts, Has<GreetsOnArrival>), Without<Embodied>>,
     people: People,
-    level: Single<(
-        Entity,
-        &crate::game::world::level::Level,
-        &crate::game::world::navigation::LevelNavigation,
-        &mut crate::game::world::population::MonsterBodies,
-    )>,
-    definitions: Res<Assets<crate::content::level::LevelDefinition>>,
+    level: Single<
+        (
+            Entity,
+            &crate::game::world::navigation::LevelNavigation,
+            &mut crate::game::world::population::MonsterBodies,
+        ),
+        With<crate::game::world::level::InPlay>,
+    >,
+    played: crate::game::world::level::PlayedLevel,
     (bodies, server): (Res<Assets<crate::content::monster::MonsterBody>>, Res<AssetServer>),
     content: If<Res<Catalogs>>,
     mut configs: ResMut<Assets<crate::game::world::navigation::WalkerMotionConfig>>,
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    let (root, played, navigation, mut handles) = level.into_inner();
-    let Some(definition) = definitions.get(&played.definition) else { return };
-    for (person, whereabouts, &Shape(species), greets) in &posted {
+    let (root, navigation, mut handles) = level.into_inner();
+    let (Some(path), Some(definition)) = (played.path(), played.definition()) else { return };
+    for (person, &ActorId(id), whereabouts, greets) in &posted {
         let Whereabouts::Posted { map, spot } = whereabouts else { continue };
-        if *map != played.path || people.member(person).is_some() {
+        if map != path || people.member(person).is_some() {
             continue;
         }
         let Some(feet) = definition.spot(spot) else { continue };
-        let kind = &content.species.0[species as usize];
-        handles
-            .0
-            .entry(species)
-            .or_insert_with(|| server.load(crate::content::paths::monster(&kind.model)));
+        let Some((species, kind)) = content.species.for_npc(id) else { continue };
+        handles.request(species, kind, &server);
         let Some(shape) = handles.get(species, &bodies) else { continue };
-        let kept = Newborn::rolled((-1, species), (feet, 0.0), (kind, shape), &mut rng);
+        let kept = Newborn::rolled(species, (feet, 0.0), (kind, shape), &mut rng);
         kept.spawn(&mut commands, root, None, Some(person), &content, (navigation, &mut configs));
         if greets {
             commands.entity(person).remove::<GreetsOnArrival>();

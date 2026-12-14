@@ -8,8 +8,7 @@ use crate::content::characters::ExtraItem;
 use crate::content::items::ItemId;
 use crate::game::characters::{Gender, Profession, Race};
 use crate::game::data::Catalogs;
-use crate::game::items::{Outfit, make, roll_amount};
-use crate::game::rng::GameRng;
+use crate::game::items::{Outfit, make};
 
 /// The party: who adventures together, how they stand and what they share.
 /// A campaign creates it when it enters its first level, where it also gets
@@ -50,6 +49,27 @@ impl std::ops::Deref for PartyRoster {
     }
 }
 
+/// The best awake communicator, choosing the last in roster order among ties.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Communication<'w, 's> {
+    pub roster: Single<'w, 's, &'static PartyRoster>,
+    skills: Query<'w, 's, &'static crate::game::actors::Skills, With<crate::game::actors::CanAct>>,
+}
+
+impl Communication<'_, '_> {
+    pub(crate) fn best(&self) -> Option<(Entity, u32)> {
+        self.roster
+            .iter()
+            .filter_map(|actor| {
+                Some((
+                    actor,
+                    self.skills.get(actor).ok()?[crate::content::characters::Skill::Communication],
+                ))
+            })
+            .max_by_key(|&(_, skill)| skill)
+    }
+}
+
 /// The party, for operations that hold the whole world while it plays.
 pub fn the_party(world: &mut World) -> Entity {
     world.query_filtered::<Entity, With<Party>>().single(world).expect("the party")
@@ -80,20 +100,17 @@ pub struct Recruit {
 impl Recruit {
     /// The new character as a draft, ready to join (`draft::Join`).
     pub fn draft(&self, commands: &mut Commands) -> Entity {
-        use crate::game::characters::draft::{Conceive, Introduce, Newborn, newborn_bundle};
+        use crate::game::characters::draft::{Conceive, Newborn, newborn_bundle};
         let draft = commands.spawn((newborn_bundle(&self.name), Newborn)).id();
         let (race, gender, profession) = (self.race, self.gender, self.profession);
         commands.trigger(Conceive { draft, race, gender, profession });
-        let (_, personality, voice) =
-            crate::game::characters::creation::identity::defaults(race, gender, profession);
-        let identity = crate::game::characters::Identity {
-            name: self.name.clone(),
-            full_name: self.name.clone(),
-            personality,
-            voice,
-            portrait: self.portrait.clone(),
-        };
-        commands.trigger(Introduce { draft, identity });
+        let portrait = self.portrait.clone();
+        let mut draft_commands = commands.entity(draft);
+        draft_commands.entry::<crate::game::characters::Identity>().and_modify(
+            move |mut identity| {
+                identity.portrait = portrait;
+            },
+        );
         draft
     }
 }
@@ -105,7 +122,7 @@ pub fn starting_items(
     race: crate::content::characters::Race,
     profession: crate::content::characters::Profession,
     skills: &crate::game::actors::Skills,
-) -> Vec<ItemId> {
+) -> impl Iterator<Item = ItemId> + use<> {
     let row = profession.row();
     let set = race.row().starting_items.as_deref().unwrap_or(&row.starting_items);
     let extra = row.extra_item.map(|extra| match extra {
@@ -114,7 +131,7 @@ pub fn starting_items(
             if skills[skill] > skills[over] { then } else { otherwise }
         }
     });
-    set.iter().copied().chain(extra).collect()
+    set.iter().copied().chain(extra)
 }
 
 /// A new member's starting equipment, made at full quantity, identified and
@@ -122,13 +139,12 @@ pub fn starting_items(
 pub fn outfit(
     commands: &mut Commands,
     member: Entity,
-    items: &[ItemId],
+    items: impl IntoIterator<Item = ItemId>,
     content: &Catalogs,
-    rng: &mut GameRng,
 ) {
-    for &id in items {
+    for id in items {
         let definition = &content.items[id];
-        let item = make(commands, definition, roll_amount(definition, rng, true), true);
+        let item = make(commands, definition, definition.full_quantity(), true);
         commands.trigger(Outfit { member, item });
     }
 }
@@ -169,14 +185,17 @@ mod tests {
         training.0[Skill::Sword] = 3;
         let skills = crate::game::actors::Skills::affected(&training, &fighter, &calm);
         assert_eq!(
-            starting_items(Race::Human, Profession::Fighter, &skills),
+            starting_items(Race::Human, Profession::Fighter, &skills).collect::<Vec<_>>(),
             [143, 153, 203, 246, 18].map(ItemId),
             "an axe fighter gets the battle axe"
         );
         training.0[Skill::Axe] = 3;
         let skills = crate::game::actors::Skills::affected(&training, &fighter, &calm);
-        assert_eq!(starting_items(Race::Human, Profession::Fighter, &skills)[4], ItemId::LONGSWORD);
-        let faerie = starting_items(Race::Faerie, Profession::Mage, &skills);
+        assert_eq!(
+            starting_items(Race::Human, Profession::Fighter, &skills).nth(4).unwrap(),
+            ItemId::LONGSWORD
+        );
+        let faerie: Vec<_> = starting_items(Race::Faerie, Profession::Mage, &skills).collect();
         assert_eq!(faerie, [63, 169, 196, 335, 358, 0].map(ItemId));
     }
 }

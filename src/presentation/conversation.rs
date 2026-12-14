@@ -6,6 +6,7 @@ mod speech;
 mod trade_view;
 mod transcript;
 use super::main_screen::SelectedMember;
+use super::retail_controls::reconcile_rows;
 use super::retail_controls::{ControlSkin, FocusRing, set_enabled};
 use super::screen_art::{BitmapInk, BitmapText, BitmapWrap, Picture, absolute};
 use crate::content::npcs::TopicCategory;
@@ -29,7 +30,7 @@ use bevy::{
     text::EditableText,
     ui_widgets::{Activate, Button, ScrollArea, TextInput},
 };
-use layout::{build, label, paint_wells};
+use layout::{build, paint_wells};
 use trade_view::{GiftGold, gift_amount, sync_trade_rows};
 use transcript::{scroll_to_newest, sync_transcript};
 #[derive(Component)]
@@ -160,7 +161,7 @@ enum Caption {
 struct TopicList;
 /// A topic available for the textbox.
 #[derive(Component)]
-struct TopicRow(String);
+struct TopicRow;
 
 #[derive(Component)]
 struct QuoteBubble;
@@ -170,10 +171,6 @@ struct ItemPreview;
 struct Confirm;
 #[derive(Component)]
 struct QuantityControl;
-#[derive(Component)]
-struct TradePrice;
-#[derive(Component)]
-struct TradeCount;
 #[derive(Component)]
 struct RadioMark;
 /// A text button's authored chrome is separate from its hit rectangle.
@@ -191,8 +188,12 @@ struct Summary;
 struct TranscriptRow;
 #[derive(Component)]
 struct ScrollToNewest;
-#[derive(Component)]
-struct Offer;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum TradeLabel {
+    Item,
+    Count,
+    Price,
+}
 #[derive(Component, PartialEq)]
 struct Choices {
     font: Handle<SpriteSheet>,
@@ -206,7 +207,7 @@ struct Choice(usize);
 
 #[derive(Component)]
 pub(crate) struct TopicInput;
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 enum SubmitTopic {
     Ask,
     /// Ask where what was typed is.
@@ -333,30 +334,34 @@ fn project_text(
     purse: Option<Single<&PartyInventory, With<crate::game::party::roster::Party>>>,
     mut labels: Query<(&Caption, &mut BitmapText)>,
 ) {
+    let session = views.session();
+    let mode = views.state().mode;
+    let c = sessions.get(session).unwrap();
+    let mut gold = None;
     for (caption, mut text) in &mut labels {
-        let session = views.session();
-        let (state, c) = (views.state(), sessions.get(session).unwrap());
         let value = match caption {
-            Caption::Name => match state.mode {
-                Mode::Talk => catalogs.npcs[npcs.get(c.actor).unwrap().npc()].source_name.clone(),
-                Mode::Buy => "Buy".into(),
-                Mode::Sell => "Sell".into(),
-                Mode::Give => "Give".into(),
+            Caption::Name => match mode {
+                Mode::Talk => catalogs.npcs[npcs.get(c.actor).unwrap().npc()].source_name.as_str(),
+                Mode::Buy => "Buy",
+                Mode::Sell => "Sell",
+                Mode::Give => "Give",
             },
-            Caption::Gold => purse.as_ref().map(|p| format!("{}g", p.gold)).unwrap_or_default(),
-            Caption::TradeAction => match state.mode {
+            Caption::Gold => gold.get_or_insert_with(|| {
+                purse.as_ref().map(|p| format!("{}g", p.gold)).unwrap_or_default()
+            }),
+            Caption::TradeAction => match mode {
                 Mode::Buy => "Buy",
                 Mode::Give => "Give",
                 _ => "Sell",
-            }
-            .into(),
-            Caption::Quote => {
-                let line = speaking.get(session).ok().and_then(|s| speech.get(s.line()).ok());
-                line.map(|line| line.text.clone()).unwrap_or_default()
-            }
+            },
+            Caption::Quote => speaking
+                .get(session)
+                .ok()
+                .and_then(|s| speech.get(s.line()).ok())
+                .map_or("", |line| line.text.as_ref()),
         };
         if text.value != value {
-            text.value = value;
+            text.value = value.to_owned();
         }
     }
 }
@@ -364,8 +369,7 @@ fn project_modes(
     views: ViewScope,
     mut commands: Commands,
     (sessions, speaking): (Query<&Conversation>, Query<(), With<Speaking>>),
-    npcs: Query<(&crate::game::npcs::ActorId, &Npc)>,
-    catalogs: If<Res<Catalogs>>,
+    npcs: Query<(&Npc, Has<trade::MerchantStock>)>,
     clock: Res<crate::game::time::GameClock>,
     mut panels: Query<
         (&mut Node, Option<&ModePanel>, Has<QuoteBubble>, Has<MenuPanel>),
@@ -386,8 +390,7 @@ fn project_modes(
         };
         crate::presentation::screen_art::display_if(&mut node, visible);
     }
-    let Ok((id, npc)) = npcs.get(c.actor) else { return };
-    let merchant = catalogs.npcs[id.npc()].owns_stock;
+    let Ok((npc, merchant)) = npcs.get(c.actor) else { return };
     for (entity, button, disabled, was_selected) in &controls {
         use DialogueButton::*;
         let enabled = match *button {
@@ -427,8 +430,7 @@ fn activate_control(
     buttons: Query<&DialogueButton, Without<InteractionDisabled>>,
     view: Single<(&ConversationView, &mut DialogueState)>,
     sessions: Query<crate::game::npcs::conversation::DialogueReadOnly>,
-    npcs: Query<&crate::game::npcs::ActorId>,
-    catalogs: Res<Catalogs>,
+    merchants: Query<(), With<trade::MerchantStock>>,
     selected: Res<SelectedMember>,
     roster: Single<&PartyRoster>,
     art: Res<crate::presentation::main_screen::magic_view::MagicViewArt>,
@@ -440,7 +442,7 @@ fn activate_control(
         DialogueButton::Approach(approach) => commands.trigger(Sway { conversation, approach }),
         DialogueButton::Trade => {
             let talk = sessions.get(conversation)?;
-            let merchant = catalogs.npcs[npcs.get(talk.conversation.actor)?.npc()].owns_stock;
+            let merchant = merchants.contains(talk.conversation.actor);
             state.set_mode(if merchant { Mode::Buy } else { Mode::Give });
         }
         DialogueButton::Mode(mode) => state.set_mode(mode),
@@ -511,20 +513,23 @@ fn paint_topic_text(
     views: ViewScope,
     assets: Res<AssetServer>,
     rows: Query<(&TopicRow, &bevy::picking::hover::Hovered, &Children)>,
-    sessions: Query<&Conversation>,
-    inputs: Query<(Entity, &EditableText), With<TopicInput>>,
+    facts: Res<StoryFacts>,
+    inputs: Query<&EditableText, With<TopicInput>>,
     mut texts: Query<&mut BitmapText>,
 ) {
-    for (row, hovered, children) in &rows {
+    for (_, hovered, children) in &rows {
+        let Some(mut text) = children.first().and_then(|&child| texts.get_mut(child).ok()) else {
+            continue;
+        };
         let session = views.session();
-        let selected = inputs
-            .iter()
-            .any(|(_input, text)| text.value().to_string().eq_ignore_ascii_case(&row.0));
+        let selected =
+            inputs.iter().any(|input| input.value().to_string().eq_ignore_ascii_case(&text.value));
         let name = if hovered.0 {
             "paletteyellow"
-        } else if sessions
-            .get(session)
-            .is_ok_and(|c| c.learned_topics.contains(&row.0.to_ascii_lowercase()))
+        } else if facts
+            .topics
+            .iter()
+            .any(|topic| topic.taught_in == Some(session) && topic.text == text.value)
         {
             "palettegreen"
         } else if selected {
@@ -533,12 +538,8 @@ fn paint_topic_text(
             "palettebrown"
         };
         let palette = Some(assets.load(format!("retail://data/fonts/{name}.sti")));
-        for child in children.iter() {
-            if let Ok(mut text) = texts.get_mut(child)
-                && text.palette != palette
-            {
-                text.palette = palette.clone();
-            }
+        if text.palette != palette {
+            text.palette = palette;
         }
     }
 }
@@ -590,7 +591,8 @@ fn activate_row(
     choices: Query<&Choice>,
     questions: Query<&Asked>,
     rows: Query<&TradeRow>,
-    topics: Query<&TopicRow>,
+    topics: Query<&Children, With<TopicRow>>,
+    labels: Query<&BitmapText>,
     views: Query<(Entity, &ConversationView)>,
     mut inputs: Query<&mut EditableText, With<TopicInput>>,
     mut commands: Commands,
@@ -610,10 +612,12 @@ fn activate_row(
         commands.trigger(crate::game::npcs::conversation::Answer { conversation: view.0, reply });
     } else if let Ok(&TradeRow(source)) = rows.get(event.entity) {
         commands.queue(move |world: &mut World| select(world, root, source));
-    } else if let Ok(TopicRow(topic)) = topics.get(event.entity) {
+    } else if let Some(topic) =
+        topics.get(event.entity).ok().and_then(|children| labels.get(*children.first()?).ok())
+    {
         for mut input in &mut inputs {
             input.clear();
-            input.queue_edit(bevy::text::TextEdit::Insert(topic.clone().into()));
+            input.queue_edit(bevy::text::TextEdit::Insert(topic.value.clone().into()));
         }
     }
 }
@@ -639,21 +643,30 @@ fn sync_choices(
         let string = |id, fallback: &str| {
             strings.table().and_then(|s| s.get(id)).unwrap_or(fallback).to_owned()
         };
-        let (_, session) = (views.root(), views.session());
-        let asked = questions.get(session).ok();
-        let yes_no = match asked {
-            Some(Asked::Price { .. }) => [string(0x7df, "Pay"), string(0x7e0, "Decline")],
-            _ => ["OK".to_owned(), "Cancel".to_owned()],
+        let asked = questions.get(views.session()).ok();
+        let price = matches!(asked, Some(Asked::Price { .. }));
+        let yes_no = if price {
+            let table = strings.table();
+            [
+                table.and_then(|s| s.get(0x7df)).unwrap_or("Pay"),
+                table.and_then(|s| s.get(0x7e0)).unwrap_or("Decline"),
+            ]
+        } else {
+            ["OK", "Cancel"]
         };
-        let answers: &[String] = match asked {
-            Some(Asked::Options { words, typed: false, .. }) => words,
-            Some(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) => &yes_no,
-            _ => &[],
+        let (words, fixed) = match asked {
+            Some(Asked::Options { words, typed: false, .. }) => (words.as_ref(), &[][..]),
+            Some(Asked::Price { .. } | Asked::GiveAll { .. } | Asked::Attack) => {
+                (&[][..], &yes_no[..])
+            }
+            _ => (&[][..], &[][..]),
         };
+        let answers = || words.iter().map(String::as_str).chain(fixed.iter().copied());
+        let count = words.len() + fixed.len();
         let Ok((overlay, mut overlay_node)) = overlays.get_mut(parent.parent()) else {
             continue;
         };
-        let visible = !answers.is_empty();
+        let visible = count != 0;
         let was_visible = overlay_node.display != Display::None;
         if visible != was_visible {
             overlay_node.display = if visible { Display::Flex } else { Display::None };
@@ -671,64 +684,48 @@ fn sync_choices(
                 )>();
             }
         }
-        let price = matches!(asked, Some(Asked::Price { .. }));
-        let button_width = sheets.get(font).map_or(70., |f| {
-            answers.iter().map(|t| f.text_width(t)).max().unwrap_or(0) as f32 + 6.
-        });
+        let button_width = sheets
+            .get(font)
+            .map_or(70., |f| answers().map(|t| f.text_width(t)).max().unwrap_or(0) as f32 + 6.);
         let width = if price {
             (button_width * 2. + 50.).max(200.)
         } else {
-            let width = (button_width + 10.) * answers.len() as f32 + 30.;
-            if answers.len() == 2 { width.max(200.) } else { width }
+            let width = (button_width + 10.) * count as f32 + 30.;
+            if count == 2 { width.max(200.) } else { width }
         };
-        let layout = absolute(
+        node.set_if_neq(absolute(
             Vec2::new((640. - width) / 2., 184.),
             Vec2::new(width, if price { 80. } else { 70. }),
-        );
-        node.set_if_neq(layout);
-        if let Some(children) = children {
-            for child in children.iter() {
-                if let Ok((mut text, Some(caption))) = labels.get_mut(child) {
-                    let value = if caption.0 {
-                        if price {
-                            format!(
-                                "{} {}g",
-                                string(0x7e6, "Party gold:"),
-                                purse.as_ref().map_or(0, |p| p.gold)
-                            )
-                        } else {
-                            String::new()
-                        }
-                    } else if let Some(Asked::Price { gold, .. }) = asked {
+        ));
+        let mut existing = vec![None; count];
+        for child in children.into_iter().flatten().copied() {
+            if let Ok((mut text, Some(caption))) = labels.get_mut(child) {
+                let value = match (caption.0, asked) {
+                    (true, Some(Asked::Price { .. })) => format!(
+                        "{} {}g",
+                        string(0x7e6, "Party gold:"),
+                        purse.as_ref().map_or(0, |p| p.gold)
+                    ),
+                    (true, _) => String::new(),
+                    (false, Some(Asked::Price { gold, .. })) => {
                         string(0x7e5, "Price: %d gold").replace("%d", &gold.to_string())
-                    } else if matches!(asked, Some(Asked::GiveAll { .. })) {
-                        string(0x7d6, "Give all your gold?")
-                    } else if matches!(asked, Some(Asked::Attack)) {
-                        string(0x798, "Attack NPC?")
-                    } else {
-                        string(0x7e4, "Choose a response")
-                    };
-                    if text.value != value {
-                        text.value = value;
                     }
-                    if text.width != width - 20. {
-                        text.width = width - 20.;
-                    }
+                    (false, Some(Asked::GiveAll { .. })) => string(0x7d6, "Give all your gold?"),
+                    (false, Some(Asked::Attack)) => string(0x798, "Attack NPC?"),
+                    _ => string(0x7e4, "Choose a response"),
+                };
+                text.reborrow().map_unchanged(|text| &mut text.value).set_if_neq(value);
+                text.reborrow().map_unchanged(|text| &mut text.width).set_if_neq(width - 20.);
+            } else if let Ok((choice, ..)) = choices.get(child) {
+                if let Some(slot) = existing.get_mut(choice.0) {
+                    *slot = Some(child);
+                } else {
+                    commands.entity(child).despawn();
                 }
             }
         }
-        let old: Vec<_> = children
-            .into_iter()
-            .flatten()
-            .filter_map(|e| choices.get(*e).ok().map(|(c, _, _)| (*e, c.0)))
-            .collect();
-        for (entity, index) in &old {
-            if *index >= answers.len() {
-                commands.entity(*entity).despawn();
-            }
-        }
-        let left = (width - ((button_width + 10.) * answers.len() as f32 - 10.)) / 2.;
-        for (index, label) in answers.iter().enumerate() {
+        let left = (width - ((button_width + 10.) * count as f32 - 10.)) / 2.;
+        for (index, label) in answers().enumerate() {
             let mut layout = absolute(
                 Vec2::new(
                     left + index as f32 * (button_width + 10.),
@@ -738,49 +735,22 @@ fn sync_choices(
             );
             layout.justify_content = JustifyContent::Center;
             layout.align_items = AlignItems::Center;
-            if let Some((entity, _)) = old.iter().find(|(_, i)| *i == index) {
-                if let Ok((_, children, mut node)) = choices.get_mut(*entity) {
-                    node.set_if_neq(layout);
-                    if let Some(child) = children.first()
-                        && let Ok((mut text, _)) = labels.get_mut(*child)
-                        && text.value != *label
-                    {
-                        text.value.clone_from(label);
-                    }
+            if let Some(entity) = existing[index] {
+                let (_, children, mut node) = choices.get_mut(entity).expect("a choice button");
+                node.set_if_neq(layout);
+                if let Some(child) = children.first()
+                    && let Ok((mut text, _)) = labels.get_mut(*child)
+                    && text.value != label
+                {
+                    text.value = label.to_owned();
                 }
             } else {
-                let (entity, text) = row_button(&mut commands, list, font.clone(), label.clone());
+                let (entity, text) =
+                    row_button(&mut commands, list, font.clone(), label.to_owned());
                 commands.entity(text).insert(BitmapInk { foreground: 4, shadow: Some(5) });
                 commands.entity(entity).insert((Choice(index), layout));
             }
         }
-    }
-}
-
-/// Keep existing rows (and their focus) by key; the child order follows the projection.
-fn reconcile_rows<K: PartialEq, T>(
-    commands: &mut Commands,
-    parent: Entity,
-    children: Option<&Children>,
-    rows: &[(K, T)],
-    old: impl Fn(Entity) -> Option<K>,
-    mut render: impl FnMut(&mut Commands, Option<Entity>, &(K, T)) -> Entity,
-) {
-    let old: Vec<_> = children.into_iter().flatten().filter_map(|&e| Some((e, old(e)?))).collect();
-    for (entity, key) in &old {
-        if !rows.iter().any(|(wanted, _)| wanted == key) {
-            commands.entity(*entity).despawn();
-        }
-    }
-    let ordered: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let entity = old.iter().find(|(_, key)| *key == row.0).map(|&(e, _)| e);
-            render(commands, entity, row)
-        })
-        .collect();
-    if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
-        commands.entity(parent).replace_children(&ordered);
     }
 }
 
@@ -790,26 +760,28 @@ fn sync_topic_rows(
     assets: Res<AssetServer>,
     facts: Res<StoryFacts>,
     lists: Query<(Entity, Option<&Children>), With<TopicRows>>,
-    rows: Query<&TopicRow>,
+    rows: Query<&Children, With<TopicRow>>,
+    labels: Query<&BitmapText>,
 ) {
+    let state = views.state();
+    let mut topics: Vec<_> = facts
+        .topics
+        .iter()
+        .filter(|topic| state.category.is_none_or(|wanted| wanted == topic.category))
+        .map(|topic| topic.text.as_str())
+        .collect();
+    if state.alphabetical {
+        topics.sort_by_cached_key(|t| t.to_lowercase());
+    }
     for (list, children) in &lists {
-        let state = views.state();
-        let mut topics: Vec<_> = facts
-            .topics
-            .iter()
-            .filter(|(c, _)| state.category.is_none_or(|wanted| wanted == *c))
-            .map(|(_, t)| (t.as_str(), ()))
-            .collect();
-        if state.alphabetical {
-            topics.sort_by_key(|(t, _)| t.to_lowercase());
-        }
         reconcile_rows(
             &mut commands,
             list,
             children,
-            &topics,
-            |e| rows.get(e).ok().map(|row| row.0.as_str()),
-            |commands, existing, &(text, ())| {
+            topics.iter().copied(),
+            |text| *text,
+            |e| labels.get(*rows.get(e).ok()?.first()?).ok().map(|label| label.value.as_str()),
+            |commands, existing, text| {
                 existing.unwrap_or_else(|| {
                     let (entity, _) = row_button(
                         commands,
@@ -825,7 +797,7 @@ fn sync_topic_rows(
                             align_items: AlignItems::Center,
                             ..default()
                         },
-                        TopicRow(text.to_owned()),
+                        TopicRow,
                         bevy::picking::hover::Hovered::default(),
                     ));
                     entity
@@ -868,29 +840,24 @@ fn sync_bubble_geometry(
                 commands.entity(*child).despawn();
             }
         }
-        let mut parts = vec![
+        let parts = [
             (0, Vec2::ZERO),
             (2, Vec2::new(width as f32 - 16., 0.)),
             (5, Vec2::new(0., height as f32 - 16.)),
             (7, Vec2::new(width as f32 - 16., height as f32 - 16.)),
-        ];
-        for x in (16..width.max(16) - 16).step_by(16) {
-            parts.push((1, Vec2::new(x as f32, 0.)));
-            parts.push((6, Vec2::new(x as f32, height as f32 - 16.)));
-        }
-        for y in (16..height.max(16) - 16).step_by(16) {
-            parts.push((3, Vec2::new(0., y as f32)));
-            parts.push((4, Vec2::new(width as f32 - 8., y as f32)));
-        }
+        ]
+        .into_iter()
+        .chain((16..width.max(16) - 16).step_by(16).flat_map(|x| {
+            [(1, Vec2::new(x as f32, 0.)), (6, Vec2::new(x as f32, height as f32 - 16.))]
+        }))
+        .chain((16..height.max(16) - 16).step_by(16).flat_map(|y| {
+            [(3, Vec2::new(0., y as f32)), (4, Vec2::new(width as f32 - 8., y as f32))]
+        }));
+        let sheet = assets.load("retail://data/npc interaction/npc_popup_edge.sti");
         for (frame, at) in parts {
             commands.spawn((
                 BubbleEdge,
-                Picture {
-                    sheet: assets.load("retail://data/npc interaction/npc_popup_edge.sti"),
-                    frame,
-                    at,
-                    bounds: None,
-                },
+                Picture { sheet: sheet.clone(), frame, at, bounds: None },
                 ChildOf(bubble),
             ));
         }
@@ -935,11 +902,13 @@ fn sync_topic_geometry(
                 commands.entity(*child).despawn();
             }
         }
-        let mut parts =
-            vec![(2, Vec2::new(0., height as f32 - 18.)), (4, Vec2::new(0., -(margin as f32)))];
-        for y in (0..height.max(line) - line).step_by(line as usize) {
-            parts.push((3, Vec2::new(0., y as f32)));
-        }
+        let parts = [(2, Vec2::new(0., height as f32 - 18.)), (4, Vec2::new(0., -(margin as f32)))]
+            .into_iter()
+            .chain(
+                (0..height.max(line) - line)
+                    .step_by(line as usize)
+                    .map(|y| (3, Vec2::new(0., y as f32))),
+            );
         for (frame, at) in parts {
             commands.spawn((
                 TopicChrome,

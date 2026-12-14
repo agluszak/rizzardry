@@ -39,12 +39,19 @@ pub struct Home(pub Vec3);
 
 /// How a monster keeps itself once its script has run to its orders.
 #[derive(Component, Clone, Debug, PartialEq)]
-pub struct Orders(pub std::sync::Arc<StandingOrders>);
+pub struct Orders {
+    pub authored: std::sync::Arc<StandingOrders>,
+    beat: Option<usize>,
+    glances: Option<Glances>,
+}
 
 /// A body plays an animation once, by its name among the body's cycles.
 /// The screen plays it and says when it is over ([`Played`]).
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Cycle(pub String);
+#[derive(Component, Clone, Debug)]
+pub struct Cycle {
+    pub name: String,
+    pub(crate) then: Option<crate::game::npcs::story::Rows>,
+}
 
 /// An animation a body was playing has been played out.
 #[derive(EntityEvent, Clone, Copy, Debug)]
@@ -53,19 +60,12 @@ pub struct Played {
     pub body: Entity,
 }
 
-/// An animation played out is over.
-pub(super) fn played(played: On<Played>, mut commands: Commands) {
-    commands.entity(played.body).try_remove::<Cycle>();
-}
-
 /// What a script waits for before it goes on.
 #[derive(Debug)]
 enum Wait {
     Arrival,
     /// The animation it plays to be over.
     Cycle,
-    /// A conversation, or a line it said, to be over.
-    Talk,
     Delay(Timer),
 }
 
@@ -140,12 +140,12 @@ pub(super) fn begin(
 fn script_spot(
     place: &ScriptPlace,
     home: Option<&Home>,
-    party: Vec3,
+    party: impl FnOnce() -> Vec3,
     owner: &LevelOwned,
     levels: &super::level::PlayedLevel,
 ) -> Option<Vec3> {
     match place {
-        ScriptPlace::Party => Some(party),
+        ScriptPlace::Party => Some(party()),
         ScriptPlace::Home => home.map(|home| home.0),
         ScriptPlace::Spot(name) => levels.of(owner.0)?.spot(name),
     }
@@ -177,10 +177,10 @@ pub(super) fn run(
     if !conversations.is_empty() {
         return;
     }
-    let party_at = places.of(*party);
+    let party_at = std::cell::OnceCell::new();
+    let party_place = || *party_at.get_or_init(|| places.of(*party));
     for ((body, mut running, owner), (member, npc, home, cycling)) in &mut running {
         let Some(script) = scripts.get(&running.script) else { continue };
-        let here = places.of(body);
         match &mut running.wait {
             Some(Wait::Arrival) => match walkers.get_mut(body) {
                 Ok((_, state)) if *state != AgentState::ReachedTarget => continue,
@@ -194,11 +194,12 @@ pub(super) fn run(
                     continue;
                 }
             }
-            // No conversation is under way, or this would not be reached.
-            Some(Wait::Talk) | None => {}
+            None => {}
         }
         running.wait = None;
-        let spot = |place: &ScriptPlace| script_spot(place, home, party_at.feet, owner, &levels);
+        let here = places.of(body);
+        let spot =
+            |place: &ScriptPlace| script_spot(place, home, || party_place().feet, owner, &levels);
         for _ in 0..COMMANDS_A_STEP {
             let Some(step) = script.steps.get(running.at) else {
                 let mut entity = commands.entity(body);
@@ -209,7 +210,7 @@ pub(super) fn run(
                         let ahead = here.feet + Vec3::new(way.cos(), 0.0, -way.sin());
                         entity.insert(Rotation(facing(here.feet, ahead).unwrap_or_default()));
                     }
-                    entity.insert(Orders(orders.clone()));
+                    entity.insert(Orders { authored: orders.clone(), beat: None, glances: None });
                 }
                 break;
             };
@@ -249,12 +250,9 @@ pub(super) fn run(
                         commands.entity(body).insert(Position(at));
                     }
                 }
-                ScriptStep::Say { quote, waits } => {
+                ScriptStep::Say(quote) => {
                     if let (Some(&Embodies(actor)), Some(quote)) = (npc, *quote) {
                         commands.trigger(Overheard { actor, quote });
-                    }
-                    if *waits {
-                        running.wait = Some(Wait::Talk);
                     }
                     break;
                 }
@@ -262,14 +260,13 @@ pub(super) fn run(
                     if let Some(&Embodies(actor)) = npc {
                         commands.trigger(Begin { actor, quote: *quote, with_held: false });
                     }
-                    running.wait = Some(Wait::Talk);
                     break;
                 }
                 ScriptStep::If { condition, negated } => {
                     let holds = match condition {
                         Some(ScriptCondition::PartyNear(metres)) => {
-                            here.feet.distance(party_at.eye) < *metres
-                                && obstacles.clear(here.eye, party_at.eye)
+                            here.feet.distance(party_place().eye) < *metres
+                                && obstacles.clear(here.eye, party_place().eye)
                         }
                         Some(ScriptCondition::Random(chance)) => rng.below(100) < *chance,
                         None => false,
@@ -298,7 +295,7 @@ pub(super) fn run(
                     break;
                 }
                 ScriptStep::Cycle { name, waits } => {
-                    commands.entity(body).insert(Cycle(name.clone()));
+                    commands.entity(body).insert(Cycle { name: name.clone(), then: None });
                     if *waits {
                         running.wait = Some(Wait::Cycle);
                     }
@@ -335,21 +332,20 @@ pub(super) fn face_party(
     (places, obstacles): (Places, WorldObstacles),
     party: Single<Entity, With<PartyBody>>,
 ) {
-    let party_at = places.of(*party);
-    for (body, Orders(orders)) in &ordered {
+    let mut party_at = None;
+    for (body, orders) in &ordered {
+        if !orders.authored.faces_party {
+            continue;
+        }
+        let party_at = party_at.get_or_insert_with(|| places.of(*party));
         let here = places.of(body);
-        if orders.faces_party
-            && obstacles.clear(here.eye, party_at.eye)
+        if obstacles.clear(here.eye, party_at.eye)
             && let Some(turned) = facing(here.feet, party_at.feet)
         {
             commands.entity(body).insert(Rotation(turned));
         }
     }
 }
-
-/// Which of its patrol's places a monster heads for.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Beat(usize);
 
 /// A monster within this of a place of its orders is at it (retail's 1500
 /// units).
@@ -364,7 +360,7 @@ const AT_ITS_PLACE: f32 = 3.0;
 pub(super) fn keep_orders(
     mut ordered: Query<
         (
-            (Entity, &Orders, &LevelOwned, Option<&Home>, Option<&mut Beat>, Option<&Glances>),
+            (Entity, &mut Orders, &LevelOwned, Option<&Home>),
             (&mut AgentTarget3d, &AgentState, Option<&GroupMember>),
         ),
         (
@@ -385,48 +381,60 @@ pub(super) fn keep_orders(
     if !conversations.is_empty() {
         return;
     }
-    let unfit: Vec<Entity> = bodies
+    let unfit: bevy::ecs::entity::EntityHashSet = bodies
         .iter()
         .filter(|(can_fight, _)| !can_fight)
         .filter_map(|(_, member)| member.map(|member| member.0))
         .collect();
-    for ((body, Orders(orders), owner, home, beat, glances), (mut target, state, member)) in
-        &mut ordered
-    {
+    let party_feet = std::cell::OnceCell::new();
+    for ((body, mut orders, owner, home), (mut target, state, member)) in &mut ordered {
+        let Orders { authored, beat, glances } = &mut *orders;
         // A resting monster stands.
         if glances.is_some_and(|glances| glances.resting) {
-            *target = AgentTarget3d::None;
+            target.set_if_neq(AgentTarget3d::None);
             continue;
         }
-        let Some(duty) = &orders.duty else { continue };
+        let Some(duty) = &authored.duty else { continue };
         let fit = bodies.get(body).is_ok_and(|(can_fight, _)| can_fight);
         if !fit || member.is_some_and(|member| unfit.contains(&member.0)) {
             continue;
         }
         let here = places.of(body).feet;
-        let spot =
-            |place: &ScriptPlace| script_spot(place, home, places.of(*party).feet, owner, &levels);
+        let spot = |place: &ScriptPlace| {
+            script_spot(
+                place,
+                home,
+                || *party_feet.get_or_init(|| places.of(*party).feet),
+                owner,
+                &levels,
+            )
+        };
         let heads = match duty {
             Duty::Guard(place) => spot(place).filter(|post| post.distance(here) >= AT_ITS_PLACE),
             Duty::PointPatrol { places: beat_places, random } => {
-                let Some(mut beat) = beat else {
-                    commands.entity(body).insert(Beat::default());
+                let Some(beat) = beat.as_mut() else {
+                    *beat = Some(0);
                     continue;
                 };
                 let count = beat_places.len();
-                let at = beat_places.get(beat.0).and_then(spot);
+                if count == 0 {
+                    continue;
+                }
+                let at = beat_places.get(*beat).and_then(spot);
                 if at.is_none_or(|at| at.distance(here) < AT_ITS_PLACE) {
-                    beat.0 = if !random {
-                        (beat.0 + 1) % count
+                    *beat = if !random {
+                        (*beat + 1) % count
                     } else if count < 2 {
                         0
                     } else {
                         // Another of them, each as likely.
                         let other = rng.below(count as u32 - 1) as usize;
-                        if other >= beat.0 { other + 1 } else { other }
+                        if other >= *beat { other + 1 } else { other }
                     };
+                    beat_places.get(*beat).and_then(spot)
+                } else {
+                    at
                 }
-                beat_places.get(beat.0).and_then(spot)
             }
             // The original walks a path of its own choosing between the two
             // lengths; here it makes for a point as far.
@@ -455,7 +463,7 @@ pub(super) fn keep_orders(
                 }
             }
         };
-        *target = heads.map_or(AgentTarget3d::None, AgentTarget3d::Point);
+        target.set_if_neq(heads.map_or(AgentTarget3d::None, AgentTarget3d::Point));
     }
 }
 
@@ -463,8 +471,8 @@ pub(super) fn keep_orders(
 /// rests for some, by turns (retail `LOOKABOUT`, kept in game minutes): each
 /// spell of either lasts from half to one and a half times what the order
 /// gives, the first its full length.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Glances {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Glances {
     resting: bool,
     /// Game milliseconds at which the spell ends.
     until: u64,
@@ -478,19 +486,16 @@ const A_MINUTE: u64 = 60_000;
 /// step. (The original thinks every fifth frame; its frame rate is not
 /// fixed, so how often it turns is this game's own.)
 pub(super) fn look_about(
-    mut ordered: Query<
-        (Entity, &Orders, Option<&mut Glances>),
-        (With<Monster>, Without<Combatant>),
-    >,
+    mut ordered: Query<(Entity, &mut Orders), (With<Monster>, Without<Combatant>)>,
     clock: Res<crate::game::time::GameClock>,
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    for (body, Orders(orders), glances) in &mut ordered {
-        let Some((often, lasts)) = orders.looks_about else { continue };
-        let Some(mut glances) = glances else {
+    for (body, mut orders) in &mut ordered {
+        let Some((often, lasts)) = orders.authored.looks_about else { continue };
+        let Some(glances) = orders.glances.as_mut() else {
             let until = clock.ms + u64::from(often) * A_MINUTE;
-            commands.entity(body).insert(Glances { resting: false, until, step: 0 });
+            orders.glances = Some(Glances { resting: false, until, step: 0 });
             continue;
         };
         if clock.ms >= glances.until {

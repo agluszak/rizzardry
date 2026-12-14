@@ -5,9 +5,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use super::body::PartyBody;
-use crate::content::level::{Arrival, LevelDefinition};
-use crate::game::world::level::InPlay;
-use crate::game::world::level::{Level, Travel, ask_travel};
+use crate::content::level::Arrival;
+use crate::game::world::level::{InPlay, PlayedLevel, Travel, ask_travel};
 use crate::game::world::props::pose;
 use crate::game::world::triggers::{LevelState, PartyMove};
 
@@ -25,26 +24,26 @@ pub struct PathFlight {
 pub fn move_party(
     mut commands: Commands,
     party: Single<(Entity, &mut PartyBody, &mut Position, &mut Transform, Has<PathFlight>)>,
-    levels: Single<(Entity, &Level, &mut LevelState, &PartyMove), With<InPlay>>,
-    geometry: Res<Assets<LevelDefinition>>,
+    levels: Single<(Entity, &mut LevelState, &PartyMove), With<InPlay>>,
+    level: PlayedLevel,
     mut travel: MessageWriter<Travel>,
 ) {
-    let (origin, level, mut state, pending) = levels.into_inner();
-    let party_move = pending.clone();
+    let (origin, mut state, pending) = levels.into_inner();
     commands.entity(origin).remove::<PartyMove>();
     let (entity, mut body, mut position, mut transform, flying) = party.into_inner();
-    match party_move {
+    match pending {
         PartyMove::Teleport(Arrival::Here { eye, yaw }) => {
             // Same-level destinations place the eye at the trigger, unprobed.
-            body.stand(&mut position, &mut transform, eye, yaw);
+            body.stand(&mut position, &mut transform, *eye, *yaw);
             info!("teleport to {eye:.2}");
-            state.arrive(eye);
+            state.arrive(*eye);
         }
         PartyMove::Teleport(Arrival::Entrance { entrance, ask: false }) => {
-            travel.write(Travel { entrance });
+            travel.write(Travel { entrance: entrance.clone() });
         }
         // Retail asks first; until answered the party stays where it is.
         PartyMove::Teleport(Arrival::Entrance { entrance, ask: true }) => {
+            let entrance = entrance.clone();
             commands.queue(move |world: &mut World| {
                 ask_travel(world, origin, entrance);
             });
@@ -53,7 +52,10 @@ pub fn move_party(
         // flying through its trigger runs it again.
         PartyMove::Fly(_) if flying => {}
         PartyMove::Fly(path) => {
-            let camera = &geometry.get(&level.definition).unwrap().camera_paths[path];
+            let path = *path;
+            let camera =
+                &level.of(origin).expect("camera path belongs to the played level").camera_paths
+                    [path];
             info!("flying camera path {}", camera.name);
             commands.entity(entity).insert(PathFlight { path, frame: 0.0 });
         }
@@ -65,7 +67,7 @@ pub fn move_party(
 pub fn fly_party(
     mut commands: Commands,
     time: Res<Time>,
-    level: crate::game::world::level::PlayedLevel,
+    level: PlayedLevel,
     party: Single<(
         Entity,
         &mut PathFlight,
@@ -83,9 +85,10 @@ pub fn fly_party(
     flight.frame = (flight.frame + path.keys_per_second * time.delta_secs()).min(last);
     let key = pose(&path.keys, flight.frame);
     (body.yaw, body.pitch, _) = key.rotation.to_euler(EulerRot::YXZ);
-    position.0 = PartyBody::centre(key.translation);
-    transform.translation = position.0;
-    velocity.0 = Vec3::ZERO;
+    let centre = PartyBody::centre(key.translation);
+    position.reborrow().map_unchanged(|position| &mut position.0).set_if_neq(centre);
+    transform.reborrow().map_unchanged(|transform| &mut transform.translation).set_if_neq(centre);
+    velocity.reborrow().map_unchanged(|velocity| &mut velocity.0).set_if_neq(Vec3::ZERO);
     if flight.frame >= last {
         body.pitch = 0.0;
         commands.entity(entity).remove_with_requires::<PathFlight>();

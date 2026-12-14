@@ -38,24 +38,65 @@ impl Becoming {
     }
 }
 
-/// The points granted to spend: 60 less what the profession's minimums cost
-/// and 15 to make a character, 6 and 9 for a level.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Points {
-    pub attributes: u32,
-    pub skills: u32,
-}
-
-/// What the rules raised an attribute by for free, out of the points: a new
-/// profession's minimums at a level.
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Forced(pub EnumMap<Attribute, u32>);
-
-/// What the player put into each attribute and skill.
+/// A draft's point budgets, profession minimums and player allocations.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Allotted {
+    pub attribute_points: u32,
+    pub skill_points: u32,
+    pub forced: EnumMap<Attribute, u32>,
     pub attributes: EnumMap<Attribute, u32>,
     pub skills: EnumMap<Skill, u32>,
+}
+
+impl Allotted {
+    pub fn attributes_left(&self) -> u32 {
+        self.attribute_points
+            - self.forced.values().sum::<u32>()
+            - self.attributes.values().sum::<u32>()
+    }
+
+    pub fn skills_left(&self) -> u32 {
+        self.skill_points - self.skills.values().sum::<u32>()
+    }
+
+    pub fn may_raise_attribute(&self, abilities: &Abilities, attribute: Attribute) -> bool {
+        self.attributes_left() > 0
+            && self.attribute_fits(abilities, attribute, step(self.attribute_points))
+    }
+
+    fn attribute_fits(&self, abilities: &Abilities, attribute: Attribute, limit: u32) -> bool {
+        abilities.0[attribute] < 100 && self.forced[attribute] + self.attributes[attribute] < limit
+    }
+
+    pub fn may_raise_skill(
+        &self,
+        (training, usable): (&Training, &UsableSkills),
+        skill: Skill,
+    ) -> bool {
+        self.skills_left() > 0
+            && self.skill_fits((training, usable), skill, step(self.skill_points))
+    }
+
+    fn skill_fits(
+        &self,
+        (training, usable): (&Training, &UsableSkills),
+        skill: Skill,
+        limit: u32,
+    ) -> bool {
+        training.0[skill] < 75 && self.skills[skill] < limit && usable.0.contains(skill)
+    }
+
+    pub fn attributes_done(&self, abilities: &Abilities) -> bool {
+        let limit = step(self.attribute_points);
+        self.attributes_left() == 0
+            || !EnumSet::<Attribute>::all().iter().any(|a| self.attribute_fits(abilities, a, limit))
+    }
+
+    pub fn skills_done(&self, sheet: (&Training, &UsableSkills)) -> bool {
+        let limit = step(self.skill_points);
+        self.skills_left() == 0
+            || !sheet.1.0.iter().any(|skill| self.skill_fits(sheet, skill, limit))
+    }
 }
 
 /// The spells picked, in the order they were picked.
@@ -90,47 +131,28 @@ pub fn step(pool: u32) -> u32 {
     pool.div_ceil(3).max(3).min(pool)
 }
 
-/// The attribute points left: the pool less what the rules raised and what
-/// was put in.
-pub fn attributes_left(points: &Points, forced: &Forced, allotted: &Allotted) -> u32 {
-    points.attributes - forced.0.values().sum::<u32>() - allotted.attributes.values().sum::<u32>()
-}
-
-/// The skill points left.
-pub fn skills_left(points: &Points, allotted: &Allotted) -> u32 {
-    points.skills - allotted.skills.values().sum::<u32>()
-}
-
-/// Whether an attribute may take another point: points are left, it is under
-/// 100, and what went into it is under its step.
-pub fn may_raise_attribute(
-    (points, forced, allotted): (&Points, &Forced, &Allotted),
-    abilities: &Abilities,
-    attribute: Attribute,
-) -> bool {
-    attributes_left(points, forced, allotted) > 0
-        && abilities.0[attribute] < 100
-        && forced.0[attribute] + allotted.attributes[attribute] < step(points.attributes)
-}
-
-/// Whether a skill may take another point: points are left, it is under 75,
-/// what went into it is under its step, and the character may use it.
-pub fn may_raise_skill(
-    (points, allotted): (&Points, &Allotted),
-    (training, usable): (&Training, &UsableSkills),
-    skill: Skill,
-) -> bool {
-    skills_left(points, allotted) > 0
-        && training.0[skill] < 75
-        && allotted.skills[skill] < step(points.skills)
-        && usable.0.contains(skill)
-}
-
 /// What is spent on a draft, up or down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Allotment {
     Attribute(Attribute),
     Skill(Skill),
+}
+
+impl Allotment {
+    pub fn allowed(
+        self,
+        up: bool,
+        allotted: &Allotted,
+        sheet: (&Abilities, &Training, &UsableSkills),
+    ) -> bool {
+        let (abilities, training, usable) = sheet;
+        match (self, up) {
+            (Self::Attribute(a), true) => allotted.may_raise_attribute(abilities, a),
+            (Self::Attribute(a), false) => allotted.attributes[a] > 0,
+            (Self::Skill(s), true) => allotted.may_raise_skill((training, usable), s),
+            (Self::Skill(s), false) => allotted.skills[s] > 0,
+        }
+    }
 }
 
 /// A point is put into, or taken back from, an attribute or a skill.
@@ -140,6 +162,31 @@ pub struct Allot {
     pub draft: Entity,
     pub what: Allotment,
     pub up: bool,
+}
+
+/// Give back all user-allocated points of one kind, leaving forced raises.
+#[derive(EntityEvent, Clone, Copy, Debug)]
+pub struct Refund {
+    #[event_target]
+    pub draft: Entity,
+    pub attributes: bool,
+}
+
+fn refund(
+    refund: On<Refund>,
+    mut drafts: Query<(&mut Allotted, &mut Abilities, &mut Training), With<Drafted>>,
+) -> Result {
+    let (mut allotted, mut abilities, mut training) = drafts.get_mut(refund.draft)?;
+    if refund.attributes {
+        for (attribute, put) in &mut allotted.attributes {
+            abilities.0[attribute] -= std::mem::take(put);
+        }
+    } else {
+        for (skill, put) in &mut allotted.skills {
+            training.0[skill] -= std::mem::take(put);
+        }
+    }
+    Ok(())
 }
 
 /// A spell is picked, or given back.
@@ -161,65 +208,24 @@ pub struct Follow {
 /// A point goes in or comes back, within its limits.
 fn allot(
     allot: On<Allot>,
-    mut drafts: Query<(
-        &Points,
-        &Forced,
-        &mut Allotted,
-        &mut Abilities,
-        &mut Training,
-        &UsableSkills,
-    )>,
+    mut drafts: Query<(&mut Allotted, &mut Abilities, &mut Training, &UsableSkills)>,
 ) -> Result {
-    let (points, forced, mut allotted, mut abilities, mut training, usable) =
-        drafts.get_mut(allot.draft)?;
-    match (allot.what, allot.up) {
-        (Allotment::Attribute(a), true) => {
-            if may_raise_attribute((points, forced, &allotted), &abilities, a) {
-                allotted.attributes[a] += 1;
-                abilities.0[a] += 1;
-            }
-        }
-        (Allotment::Attribute(a), false) => {
-            if allotted.attributes[a] > 0 {
-                allotted.attributes[a] -= 1;
-                abilities.0[a] -= 1;
-            }
-        }
-        (Allotment::Skill(s), true) => {
-            if may_raise_skill((points, &allotted), (&training, usable), s) {
-                allotted.skills[s] += 1;
-                training.0[s] += 1;
-            }
-        }
-        (Allotment::Skill(s), false) => {
-            if allotted.skills[s] > 0 {
-                allotted.skills[s] -= 1;
-                training.0[s] -= 1;
-            }
-        }
+    let (mut allotted, mut abilities, mut training, usable) = drafts.get_mut(allot.draft)?;
+    if !allot.what.allowed(allot.up, &allotted, (&abilities, &training, usable)) {
+        return Ok(());
+    }
+    let (bought, value) = match allot.what {
+        Allotment::Attribute(a) => (&mut allotted.attributes[a], &mut abilities.0[a]),
+        Allotment::Skill(s) => (&mut allotted.skills[s], &mut training.0[s]),
+    };
+    if allot.up {
+        *bought += 1;
+        *value += 1;
+    } else {
+        *bought -= 1;
+        *value -= 1;
     }
     Ok(())
-}
-
-/// A skill a draft may no longer use gives back what was put into it: an
-/// expert skill whose attribute fell under 100, a realm skill whose last
-/// spell was given back (retail `RefreshCharacterSkillAvailability`,
-/// `RefundSkillAllocation`).
-pub fn give_back(
-    mut drafts: Query<
-        (&UsableSkills, &mut Allotted, &mut Training),
-        (With<Drafted>, Changed<UsableSkills>),
-    >,
-) {
-    for (usable, mut allotted, mut training) in &mut drafts {
-        for skill in EnumSet::<Skill>::all().iter().filter(|&skill| !usable.0.contains(skill)) {
-            let put = allotted.skills[skill];
-            if put > 0 {
-                allotted.skills[skill] = 0;
-                training.0[skill] -= put;
-            }
-        }
-    }
 }
 
 /// Whether a member may take up a new profession at a level: one of their
@@ -287,38 +293,51 @@ impl Advancement<'_, '_> {
     }
 }
 
-/// The draft of a member gaining a level: a copy of what they are, made to
-/// follow their profession.
-#[allow(clippy::type_complexity)]
+#[derive(bevy::ecs::query::QueryData)]
+struct LevelSource {
+    birth: &'static Birth,
+    calling: Ref<'static, Calling>,
+    abilities: Ref<'static, Abilities>,
+    training: Ref<'static, Training>,
+    picks: Ref<'static, SpellPicks>,
+    experience: Ref<'static, Experience>,
+    learned: Ref<'static, Learned>,
+}
+
+impl LevelSourceItem<'_, '_> {
+    fn changed_after(&self, drafted: Ref<Drafted>, now: bevy::ecs::change_detection::Tick) -> bool {
+        [
+            self.calling.last_changed(),
+            self.abilities.last_changed(),
+            self.training.last_changed(),
+            self.picks.last_changed(),
+            self.experience.last_changed(),
+            self.learned.last_changed(),
+        ]
+        .into_iter()
+        .any(|tick| tick.is_newer_than(drafted.added(), now))
+    }
+}
+
+/// A preview of the member's next level. Their identity stays on the member.
 fn advance(
     advance: On<Advance>,
     eligibility: Advancement,
-    members: Query<(
-        &Identity,
-        &Birth,
-        &Calling,
-        &Abilities,
-        &Training,
-        &SpellPicks,
-        &Experience,
-        &Vitals,
-    )>,
+    members: Query<(&Vitals, LevelSource)>,
     mut commands: Commands,
 ) -> Result {
     let member = advance.member;
     if !eligibility.ready(member) {
         return Ok(());
     }
-    let (identity, birth, calling, abilities, training, picks, experience, vitals) =
-        members.get(member)?;
+    let (vitals, source) = members.get(member)?;
     commands
         .spawn((
-            identity.clone(),
-            *birth,
+            *source.birth,
             vitals.clone(),
             Drafted,
             Becomes(member),
-            level_up(calling.profession, (calling, abilities, training, picks, experience)),
+            level_up(source.calling.profession, source),
         ))
         .observe(follow)
         .observe(pick_learning)
@@ -333,51 +352,42 @@ fn advance(
 /// the points, a new profession's skills and bonus skill raised to 5 for
 /// free, and its spellbook skills too once its caster level reaches 1; a
 /// pick more at caster level 1 or more.
-#[allow(clippy::type_complexity)]
 fn follow(
     follow: On<Follow>,
     drafts: Query<&Becomes>,
-    members: Query<
-        (&Birth, &Calling, &Abilities, &Training, &SpellPicks, &Experience),
-        Without<Becomes>,
-    >,
+    members: Query<LevelSource, Without<Becomes>>,
     mut commands: Commands,
 ) -> Result {
     let Follow { draft, profession } = *follow;
     let &Becomes(member) = drafts.get(draft)?;
-    let (birth, was, abilities, training, picks, experience) = members.get(member)?;
-    if !may_follow(profession, (birth, abilities, was)) {
-        return Ok(());
+    let source = members.get(member)?;
+    if may_follow(profession, (source.birth, &source.abilities, &source.calling)) {
+        commands.entity(draft).insert(level_up(profession, source));
     }
-    let preview = level_up(profession, (was, abilities, training, picks, experience));
-    commands.entity(draft).insert(preview);
     Ok(())
 }
 
-fn level_up(
-    profession: Profession,
-    (was, abilities, training, picks, experience): (
-        &Calling,
-        &Abilities,
-        &Training,
-        &SpellPicks,
-        &Experience,
-    ),
-) -> impl Bundle {
+fn level_up(profession: Profession, source: LevelSourceItem<'_, '_>) -> impl Bundle + use<> {
+    let (was, mut abilities, mut training, mut picks, experience) = (
+        &*source.calling,
+        *source.abilities,
+        (*source.training).clone(),
+        (*source.picks).clone(),
+        *source.experience,
+    );
     let mut calling = was.clone();
     calling.profession = profession;
     calling.levels[profession] += 1;
-    let experience = Experience { last_goal: was.experience_goal(experience), ..*experience };
-    let mut abilities = *abilities;
-    let mut points = Points { attributes: 6, skills: 9 };
-    let forced = match profession == was.profession {
+    let experience = Experience { last_goal: was.experience_goal(&experience), ..experience };
+    let mut allotted = Allotted { attribute_points: 6, skill_points: 9, ..default() };
+    allotted.forced = match profession == was.profession {
         true => {
-            points.attributes -= pay_down_debt(&mut abilities, profession, points.attributes);
-            Forced::default()
+            allotted.attribute_points -=
+                pay_down_debt(&mut abilities, profession, allotted.attribute_points);
+            default()
         }
         false => raise_to_minimums(&mut abilities, profession),
     };
-    let mut training = training.clone();
     if profession != was.profession {
         let row = profession.row();
         for &s in row.skills.iter().chain(std::iter::once(&row.bonus_skill)) {
@@ -387,25 +397,14 @@ fn level_up(
     let caster = magic::caster_level(&calling, profession);
     if caster == 1 && magic::caster_level(was, profession) < 1 {
         for book in profession.row().books {
-            let s = magic::book_skill(book);
+            let s = book.skill();
             training.0[s] = training.0[s].max(5);
         }
     }
-    let mut picks = picks.clone();
     if caster > 0 {
         picks.grant(profession, 1);
     }
-    (
-        calling,
-        experience,
-        abilities,
-        training,
-        picks,
-        points,
-        forced,
-        Allotted::default(),
-        Picked::default(),
-    )
+    (calling, experience, abilities, training, picks, allotted, Picked::default())
 }
 
 /// Attributes fallen below one's own profession's minimums are a debt, paid
@@ -415,15 +414,17 @@ fn level_up(
 fn pay_down_debt(abilities: &mut Abilities, profession: Profession, points: u32) -> u32 {
     let minimums = &profession.row().minimums;
     let mut paid = 0;
+    let mut debt = EnumMap::from_fn(|a| minimums[a] - minimums[a].min(abilities.0[a]));
     while paid < points {
-        let deficit = |a: Attribute| minimums[a] - minimums[a].min(abilities.0[a]);
-        let Some(worst) = EnumSet::<Attribute>::all()
-            .iter()
-            .filter(|&a| deficit(a) > 0)
-            .max_by_key(|&a| (deficit(a), std::cmp::Reverse(a as u8)))
+        let Some((worst, &amount)) =
+            debt.iter().max_by_key(|&(a, amount)| (*amount, std::cmp::Reverse(a as u8)))
         else {
             break;
         };
+        if amount == 0 {
+            break;
+        }
+        debt[worst] -= 1;
         abilities.0[worst] += 1;
         paid += 1;
     }
@@ -432,10 +433,10 @@ fn pay_down_debt(abilities: &mut Abilities, profession: Profession, points: u32)
 
 /// A new profession's minimums, raised out of the points (retail
 /// `ApplyProfessionMinimumAttributes`): what each raise took.
-fn raise_to_minimums(abilities: &mut Abilities, profession: Profession) -> Forced {
-    let mut forced = Forced::default();
+fn raise_to_minimums(abilities: &mut Abilities, profession: Profession) -> EnumMap<Attribute, u32> {
+    let mut forced = EnumMap::default();
     for (a, &minimum) in &profession.row().minimums {
-        forced.0[a] = minimum - minimum.min(abilities.0[a]);
+        forced[a] = minimum - minimum.min(abilities.0[a]);
         abilities.0[a] = abilities.0[a].max(minimum);
     }
     forced
@@ -506,7 +507,7 @@ impl Study<'_, '_> {
             }),
             standing,
             spell,
-        ) && left.clone().spend(&plan.calling, spell.books)
+        ) && left.can_spend(&plan.calling, spell.books)
     }
 
     pub fn budget(&self, plan: &LearningItem<'_, '_>, picked: &Picked) -> Option<SpellPicks> {
@@ -540,19 +541,13 @@ pub struct Accept {
 
 /// Why a level-up draft may not be accepted yet.
 pub fn unfinished(
-    (points, forced, allotted): (&Points, &Forced, &Allotted),
+    allotted: &Allotted,
     (abilities, training, usable): (&Abilities, &Training, &UsableSkills),
 ) -> Option<&'static str> {
-    if EnumSet::<Attribute>::all()
-        .iter()
-        .any(|a| may_raise_attribute((points, forced, allotted), abilities, a))
-    {
+    if !allotted.attributes_done(abilities) {
         return Some("Allocate the remaining attribute points.");
     }
-    if EnumSet::<Skill>::all()
-        .iter()
-        .any(|s| may_raise_skill((points, allotted), (training, usable), s))
-    {
+    if !allotted.skills_done((training, usable)) {
         return Some("Allocate the remaining skill points.");
     }
     None
@@ -562,12 +557,11 @@ pub fn unfinished(
 /// level, the profession, the attributes, the skills, the picks left and the
 /// spells. Health, stamina, points and armour follow as figures do, with no
 /// healing; a Gadgeteer's omnigun follows the level. The draft is gone.
-#[allow(clippy::type_complexity)]
 fn accept(
     accept: On<Accept>,
     drafts: Query<(
         &Becomes,
-        (&Points, &Forced, &Allotted, &UsableSkills),
+        (&Allotted, &UsableSkills),
         (&Calling, &Experience, &Abilities, &Training, &SpellPicks, &Picked),
     )>,
     mut members: Query<
@@ -579,10 +573,10 @@ fn accept(
 ) -> Result {
     let (
         &Becomes(member),
-        (points, forced, allotted, usable),
+        (allotted, usable),
         (calling, experience, abilities, training, granted, picked),
     ) = drafts.get(accept.draft)?;
-    if unfinished((points, forced, allotted), (abilities, training, usable)).is_some() {
+    if unfinished(allotted, (abilities, training, usable)).is_some() {
         return Ok(());
     }
     let Some(picks) = picks_left(granted, calling, &picked.0, &content) else { return Ok(()) };
@@ -601,37 +595,14 @@ fn accept(
 /// A draft whose member changed after it was made goes: what it was made
 /// from is no longer what they are. What its own acceptance wrote is older
 /// than any draft made after it.
-#[allow(clippy::type_complexity)]
 fn let_go_stale(
     drafts: Query<(Entity, &Becomes, Ref<Drafted>)>,
-    members: Query<
-        (
-            Ref<Calling>,
-            Ref<Abilities>,
-            Ref<Training>,
-            Ref<Learned>,
-            Ref<Experience>,
-            Ref<SpellPicks>,
-        ),
-        Without<Drafted>,
-    >,
+    members: Query<LevelSource, Without<Drafted>>,
     ticks: bevy::ecs::system::SystemChangeTick,
     mut commands: Commands,
 ) {
     for (draft, &Becomes(member), made) in &drafts {
-        let Ok((calling, abilities, training, learned, experience, picks)) = members.get(member)
-        else {
-            continue;
-        };
-        let changed = [
-            calling.last_changed(),
-            abilities.last_changed(),
-            training.last_changed(),
-            experience.last_changed(),
-            picks.last_changed(),
-            learned.last_changed(),
-        ];
-        if changed.iter().any(|tick| tick.is_newer_than(made.added(), ticks.this_run())) {
+        if members.get(member).is_ok_and(|source| source.changed_after(made, ticks.this_run())) {
             commands.entity(draft).despawn();
         }
     }
@@ -647,6 +618,12 @@ pub struct MadeIn(pub Entity);
 #[derive(Component, Debug, Default)]
 #[relationship_target(relationship = MadeIn, linked_spawn)]
 pub struct Making(Vec<Entity>);
+
+impl Making {
+    pub fn entities(&self) -> &[Entity] {
+        &self.0
+    }
+}
 
 /// One being made to start a game: their skills are seeded from their
 /// attributes as those change, and they pick first spells (its hook).
@@ -667,16 +644,24 @@ pub fn budget(
     gender: super::Gender,
     profession: Profession,
 ) -> Result<u32, &'static str> {
+    birth_attributes(race, gender, profession).map(|(_, points)| points)
+}
+
+fn birth_attributes(
+    race: super::Race,
+    gender: super::Gender,
+    profession: Profession,
+) -> Result<(Abilities, u32), &'static str> {
     let base = race.row().attributes.ok_or("Choose a playable race.")?;
     if profession.row().only_gender.is_some_and(|only| only != gender) {
         return Err("Valkyries must be female.");
     }
-    let required: u32 =
-        profession.row().minimums.iter().map(|(a, &minimum)| minimum - minimum.min(base[a])).sum();
+    let mut abilities = Abilities(base);
+    let required: u32 = raise_to_minimums(&mut abilities, profession).values().sum();
     if required > 60 {
         return Err("This race cannot meet the profession's requirements.");
     }
-    Ok(60 - required)
+    Ok((abilities, 60 - required))
 }
 
 /// What a new character's skills start at: each of the profession's skills
@@ -713,10 +698,7 @@ fn conceive(
     mut commands: Commands,
 ) -> Result {
     let Conceive { draft, race, gender, profession } = *conceive;
-    let Ok(points) = budget(race, gender, profession) else { return Ok(()) };
-    let base = race.row().attributes.ok_or("a playable race has attributes")?;
-    let minimums = &profession.row().minimums;
-    let abilities = Abilities(EnumMap::from_fn(|a| base[a].max(minimums[a])));
+    let Ok((abilities, points)) = birth_attributes(race, gender, profession) else { return Ok(()) };
     let (portrait, personality, voice) =
         super::creation::identity::defaults(race, gender, profession);
     let mut identity = drafts.get_mut(draft)?;
@@ -735,9 +717,7 @@ fn conceive(
         seeded(profession, &abilities),
         abilities,
         picks,
-        Points { attributes: points, skills: 15 },
-        Forced::default(),
-        Allotted::default(),
+        Allotted { attribute_points: points, skill_points: 15, ..default() },
         Picked::default(),
     ));
     Ok(())
@@ -750,20 +730,35 @@ pub fn newborn_bundle(name: &str) -> impl Bundle {
     (Drafted, identity, Vitals::full(1, 1), Experience::default())
 }
 
-/// A new character's skills follow their attributes: seeded from them, and
-/// what was put in on top.
-pub fn reseed(
+/// Refund skills the draft can no longer use, then seed a new character's
+/// training from its current attributes and the allocations that remain.
+pub(crate) fn revise_training(
     mut drafts: Query<
-        (&Calling, &Abilities, &Allotted, &mut Training),
-        (With<Newborn>, Or<(Changed<Abilities>, Changed<Allotted>, Changed<Calling>)>),
+        (&Calling, &Abilities, Ref<UsableSkills>, &mut Allotted, &mut Training, Has<Newborn>),
+        (
+            With<Drafted>,
+            Or<(Changed<Abilities>, Changed<Allotted>, Changed<Calling>, Changed<UsableSkills>)>,
+        ),
     >,
 ) {
-    for (calling, abilities, allotted, mut training) in &mut drafts {
-        let mut now = seeded(calling.profession, abilities);
-        for (skill, &put) in &allotted.skills {
-            now.0[skill] += put;
+    for (calling, abilities, usable, mut allotted, mut training, newborn) in &mut drafts {
+        if usable.is_changed() {
+            for skill in EnumSet::<Skill>::all() - usable.0 {
+                if allotted.skills[skill] != 0 {
+                    let points = std::mem::take(&mut allotted.skills[skill]);
+                    if !newborn {
+                        training.0[skill] -= points;
+                    }
+                }
+            }
         }
-        training.set_if_neq(now);
+        if newborn {
+            let mut now = seeded(calling.profession, abilities);
+            for (skill, &put) in &allotted.skills {
+                now.0[skill] += put;
+            }
+            training.set_if_neq(now);
+        }
     }
 }
 
@@ -771,7 +766,6 @@ pub fn reseed(
 /// (spells the game has, below the original's own), while picks are left;
 /// one picked is given back; with all picks spent, the earliest picked but
 /// the last gives way (retail `SelectSpell`).
-#[allow(clippy::type_complexity)]
 fn pick_first(
     pick: On<Pick>,
     mut drafts: Query<(&Calling, &SpellPicks, &mut Picked)>,
@@ -782,23 +776,22 @@ fn pick_first(
     if let Some(at) = picked.0.iter().position(|&spell| spell == id) {
         picked.0.remove(at);
     } else {
-        let learnable =
-            content.spells.get(id).is_some_and(|spell| may_pick_first(calling, granted, spell));
-        if !learnable {
+        let Some(spell) =
+            content.spells.get(id).filter(|spell| may_pick_first(calling, granted, spell))
+        else {
             return Ok(());
-        }
-        let mut more = picked.0.clone();
-        more.push(id);
-        if picks_left(granted, calling, &more, &content).is_none() {
-            let last = picked.0.last().copied();
-            let Some(replaced) =
-                picked.0.iter().copied().filter(|&s| Some(s) != last).min_by_key(|s| s.0)
+        };
+        let fits = picks_left(granted, calling, &picked.0, &content)
+            .is_some_and(|left| left.can_spend(calling, spell.books));
+        if !fits {
+            let before_last = picked.0.len().saturating_sub(1);
+            let Some((at, _)) = picked.0[..before_last].iter().enumerate().min_by_key(|(_, s)| s.0)
             else {
                 return Ok(());
             };
-            more.retain(|&s| s != replaced);
+            picked.0.remove(at);
         }
-        picked.0 = more;
+        picked.0.push(id);
     }
     Ok(())
 }
@@ -834,7 +827,7 @@ pub fn nickname_taken<'a>(name: &str, others: impl IntoIterator<Item = &'a Ident
 /// points left to spend. Picks may be kept for later.
 pub fn unready(
     identity: &Identity,
-    (points, forced, allotted): (&Points, &Forced, &Allotted),
+    allotted: &Allotted,
     (abilities, training, usable): (&Abilities, &Training, &UsableSkills),
 ) -> Option<&'static str> {
     let bad = |name: &str| name.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c));
@@ -854,20 +847,7 @@ pub fn unready(
     {
         return Some("Choose a portrait.");
     }
-    unfinished((points, forced, allotted), (abilities, training, usable))
-}
-
-/// A new character is named, or given a portrait, personality or voice.
-#[derive(EntityEvent, Clone, Debug)]
-pub struct Introduce {
-    #[event_target]
-    pub draft: Entity,
-    pub identity: Identity,
-}
-
-fn introduce(introduce: On<Introduce>, mut drafts: Query<&mut Identity, With<Drafted>>) -> Result {
-    drafts.get_mut(introduce.draft)?.set_if_neq(introduce.identity.clone());
-    Ok(())
+    unfinished(allotted, (abilities, training, usable))
 }
 
 /// A new character joins the party, complete (retail
@@ -888,7 +868,6 @@ fn join(
         With<Drafted>,
     >,
     content: Res<Catalogs>,
-    mut rng: ResMut<crate::game::rng::GameRng>,
     mut commands: Commands,
 ) -> Result {
     let Join { draft, party } = *join;
@@ -899,23 +878,20 @@ fn join(
     let skills = Skills::affected(training, calling, &super::Conditions::default());
     let starting =
         crate::game::party::roster::starting_items(birth.race, calling.profession, &skills);
-    commands
-        .entity(draft)
-        .remove::<(Drafted, Newborn, MadeIn, Points, Forced, Allotted, Picked)>()
-        .insert((
-            Name::new(identity.name.clone()),
-            picks,
-            crate::game::party::roster::PartyMember(party),
-        ));
-    crate::game::party::roster::outfit(&mut commands, draft, &starting, &content, &mut rng);
+    commands.entity(draft).remove::<(Drafted, Newborn, MadeIn, Allotted, Picked)>().insert((
+        Name::new(identity.name.clone()),
+        picks,
+        crate::game::party::roster::PartyMember(party),
+    ));
+    crate::game::party::roster::outfit(&mut commands, draft, starting, &content);
     Ok(())
 }
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, let_go_stale)
-        .add_observer(introduce)
         .add_observer(join)
         .add_observer(allot)
+        .add_observer(refund)
         .add_observer(advance);
 }
 
@@ -966,8 +942,7 @@ mod tests {
         world.trigger(Conceive { draft, race, gender, profession });
         world.flush();
         crate::game::actors::settle(world);
-        let points = *world.get::<Points>(draft).unwrap();
-        assert_eq!(points.skills, 15);
+        assert_eq!(world.get::<Allotted>(draft).unwrap().skill_points, 15);
         for attribute in EnumSet::<Attribute>::all() {
             for _ in 0..30 {
                 world.trigger(Allot { draft, what: Allotment::Attribute(attribute), up: true });
@@ -975,10 +950,9 @@ mod tests {
         }
         world.flush();
         crate::game::actors::settle(world);
-        let (forced, allotted) =
-            (world.get::<Forced>(draft).unwrap(), world.get::<Allotted>(draft).unwrap());
-        assert_eq!(attributes_left(&points, forced, allotted), 0, "the pool is spent");
-        assert!(allotted.attributes.values().all(|&put| put <= step(points.attributes)));
+        let allotted = world.get::<Allotted>(draft).unwrap();
+        assert_eq!(allotted.attributes_left(), 0, "the pool is spent");
+        assert!(allotted.attributes.values().all(|&put| put <= step(allotted.attribute_points)));
         for spell in [6, 13, 16] {
             world.trigger(Pick { draft, spell: SpellId(spell) });
         }
@@ -1000,13 +974,9 @@ mod tests {
             portrait: "humf1".into(),
             ..default()
         };
-        world.trigger(Introduce { draft, identity });
-        world.flush();
-        let mut ready = world.query::<(
-            &Identity,
-            (&Points, &Forced, &Allotted),
-            (&Abilities, &Training, &UsableSkills),
-        )>();
+        world.entity_mut(draft).insert(identity);
+        let mut ready =
+            world.query::<(&Identity, &Allotted, (&Abilities, &Training, &UsableSkills))>();
         let (identity, spent, sheet) = ready.get(world, draft).unwrap();
         assert_eq!(unready(identity, spent, sheet), None);
         assert!(world.get::<Picked>(draft).unwrap().contains(SpellId(16)));
@@ -1042,7 +1012,8 @@ mod tests {
         let world = app.world_mut();
         let mut drafts = world.query::<(Entity, &Becomes)>();
         let (draft, _) = drafts.single(world).expect("one draft of the member");
-        assert_eq!(world.get::<Points>(draft), Some(&Points { attributes: 6, skills: 9 }));
+        let allotted = world.get::<Allotted>(draft).unwrap();
+        assert_eq!((allotted.attribute_points, allotted.skill_points), (6, 9));
 
         for _ in 0..4 {
             world.trigger(Allot {
@@ -1061,14 +1032,23 @@ mod tests {
         assert_eq!(allotted.attributes[Attribute::Strength], 3, "no more than 3 an attribute");
         crate::game::actors::settle(world);
         let usable = world.get::<UsableSkills>(draft).unwrap().0;
+        assert!(usable.contains(Realm::Divine.skill()), "the preview sees the member's spell");
+        let preview_points = |world: &World| {
+            world.get::<crate::game::magic::SpellPoints>(draft).unwrap().most(Realm::Divine)
+        };
+        assert!(preview_points(world) > 0);
         for skill in usable.iter().take(3) {
             for _ in 0..3 {
                 world.trigger(Allot { draft, what: Allotment::Skill(skill), up: true });
             }
         }
+        world.flush();
+        crate::game::actors::settle(world);
+        let before_pick = preview_points(world);
         world.trigger(Pick { draft, spell: SpellId(6) });
         world.flush();
         crate::game::actors::settle(world);
+        assert!(preview_points(world) > before_pick, "pending spells raise the live preview");
 
         world.trigger(Accept { draft });
         world.flush();

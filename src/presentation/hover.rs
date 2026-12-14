@@ -17,14 +17,11 @@ use crate::presentation::screen_art::{BitmapText, absolute};
 /// pointer, and how long it has been (retail `highlighted_item`,
 /// `selected_item`).
 #[derive(Resource, Debug, Default)]
-pub struct Hover {
-    entity: Option<Entity>,
-    held: Stopwatch,
-}
+pub struct Hover(Option<(Entity, Stopwatch)>);
 
 impl Hover {
     pub fn entity(&self) -> Option<Entity> {
-        self.entity
+        self.0.as_ref().map(|(entity, _)| *entity)
     }
 }
 
@@ -46,10 +43,12 @@ pub fn hover(
         };
         wanted.then_some(hit.entity)
     });
-    if under != hovered.entity {
-        *hovered = Hover { entity: under, held: Stopwatch::new() };
+    if under != hovered.entity() {
+        hovered.0 = under.map(|entity| (entity, Stopwatch::new()));
     }
-    hovered.held.tick(time.delta());
+    if let Some((_, held)) = &mut hovered.0 {
+        held.tick(time.delta());
+    }
 }
 
 /// Retail's help box waits the tooltip delay, at most half a second.
@@ -100,11 +99,15 @@ pub fn show_tooltip(
     // Resolve the description from its real dependencies every time. The
     // retained label caches only rasterized text, never a target/cursor key.
     let wanted = (|| {
-        let (entity, at) =
-            hovered.entity.filter(|_| hovered.held.elapsed_secs() >= TOOLTIP_DELAY).zip(cursor)?;
+        let (entity, at) = hovered
+            .0
+            .as_ref()
+            .filter(|(_, held)| held.elapsed_secs() >= TOOLTIP_DELAY)
+            .map(|(entity, _)| *entity)
+            .zip(cursor)?;
         let target = interface.as_ref()?.logical_target_size()? / scale.0;
         let sheet = sheets.get(&*font)?;
-        let text = if let Some(name) = items.name(entity, &content.items, true) {
+        let text = if let Some(name) = items.name(entity, true) {
             // "Bullets (Unidentified) (16)".
             name
         } else if let Ok((monster, vitals)) = monsters.get(entity) {
@@ -116,14 +119,17 @@ pub fn show_tooltip(
                 .ok()
                 .and_then(|m| groups.get(m.0).ok())
                 .is_some_and(|g| g.identified);
-            let party: Vec<(u8, &crate::game::actors::Skills, bool, bool)> = members
-                .iter_many(roster.iter())
-                .matched()
-                .map(|(level, skills, can_act, companion)| {
-                    (level.0 as u8, skills, can_act, companion)
-                })
-                .collect();
-            let health = health_known(&party, vitals.health, kind.display_level);
+            let party = members.iter_many(roster.iter()).matched().map(
+                |(level, skills, can_act, companion)| {
+                    let myth = if can_act {
+                        skills[crate::content::characters::Skill::Mythology]
+                    } else {
+                        0
+                    };
+                    (level.0 as u8, myth, companion)
+                },
+            );
+            let health = health_known(party, vitals.health, kind.display_level);
             format!("{} ({health})", kind.shown_name(identified, 1))
         } else {
             return None;
@@ -145,24 +151,17 @@ pub fn show_tooltip(
     };
     if let Ok((mut node, mut visible, children)) = shown.single_mut() {
         let desired = absolute(at, size);
-        if node.left != desired.left {
-            node.left = desired.left;
-        }
-        if node.top != desired.top {
-            node.top = desired.top;
-        }
-        if node.width != desired.width {
-            node.width = desired.width;
-        }
-        if node.height != desired.height {
-            node.height = desired.height;
-        }
+        node.reborrow().map_unchanged(|node| &mut node.left).set_if_neq(desired.left);
+        node.reborrow().map_unchanged(|node| &mut node.top).set_if_neq(desired.top);
+        node.reborrow().map_unchanged(|node| &mut node.width).set_if_neq(desired.width);
+        node.reborrow().map_unchanged(|node| &mut node.height).set_if_neq(desired.height);
         visible.set_if_neq(Visibility::Inherited);
         for child in children.iter() {
-            if let Ok(mut label) = labels.get_mut(child)
-                && label.value != value
-            {
-                label.value = value.clone();
+            if let Ok(mut label) = labels.get_mut(child) {
+                if label.value != value {
+                    label.value = value;
+                }
+                break;
             }
         }
     } else {

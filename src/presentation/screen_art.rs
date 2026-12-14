@@ -8,9 +8,22 @@ use crate::content::ui::SpriteSheet;
 use crate::content::ui::TextTable;
 use crate::game::characters::{Race, Vitals};
 
+/// Retail realm icon files, resting frames, and cycle lengths, by Realm.
+pub(super) const REALM_ART: [(&str, usize, usize); 6] = [
+    ("fire", 3, 22),
+    ("water", 8, 18),
+    ("air", 8, 14),
+    ("earth", 1, 21),
+    ("mental", 14, 16),
+    ("divine", 11, 24),
+];
+
+pub(super) fn realm_icon(assets: &AssetServer, name: &str) -> Handle<SpriteSheet> {
+    assets.load(crate::content::paths::sheet(&format!("spell casting/{name}_realm")))
+}
+
 /// The two empty hand sprites used by the HUD and character review.
-pub fn empty_hands(race: crate::game::characters::Race) -> [&'static str; 2] {
-    use crate::game::characters::Race;
+fn empty_hands(race: Race) -> [&'static str; 2] {
     match race {
         Race::Faerie => ["fhandright", "fhandleft"],
         Race::Lizardman | Race::Dracon | Race::TRang | Race::Rapax => ["clawright", "clawleft"],
@@ -20,16 +33,51 @@ pub fn empty_hands(race: crate::game::characters::Race) -> [&'static str; 2] {
     }
 }
 
+/// The hand art is the equipped item at frame 2, or the race's bare hand.
+pub(super) fn hand_art(
+    race: Race,
+    off: bool,
+    item: Option<&crate::content::items::ItemDefinition>,
+) -> (String, usize) {
+    match item {
+        Some(item) => (crate::content::paths::retail(&item.image), 2),
+        None => {
+            let hand = empty_hands(race)[usize::from(off)];
+            (format!("retail://data/main interface/{hand}.sti"), 0)
+        }
+    }
+}
+
+pub(super) fn condition_word(condition: crate::game::characters::Condition) -> &'static str {
+    use crate::game::characters::Condition::*;
+    match condition {
+        Drained => "drained",
+        Diseased => "diseased",
+        Irritated => "irritated",
+        Nauseated => "nauseated",
+        Slowed => "slowed",
+        Afraid => "afraid",
+        Poisoned => "poisoned",
+        Silenced => "silenced",
+        Hexed => "hexed",
+        Infatuated => "infatuated",
+        Insane => "insane",
+        Blind => "blind",
+        Turncoat => "turncoat",
+        Webbed => "webbed",
+        Asleep => "asleep",
+        Paralyzed => "paralyzed",
+        Unconscious => "unconscious",
+        Missing => "missing",
+    }
+}
+
 /// The worst condition's icon name, `dead` for the dead.
 pub fn condition_icon(
     vitals: &Vitals,
     conditions: &crate::game::characters::Conditions,
-) -> Option<String> {
-    if vitals.is_dead() {
-        Some("dead".into())
-    } else {
-        conditions.worst().map(|c| format!("{c:?}").to_lowercase())
-    }
+) -> Option<&'static str> {
+    if vitals.is_dead() { Some("dead") } else { conditions.worst().map(condition_word) }
 }
 
 /// The dead's medium skull by race (retail `g_dead_portrait_catalog_ids`).
@@ -129,6 +177,26 @@ impl BitmapText {
     }
 }
 
+/// Only write a borrowed label when its retained text differs.
+pub(super) fn set_text(label: &mut Mut<BitmapText>, value: &str) {
+    if label.value != value {
+        label.value.clear();
+        label.value.push_str(value);
+    }
+}
+
+/// Format a dynamic label in reusable scratch, then keep the text only if changed.
+pub(super) fn format_text(
+    label: &mut Mut<BitmapText>,
+    scratch: &mut String,
+    value: std::fmt::Arguments<'_>,
+) {
+    use std::fmt::Write as _;
+    scratch.clear();
+    scratch.write_fmt(value).expect("writing to a string");
+    set_text(label, scratch);
+}
+
 /// Opt a label into wrapping, separately from its horizontal alignment box.
 #[derive(Component, Clone, Copy, PartialEq)]
 pub struct BitmapWrap {
@@ -172,6 +240,49 @@ pub fn label(font: Handle<SpriteSheet>, at: Vec2, width: f32) -> impl Scene {
     }
 }
 
+/// Retail skill rows, packed in skill order within each of the five panels.
+pub(super) fn skill_rows(
+    origins: [(f32, f32); 5],
+    shown: impl Fn(crate::content::characters::Skill) -> bool,
+) -> (enum_map::EnumMap<crate::content::characters::Skill, Option<Vec2>>, bool) {
+    use crate::content::characters::Skill::*;
+    let mut counts = [0; 5];
+    let positions = enum_map::EnumMap::from_fn(|skill| {
+        if !shown(skill) {
+            return None;
+        }
+        let group = match skill {
+            Sword | Axe | Polearm | MaceAndFlail | Dagger | StaffAndWand | Shield
+            | ModernWeapon | Bow | ThrowingAndSling | MartialArts => 0,
+            LocksAndTraps | Stealth | Music | Pickpocket | Scouting => 1,
+            CloseCombat | RangedCombat | DualWeapons | CriticalStrike | Artifacts | Mythology
+            | Communication | Engineering => 2,
+            Wizardry | Divinity | Alchemy | Psionics | FireMagic | WaterMagic | AirMagic
+            | EarthMagic | MentalMagic | DivineMagic => 3,
+            PowerStrike | PowerCast | IronWill | IronSkin | Reflextion | SnakeSpeed | EagleEye => 4,
+        };
+        let (x, y) = origins[group];
+        let top = y + counts[group] as f32 * 14.0;
+        counts[group] += 1;
+        Some(Vec2::new(x, top))
+    });
+    (positions, counts[4] > 0)
+}
+
+pub(super) fn place_skill_row(
+    node: &mut Mut<Node>,
+    visibility: &mut Mut<Visibility>,
+    at: Option<Vec2>,
+) {
+    let show = at.is_some();
+    display_if(node, show);
+    visibility.set_if_neq(visible_if(show));
+    if let Some(at) = at {
+        node.reborrow().map_unchanged(|node| &mut node.left).set_if_neq(px(at.x));
+        node.reborrow().map_unchanged(|node| &mut node.top).set_if_neq(px(at.y));
+    }
+}
+
 /// The sprite sheets that have loaded, changed or gone since last read.
 fn changed_sheets(
     events: &mut MessageReader<AssetEvent<SpriteSheet>>,
@@ -200,7 +311,7 @@ pub fn render_pictures(
         &mut Node,
     )>,
 ) {
-    let removed: Vec<_> = removed_crops.read().collect();
+    let removed: bevy::ecs::entity::EntityHashSet = removed_crops.read().collect();
     let changed = changed_sheets(&mut events);
     for (entity, source, crop, mut image, mut node) in &mut pictures {
         if !source.is_changed()
@@ -228,15 +339,18 @@ pub fn render_pictures(
             image.image = handle.clone();
         }
         let offset = Vec2::new(f32::from(frame.offset[0]), f32::from(frame.offset[1]));
-        let full =
-            Rect::from_corners(offset, offset + Vec2::new(frame.width as f32, frame.height as f32));
-        let shown = crop.as_ref().map_or(full, |crop| full.intersect(crop.0));
-        let size = shown.size().max(Vec2::ZERO);
+        let native_size = Vec2::new(frame.width as f32, frame.height as f32);
+        let (origin, size, rect) = if let Some(crop) = crop {
+            let shown = Rect::from_corners(offset, offset + native_size).intersect(crop.0);
+            let rect = Some(Rect::from_corners(shown.min - offset, shown.max - offset));
+            (shown.min, shown.size().max(Vec2::ZERO), rect)
+        } else {
+            (offset, native_size, None)
+        };
         image.color.set_alpha(if size.x > 0.0 && size.y > 0.0 { 1.0 } else { 0.0 });
-        image.rect =
-            crop.as_ref().map(|_| Rect::from_corners(shown.min - offset, shown.max - offset));
-        node.left = px(source.at.x + shown.min.x);
-        node.top = px(source.at.y + shown.min.y);
+        image.rect = rect;
+        node.left = px(source.at.x + origin.x);
+        node.top = px(source.at.y + origin.y);
         node.width = px(size.x);
         node.height = px(size.y);
     }
@@ -261,7 +375,8 @@ pub fn render_text(
     >,
 ) {
     let changed = changed_sheets(&mut events);
-    let removed: Vec<_> = removed_wraps.read().chain(removed_inks.read()).collect();
+    let removed: bevy::ecs::entity::EntityHashSet =
+        removed_wraps.read().chain(removed_inks.read()).collect();
     for (entity, text, wrap, ink, mut image, mut node) in &mut labels {
         if !text.is_changed()
             && !removed.contains(&entity)
@@ -276,10 +391,6 @@ pub fn render_text(
             image.color.set_alpha(0.0);
             continue;
         };
-        let value = wrap.as_ref().map_or_else(
-            || text.value.clone(),
-            |wrap| crate::content::ui::wrap_text(&font.frames, &text.value, wrap.width),
-        );
         let palette = if let Some(palette) = &text.palette {
             let Some(palette) = sheets.get(palette) else {
                 image.color.set_alpha(0.0);
@@ -289,12 +400,14 @@ pub fn render_text(
         } else {
             None
         };
-        let raster = font.text_image_spaced(
-            &value,
-            wrap.as_ref().map_or(0, |w| w.line_spacing),
-            palette,
-            ink.as_ref().map(|i| (i.foreground, i.shadow)),
-        );
+        let ink = ink.as_ref().map(|i| (i.foreground, i.shadow));
+        let raster = if let Some(wrap) = wrap {
+            let lines =
+                crate::content::ui::wrapped_lines(&font.frames, &text.value, wrap.width, true);
+            font.text_image_lines(lines.into_iter(), wrap.line_spacing, palette, ink)
+        } else {
+            font.text_image_spaced(&text.value, 0, palette, ink)
+        };
         let size = raster.size_f32();
         image.image = images.add(raster);
         image.color.set_alpha(1.0);
@@ -348,7 +461,18 @@ pub fn display_if(node: &mut Mut<Node>, shown: bool) {
 /// Point a picture at the sheet on `path`, loading it only when the path
 /// changes rather than every frame.
 pub fn show_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: String) {
-    if picture.sheet.path().is_none_or(|current| current.to_string() != path) {
+    if picture.sheet.path().is_none_or(|current| {
+        bevy::asset::AssetPath::try_parse(&path).map_or(true, |next| *current != next)
+    }) {
+        picture.sheet = assets.load(path);
+    }
+}
+
+/// A catalog image already stores its path within the retail asset source.
+pub(super) fn show_retail_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: &str) {
+    let path = bevy::asset::AssetPath::from_path(std::path::Path::new(path))
+        .with_source(bevy::asset::io::AssetSourceId::new(Some("retail")));
+    if picture.sheet.path() != Some(&path) {
         picture.sheet = assets.load(path);
     }
 }

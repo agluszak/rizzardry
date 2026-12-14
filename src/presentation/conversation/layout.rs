@@ -266,20 +266,49 @@ fn build_actions(world: &mut World, group: Entity, trade: bool) {
         ));
     }
 }
+pub(super) fn number_field(
+    assets: &AssetServer,
+    value: String,
+    max_characters: usize,
+    node: Node,
+) -> impl Bundle {
+    (
+        TextInput,
+        EditableText {
+            max_characters: Some(max_characters),
+            allow_newlines: false,
+            ..EditableText::new(value)
+        },
+        bevy::text::EditableTextFilter::new(|c| c.is_ascii_digit()),
+        TextFont {
+            font: assets.load("retail://data/fonts/wiz_text_font.sti#font").into(),
+            font_size: 11.0.into(),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        TabIndex(0),
+        node,
+    )
+}
+
 /// The trade layout's right panel: the offer, its price and count, the gift
 /// of gold and the confirmation.
 fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     let right = panel(world, group, Vec2::new(476., 358.), Vec2::new(141., 92.), 6);
-    let offer = label(world, right, "", Vec2::new(4., 4.), 132.);
-    world.entity_mut(offer).insert(Offer);
-    world.get_mut::<BitmapText>(offer).unwrap().justify = bevy::text::Justify::Center;
+    for (x, y, width, role) in [
+        (4., 4., 132., TradeLabel::Item),
+        (5., 62., 45., TradeLabel::Count),
+        (83., 58., 51., TradeLabel::Price),
+    ] {
+        let entity = label(world, right, "", Vec2::new(x, y), width);
+        world.entity_mut(entity).insert(role);
+        world.get_mut::<BitmapText>(entity).unwrap().justify = if role == TradeLabel::Item {
+            bevy::text::Justify::Center
+        } else {
+            bevy::text::Justify::Right
+        };
+    }
     world.spawn((ItemPreview, Picture::default(), Visibility::Hidden, ChildOf(right)));
-    let count = label(world, right, "", Vec2::new(5., 62.), 45.);
-    world.entity_mut(count).insert(TradeCount);
-    world.get_mut::<BitmapText>(count).unwrap().justify = bevy::text::Justify::Right;
-    let price = label(world, right, "", Vec2::new(83., 58.), 51.);
-    world.entity_mut(price).insert(TradePrice);
-    world.get_mut::<BitmapText>(price).unwrap().justify = bevy::text::Justify::Right;
     world
         .spawn((
             QuantityControl,
@@ -300,24 +329,15 @@ fn build_offer(world: &mut World, group: Entity, root: Entity, canvas: Entity) {
     let gift_gold = world
         .spawn((
             GiftGold,
-            TextInput,
-            EditableText {
-                max_characters: Some(9),
-                allow_newlines: false,
-                ..EditableText::new("")
-            },
-            bevy::text::EditableTextFilter::new(|c| c.is_ascii_digit()),
-            TextFont {
-                font: world
-                    .resource::<AssetServer>()
-                    .load("retail://data/fonts/wiz_text_font.sti#font")
-                    .into(),
-                font_size: 11.0.into(),
-                ..default()
-            },
-            TextColor(Color::WHITE),
-            TabIndex(0),
-            Node { display: Display::None, ..absolute(Vec2::new(83., 58.), Vec2::new(51., 12.)) },
+            number_field(
+                world.resource::<AssetServer>(),
+                String::new(),
+                9,
+                Node {
+                    display: Display::None,
+                    ..absolute(Vec2::new(83., 58.), Vec2::new(51., 12.))
+                },
+            ),
             ChildOf(right),
         ))
         .id();
@@ -450,49 +470,32 @@ fn build_topics(world: &mut World, group: Entity) {
             }
         },
     );
-    for (i, text) in ["+", "-", "Talk About", "Where Is"].into_iter().enumerate() {
-        let at = match i {
-            0 => Vec2::new(17., 35.),
-            1 => Vec2::new(38., 35.),
-            2 => Vec2::new(9., 51.),
-            _ => Vec2::new(9., 67.),
-        };
-        let e = if i < 2 {
-            let frame = if i == 0 { 5 } else { 10 };
-            let sheet = world
-                .resource::<AssetServer>()
-                .load("retail://data/npc interaction/npc_buttons.sti");
-            world
-                .spawn((
-                    button_art(
-                        sheet,
-                        at,
-                        ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
-                    ),
-                    ChildOf(input_panel),
-                ))
-                .id()
-        } else {
-            action(world, input_panel, text, at, Vec2::new(123., 16.))
-        };
-        match i {
-            2 => {
-                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
-                    commands.entity(input).insert(SubmitTopic::Ask);
-                });
-            }
-            0 | 1 => {
-                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
-                    let edit = if i == 1 { NotebookEdit::Forget } else { NotebookEdit::Remember };
-                    commands.entity(input).insert(SubmitTopic::Edit(edit));
-                });
-            }
-            _ => {
-                world.entity_mut(e).observe(move |_: On<Activate>, mut commands: Commands| {
-                    commands.entity(input).insert(SubmitTopic::Where);
-                });
-            }
-        }
+    let sheet =
+        world.resource::<AssetServer>().load("retail://data/npc interaction/npc_buttons.sti");
+    for (at, frame, edit) in [
+        (Vec2::new(17., 35.), 5, NotebookEdit::Remember),
+        (Vec2::new(38., 35.), 10, NotebookEdit::Forget),
+    ] {
+        world
+            .spawn((
+                button_art(
+                    sheet.clone(),
+                    at,
+                    ControlSkin::new(frame, frame + 1, frame + 4, frame + 2, frame + 3),
+                ),
+                ChildOf(input_panel),
+            ))
+            .observe(move |_: On<Activate>, mut commands: Commands| {
+                commands.entity(input).insert(SubmitTopic::Edit(edit));
+            });
+    }
+    for (label, y, submit) in
+        [("Talk About", 51., SubmitTopic::Ask), ("Where Is", 67., SubmitTopic::Where)]
+    {
+        let button = action(world, input_panel, label, Vec2::new(9., y), Vec2::new(123., 16.));
+        world.entity_mut(button).observe(move |_: On<Activate>, mut commands: Commands| {
+            commands.entity(input).insert(submit);
+        });
     }
     world.resource_mut::<InputFocus>().set(input, FocusCause::Navigated);
 }

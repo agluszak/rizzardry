@@ -8,9 +8,8 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use super::acts::{Ask, Invite};
-use super::say::Continue;
+use super::say::carry_on;
 use super::{Dialogue, TranscriptLine};
-use crate::content::levels::LevelInfo;
 use crate::content::npcs::{DialogueScript, NpcDefinition, TopicCategory};
 use crate::game::npcs::access::{NpcActors, Scripts};
 use crate::game::npcs::story::StoryFacts;
@@ -65,15 +64,20 @@ fn whereabouts(name: &str, speaker: &NpcDefinition, region: usize) -> Option<u16
 /// whole text, then each pair of adjacent words, then each word, matched
 /// against the person's topics. The first match; with two different single
 /// words, both; with more than two, 0x20; with none, nothing.
-fn matched(script: &DialogueScript, text: &str) -> (Option<u16>, Option<u16>) {
-    let words: Vec<_> = text.split_whitespace().collect();
-    if let Some(quote) = script
-        .topic(text)
-        .or_else(|| words.windows(2).find_map(|pair| script.topic(&pair.join(" "))))
-    {
+fn matched(script: &DialogueScript, text: &str, check_whole: bool) -> (Option<u16>, Option<u16>) {
+    let words = text.split_whitespace();
+    let pair = || {
+        let mut right = words.clone();
+        let mut left = right.next()?;
+        right.find_map(|word| {
+            let first = std::mem::replace(&mut left, word);
+            script.topic_prefixed(first, word)
+        })
+    };
+    if let Some(quote) = check_whole.then(|| script.topic(text)).flatten().or_else(pair) {
         return (Some(quote), None);
     }
-    let mut singles = words.into_iter().filter_map(|word| script.topic(word));
+    let mut singles = words.filter_map(|word| script.topic(word));
     let (first, second) = (singles.next(), singles.next());
     if singles.next().is_some() {
         (Some(0x20), None)
@@ -105,12 +109,14 @@ pub(super) fn ask(
     let (Some(script), Some(speaker)) = (scripts.get(actor), actors.definition(actor)) else {
         return Ok(());
     };
-    let cleaned: String = ask
-        .text
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '\'')
-        .collect();
-    let cleaned = cleaned.trim();
+    let allowed = |c: char| c.is_alphanumeric() || c.is_whitespace() || c == '\'';
+    let clean;
+    let cleaned = if ask.text.chars().all(allowed) {
+        ask.text.trim()
+    } else {
+        clean = ask.text.chars().filter(|&c| allowed(c)).collect::<String>();
+        clean.trim()
+    };
     if cleaned.is_empty() {
         return Ok(());
     }
@@ -118,37 +124,38 @@ pub(super) fn ask(
         commands.trigger(Invite { conversation });
         return Ok(());
     }
-    let region = actors
-        .level()
-        .and_then(|(_, level)| LevelInfo::for_path(&level.path))
-        .map_or(0, |level| usize::from(level.band));
+    let where_to = |name| {
+        let region = actors
+            .level()
+            .and_then(|(_, level)| level.info)
+            .map_or(0, |level| usize::from(level.band));
+        Some(whereabouts(name, speaker, region).unwrap_or(NOWHERE))
+    };
     let wheres = WHERE_IS.asks_where.iter().any(|way| begins(cleaned, way));
     let own = match (ask.where_is, wheres) {
-        (true, false) => script.topic(&format!("Where is {cleaned}")),
+        (true, false) => script.topic_prefixed("Where is", cleaned),
         _ => script.topic(cleaned),
     };
     let (first, second) = match own {
         Some(quote) => (Some(quote), None),
         None if begins(cleaned, &WHERE_IS.talks_about) => {
-            matched(script, &cleaned[WHERE_IS.talks_about.len()..])
+            matched(script, &cleaned[WHERE_IS.talks_about.len()..], true)
         }
         // The original drops nine letters whichever way it was asked, so
         // only `where is` leaves the name whole.
         None if wheres => {
-            let name: String = cleaned.chars().skip(9).collect();
-            (Some(whereabouts(&name, speaker, region).unwrap_or(NOWHERE)), None)
+            let at = cleaned.char_indices().nth(9).map_or(cleaned.len(), |(at, _)| at);
+            (where_to(&cleaned[at..]), None)
         }
-        None if ask.where_is => {
-            (Some(whereabouts(cleaned, speaker, region).unwrap_or(NOWHERE)), None)
-        }
-        None => matched(script, cleaned),
+        None if ask.where_is => (where_to(cleaned), None),
+        None => matched(script, cleaned, false),
     };
     talk.conversation.transcript.push(TranscriptLine::Question(ask.text.clone()));
     match (first, second) {
         (None, _) => talk.script.say(0x23 + rng.below(2) as u16),
         (Some(0x59), _) | (_, Some(0x59)) => talk.script.say(0x59),
         (Some(first), second) => {
-            story.remember_topic(TopicCategory::Misc, cleaned);
+            story.remember_topic(TopicCategory::Misc, cleaned, None);
             talk.script.say(first);
             if let Some(second) = second {
                 talk.script.say(0x21);
@@ -156,6 +163,6 @@ pub(super) fn ask(
             }
         }
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }

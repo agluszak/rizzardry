@@ -7,15 +7,11 @@
 use crate::bytes::{Bytes, DecodeError};
 
 fn decode(units: &[u8], encoded: bool) -> String {
-    let units: Vec<u16> = units
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&pair| u16::from_le_bytes(pair))
-        .map(|unit| if encoded { (0x19696u32 - unit as u32) as u16 } else { unit })
-        .take_while(|&unit| unit != 0)
-        .collect();
-    String::from_utf16_lossy(&units)
+    crate::bytes::utf16_lossy(
+        crate::bytes::utf16le(units)
+            .map(|unit| if encoded { (0x19696u32 - unit as u32) as u16 } else { unit })
+            .take_while(|&unit| unit != 0),
+    )
 }
 
 /// The game's strings, by index.

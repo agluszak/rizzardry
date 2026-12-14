@@ -109,17 +109,13 @@ pub fn fatigue(percent: u32) -> i32 {
     }
 }
 
-/// A silence leaves it its Alchemy (retail `IsSpellBlockedForMonster`): a
-/// member with the skill, a monster of a kind that keeps it.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KeepsAlchemy;
-
-/// The level the strength of an actor's traits grows with: a monster's own
-/// level, written as it is made; the level in the profession followed now
-/// for one who trained (retail `ScaleValueByMonsterLevel`,
-/// `ScaleValueByProfessionLevel`).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mastery(pub u8);
+impl Level {
+    /// Traits grow with the current profession's level, or a monster's
+    /// own level (retail `ScaleValueByProfessionLevel`, `ScaleValueByMonsterLevel`).
+    pub fn mastery(self, calling: Option<&Calling>) -> u8 {
+        calling.map_or(self.0 as u8, Calling::mastery)
+    }
+}
 
 /// What an actor is to the effects that land on it.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
@@ -130,7 +126,7 @@ pub struct Resistances {
     pub realms: EnumMap<Realm, i32>,
     /// The conditions it shrugs off whenever a save against them is allowed
     /// (a member's traits: an Android's, the Fearless, a Psionic's mind).
-    pub wards: Vec<Condition>,
+    pub wards: enumset::EnumSet<Condition>,
 }
 
 /// The conditions an actor cannot suffer at all (retail
@@ -164,16 +160,17 @@ pub fn reaches(
     (b, to): (Entity, &Place),
     reach: Reach,
 ) -> bool {
-    let seated = |body| formation.row_of(body).is_some();
-    let through_formation = |member, seat: &Place, other: &Place| {
+    let through_formation = |row, seat: &Place, other: &Place| {
         let side = seat.quadrant(other.feet);
-        formation.reach(member, side, reach).is_some_and(|r| seat.gap(other) <= r.metres())
+        formation.reach_from(row, side, reach).is_some_and(|r| seat.gap(other) <= r.metres())
     };
-    match (seated(a), seated(b)) {
-        (true, true) => a == b || reach > Reach::Touch || !formation.screens(a, b),
-        (true, false) => through_formation(a, from, to),
-        (false, true) => through_formation(b, to, from),
-        (false, false) => from.gap(to) <= reach.metres(),
+    match (formation.row_of(a), formation.row_of(b)) {
+        (Some(a_row), Some(b_row)) => {
+            a == b || reach > Reach::Touch || !formation.screens_rows(a_row, b_row)
+        }
+        (Some(row), None) => through_formation(row, from, to),
+        (None, Some(row)) => through_formation(row, to, from),
+        (None, None) => from.gap(to) <= reach.metres(),
     }
 }
 

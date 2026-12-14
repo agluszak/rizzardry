@@ -9,7 +9,6 @@ use bevy::prelude::*;
 use super::interaction::{AttemptOn, DeviceAttempt, DeviceInteraction, Work};
 use super::props::PropMotion;
 use super::triggers::{Doing, TriggerEffect, acts};
-use crate::content::level::Animation;
 use crate::game::characters::Calling;
 use crate::game::inventory::PartyInventory;
 use crate::game::items::{Bag, Give, Items, Lying, Place, Put, Stows, make, roll_amount};
@@ -28,9 +27,8 @@ pub struct Container(pub Option<usize>);
 /// their gold goes to the party, a lone item to the hand, and the lid moves;
 /// several are looked through, the lid opening first if it is shut. One
 /// already being looked through does nothing.
-#[allow(clippy::type_complexity)]
 pub(crate) fn open(
-    In((entity, doing, animation)): In<(Entity, Doing, Animation)>,
+    In((entity, doing)): In<(Entity, Doing)>,
     mut containers: Query<(&mut Container, &PropMotion, Has<DeviceAttempt>)>,
     content: Res<crate::game::data::Catalogs>,
     mut purse: Single<&mut PartyInventory>,
@@ -67,8 +65,7 @@ pub(crate) fn open(
         let (found, gold) = roll_loot(&content.loot.0[table], catalog, party_level, &mut rng);
         for id in found {
             let definition = &catalog[id];
-            let item =
-                make(&mut commands, definition, roll_amount(definition, &mut rng, false), false);
+            let item = make(&mut commands, definition, roll_amount(definition, &mut rng), false);
             commands.trigger(Put { item, at: Place::Container(entity) });
             several |= first.replace(item).is_some();
         }
@@ -83,10 +80,7 @@ pub(crate) fn open(
         commands.trigger(Put { item, at: Place::Hand });
     }
     if !several || motion.target <= 0.0 {
-        commands.run_system_cached_with(
-            acts::move_prop,
-            (entity, doing, acts::Motion::Animate(animation)),
-        );
+        commands.run_system_cached_with(acts::move_prop, (entity, doing));
     }
     Ok(())
 }
@@ -128,10 +122,11 @@ pub(crate) fn take(
     if take.to.is_some_and(|member| !able.contains(member)) {
         return Ok(());
     }
-    let inside = held.stowed(device);
     for &(item, amount) in &take.picks {
-        let units = held.units(item);
-        if !inside.contains(&item) || amount == 0 || u32::from(amount) > units {
+        if amount == 0
+            || held.stowed_at(item) != Some(device)
+            || u32::from(amount) > held.units(item)
+        {
             continue;
         }
         commands.trigger(Give {

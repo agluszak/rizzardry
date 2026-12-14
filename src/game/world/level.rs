@@ -32,11 +32,12 @@ use crate::game::time::GameClock;
 
 /// The level root owns the same assets from preparation through play.
 #[derive(Component, Debug, Clone)]
-#[require(Transform, MonsterBodies, super::population::Unborn, super::navigation::LevelNavigation)]
+#[require(Transform, MonsterBodies, super::navigation::LevelNavigation)]
 pub struct Level {
     /// The retail path of its `.pvl`, which identifies it.
     pub path: String,
     pub definition: Handle<LevelDefinition>,
+    pub(crate) info: Option<&'static LevelInfo>,
     /// The messages its triggers show.
     pub messages: Option<Handle<TextTable>>,
 }
@@ -44,10 +45,15 @@ pub struct Level {
 impl Level {
     /// The level at a retail `.pvl` path, with its gameplay prerequisites.
     pub fn load(path: &str, assets: &AssetServer) -> Self {
-        let info = LevelInfo::for_path(path);
-        Level {
-            path: path.to_owned(),
-            definition: assets.load(crate::content::paths::retail(path)),
+        Self::from_path(path.to_owned(), LevelInfo::for_path(path), assets)
+    }
+
+    fn from_path(path: String, info: Option<&'static LevelInfo>, assets: &AssetServer) -> Self {
+        let definition = assets.load(crate::content::paths::retail(&path));
+        Self {
+            path,
+            info,
+            definition,
             messages: info
                 .map(|info| assets.load(crate::content::paths::level_messages(info.folder))),
         }
@@ -58,7 +64,7 @@ impl Level {
 #[cfg(test)]
 impl Level {
     pub fn test(definition: Handle<LevelDefinition>) -> impl Bundle {
-        (Level { path: "test".into(), definition, messages: None }, InPlay)
+        (Level { path: "test".into(), definition, messages: None, info: None }, InPlay)
     }
 }
 
@@ -91,16 +97,25 @@ impl LevelEntities {
 #[derive(Component, Debug, Clone)]
 #[component(immutable)]
 pub struct TravelQuestion {
-    pub entrance: String,
+    pub entrance: std::sync::Arc<str>,
 }
 
 /// Replace the one pending question. The new identity rejects answers from
 /// the dismissed dialog, including two asks before presentation has run.
-pub fn ask_travel(world: &mut World, level: Entity, entrance: String) -> Option<Entity> {
-    world.get::<Level>(level)?;
-    let pending: Vec<_> =
-        world.query_filtered::<Entity, With<TravelQuestion>>().iter(world).collect();
-    for question in pending {
+pub fn ask_travel(
+    world: &mut World,
+    level: Entity,
+    entrance: std::sync::Arc<str>,
+) -> Option<Entity> {
+    world.get::<InPlay>(level)?;
+    let pending = world.get::<LevelEntities>(level).and_then(|owned| {
+        owned
+            .entities()
+            .iter()
+            .copied()
+            .find(|&entity| world.get::<TravelQuestion>(entity).is_some())
+    });
+    if let Some(question) = pending {
         world.despawn(question);
     }
     Some(world.spawn((TravelQuestion { entrance }, LevelOwned(level))).id())
@@ -117,7 +132,7 @@ pub struct TravelAnswer {
 /// Leave the level for one of another level's entrances, e.g. `MO201`.
 #[derive(Message, Debug, Clone)]
 pub struct Travel {
-    pub entrance: String,
+    pub entrance: std::sync::Arc<str>,
 }
 
 /// Accept travel: from here until the destination commits or fails, the
@@ -128,18 +143,20 @@ pub fn travel(
     mut requests: MessageReader<Travel>,
     entering: Query<(), With<Destination>>,
     mut answers: MessageReader<TravelAnswer>,
-    questions: Query<(Entity, &TravelQuestion)>,
+    questions: Query<(Entity, &TravelQuestion, &LevelOwned)>,
+    active: Option<Single<Entity, With<InPlay>>>,
     assets: Res<AssetServer>,
     battle: Option<Res<Battle>>,
     camp: Option<Res<crate::game::camp::Camp>>,
     mut movement: Query<&mut crate::game::party::body::PartyMovement>,
 ) {
-    let mut entrance = requests.read().last().map(|request| request.entrance.as_str());
+    let mut entrance = requests.read().last().map(|request| &request.entrance);
     let mut answered = None;
     for answer in answers.read() {
         // Only one question is allowed at a time; the first valid answer spends it.
         if answered.is_none()
-            && let Ok((entity, question)) = questions.get(answer.question)
+            && let Ok((entity, question, owner)) = questions.get(answer.question)
+            && active.as_deref() == Some(&owner.0)
         {
             answered = Some(entity);
             if answer.accept && battle.is_none() {
@@ -157,19 +174,20 @@ pub fn travel(
         warn!("no level has entrance {entrance}");
         return;
     };
-    for (question, _) in &questions {
+    for (question, ..) in &questions {
         if Some(question) != answered {
             commands.entity(question).despawn();
         }
     }
     for mut movement in &mut movement {
-        *movement = default();
+        movement.set_if_neq(default());
     }
     let path = info.path();
-    let start = PartyStart { entrance: Some(entrance.to_owned()), ..default() };
+    let start = PartyStart { entrance: Some(entrance.clone()), ..default() };
+    let name = Name::new(path.clone());
     commands.spawn((
-        Name::new(path.clone()),
-        Destination::new(Level::load(&path, &assets), start, Entry::Travel),
+        name,
+        Destination::new(Level::from_path(path, Some(info), &assets), start, Entry::Travel),
     ));
 }
 
@@ -190,6 +208,13 @@ pub struct Woke {
     #[event_target]
     pub level: Entity,
     pub away_ms: u64,
+}
+
+impl Woke {
+    /// Complete aging intervals missed while this level was away.
+    pub fn aging_ticks(&self) -> u32 {
+        (self.away_ms / crate::game::time::AGING_TICK_MS) as u32
+    }
 }
 
 /// Setting levels aside: the root is disabled and woken, and what a level
@@ -307,7 +332,7 @@ pub fn resume_physics_after_entry(
     mut time: ResMut<Time<Physics>>,
 ) {
     // The entry going away still counts while it is removed.
-    if entering.iter().count() <= 1 {
+    if entering.iter().nth(1).is_none() {
         time.unpause();
     }
 }
@@ -324,11 +349,10 @@ fn build_world(
     root: Entity,
     geometry: &LevelDefinition,
     tables: &LootTables,
-    speakers: crate::game::npcs::LevelSpeakers,
+    info: Option<&'static LevelInfo>,
+    speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
 ) {
-    let props: Vec<_> =
-        geometry.props.iter().map(|_| commands.spawn(LevelOwned(root)).id()).collect();
-    spawn_devices(commands, root, geometry, &props, tables, speakers.devices);
+    spawn_devices(commands, root, geometry, tables, info, speaker);
     let collider = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
         .expect("a level's collision builds");
     commands.entity(root).insert((
@@ -337,10 +361,6 @@ fn build_world(
         super::obstacles::scenery(),
         MapNotes::default(),
     ));
-    for (index, prop) in geometry.props.iter().enumerate() {
-        let door = prop.trigger.is_some_and(|index| geometry.triggers[index].door.is_some());
-        super::props::build_prop(&mut commands.entity(props[index]), index, prop, door);
-    }
     info!(
         "level built: {} props, {} collision triangles",
         geometry.props.len(),
@@ -384,20 +404,25 @@ pub fn activate_level(
         // A level the party has been to is not loaded or built again: it is
         // the played level already, or it is set aside and wakes.
         let known = built.iter().find(|(_, built, _)| built.path == level.path);
-        if known.is_none()
-            && !prepare(
+        let (geometry, catalogs) = if let Some((_, built, _)) = known {
+            (
+                geometry.get(&built.definition).expect("a built level keeps its definition"),
+                shared.catalogs.as_deref().expect("a built level keeps its catalogs"),
+            )
+        } else {
+            let Some(prepared) = prepare(
                 level,
                 &mut bodies,
                 &geometry,
-                &shared,
+                (&shared.catalogs, &shared.bodies),
                 &mut npcs,
                 &assets,
                 &mut destination.speakers,
-            )
-        {
-            continue;
-        }
-        let catalogs = shared.catalogs.as_deref().expect("prepared");
+            ) else {
+                continue;
+            };
+            prepared
+        };
         let party = match std::mem::replace(&mut destination.entry, Entry::Travel) {
             Entry::Travel => parties.single().expect("a party travels"),
             Entry::NewGame(drafts) => found_party(&mut commands, drafts),
@@ -409,28 +434,18 @@ pub fn activate_level(
         {
             commands.entity(*left).remove::<IsResource>().insert(SetAside { at_ms: clock.ms });
         }
-        if let Some((known, built, asleep)) = known {
+        if let Some((known, _, asleep)) = known {
             if asleep {
                 commands.entity(known).remove::<SetAside>().insert(InPlay);
             }
-            let geometry =
-                geometry.get(&built.definition).expect("a built level keeps its definition");
             placement.place(&mut commands, party, geometry, &destination.start);
             info!("{} is active again", level.path);
             commands.entity(root).despawn();
             ready.write(LevelReady);
             break;
         }
-        let geometry = geometry.get(&level.definition).expect("prepared");
-        build_world(
-            &mut commands,
-            root,
-            geometry,
-            &catalogs.loot,
-            destination.speakers.take().expect("prepared"),
-        );
         let navigation = navigation::install(&mut commands, root, geometry);
-        population::populate(
+        let placed = population::populate(
             &mut commands,
             root,
             geometry,
@@ -440,6 +455,10 @@ pub fn activate_level(
             (&navigation, &mut shared.motion_configs),
             &mut rng,
         );
+        let speakers = destination.speakers.take().expect("prepared");
+        build_world(&mut commands, root, geometry, &catalogs.loot, level.info, |index| {
+            npcs.speaker(speakers.devices.get(&index)?, &placed)
+        });
         placement.place(&mut commands, party, geometry, &destination.start);
         navigation::add_party_characters(&mut commands, root, party, &navigation);
         info!("{} is active", level.path);
@@ -451,15 +470,15 @@ pub fn activate_level(
 
 /// Whether everything a destination needs has loaded. Its files come with
 /// the game: one that fails to load is a broken installation.
-fn prepare(
+fn prepare<'a>(
     level: &Level,
     bodies: &mut MonsterBodies,
-    geometry: &Assets<LevelDefinition>,
-    shared: &SharedData,
+    geometry: &'a Assets<LevelDefinition>,
+    (catalogs, bodies_assets): (&'a Option<Res<Catalogs>>, &Assets<MonsterBody>),
     npcs: &mut crate::game::npcs::NpcPopulation,
     assets: &AssetServer,
     speakers: &mut Option<crate::game::npcs::LevelSpeakers>,
-) -> bool {
+) -> Option<(&'a LevelDefinition, &'a Catalogs)> {
     let failed = |handle: UntypedAssetId| {
         matches!(assets.get_load_state(handle), Some(LoadState::Failed(_)))
     };
@@ -468,13 +487,11 @@ fn prepare(
         "{}: a file it needs failed to load",
         level.path
     );
-    let (Some(geometry), Some(catalogs)) = (geometry.get(&level.definition), &shared.catalogs)
-    else {
-        return false;
-    };
+    let geometry = geometry.get(&level.definition)?;
+    let catalogs = catalogs.as_deref()?;
     let species = &catalogs.species;
     if !npcs.prepare(catalogs, geometry, assets, speakers) {
-        return false;
+        return None;
     }
     if bodies.0.is_empty() {
         *bodies = MonsterBodies::for_level(geometry, species, assets);
@@ -484,8 +501,9 @@ fn prepare(
         "{}: a monster's body definition failed to load",
         level.path
     );
-    bodies.0.values().all(|body| shared.bodies.contains(body))
-        && geometry.navmeshes.iter().all(|h| assets.is_loaded_with_dependencies(h))
+    (bodies.0.values().all(|body| bodies_assets.contains(body))
+        && geometry.navmeshes.iter().all(|h| assets.is_loaded_with_dependencies(h)))
+    .then_some((geometry, catalogs))
 }
 
 /// A new campaign's party, its members joining complete and in order.
@@ -495,4 +513,23 @@ fn found_party(commands: &mut Commands, drafts: Vec<Entity>) -> Entity {
         commands.trigger(crate::game::characters::draft::Join { draft, party });
     }
     party
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_played_level_can_replace_its_travel_question() {
+        let mut world = World::new();
+        let played = world.spawn(Level::test(Handle::default())).id();
+        let other = world.spawn_empty().id();
+        let first = ask_travel(&mut world, played, "first".into()).unwrap();
+        assert_eq!(ask_travel(&mut world, other, "stale".into()), None);
+        assert!(world.get::<TravelQuestion>(first).is_some());
+        let next = ask_travel(&mut world, played, "next".into()).unwrap();
+        assert!(world.get_entity(first).is_err());
+        assert_eq!(world.get::<TravelQuestion>(next).unwrap().entrance.as_ref(), "next");
+        assert_eq!(world.get::<LevelOwned>(next).unwrap().0, played);
+    }
 }

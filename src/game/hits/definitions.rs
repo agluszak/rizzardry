@@ -3,6 +3,7 @@
 //! tables under `assets/tables/`; a row that says "the spell's own" is read
 //! against the spell as it lands.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -27,7 +28,7 @@ pub enum Rows {
     Backfire(SpellId),
     /// A spell laid that pulses as a round ends.
     Pulse(SpellId),
-    Fountain(crate::content::level::Restores, u32),
+    Fountain(crate::content::level::Restores),
     Special(SpecialAttackKind),
     /// A weapon's blow, or harm landing as one.
     Blow(Blow),
@@ -44,16 +45,14 @@ impl Rows {
     pub fn spell(self) -> Option<SpellId> {
         match self {
             Self::Spell(spell) | Self::Backfire(spell) | Self::Pulse(spell) => Some(spell),
-            Self::Fountain(crate::content::level::Restores::Restoration, _) => {
-                Some(SpellId::HEAL_ALL)
-            }
+            Self::Fountain(crate::content::level::Restores::Restoration) => Some(SpellId::HEAL_ALL),
             Self::Special(_) | Self::Blow(_) | Self::Fountain(..) => None,
         }
     }
 
     /// The rows themselves, in order; none for a spell the table does not
     /// name.
-    pub fn effects(self, content: &Catalogs) -> &[EffectSpec] {
+    pub fn effects(self, content: &Catalogs, power: u32) -> &'static [EffectSpec] {
         let row = |spell| content.spells.get(spell).and_then(row);
         match self {
             Self::Spell(spell) => row(spell).map_or(&[], |row| &row.effects),
@@ -65,17 +64,17 @@ impl Rows {
                 }
             }),
             Self::Pulse(spell) => row(spell).map_or(&[], |row| &row.pulse),
-            Self::Fountain(crate::content::level::Restores::Restoration, power) if power != 0 => {
-                Self::Spell(SpellId::HEAL_ALL).effects(content)
+            Self::Fountain(crate::content::level::Restores::Restoration) if power != 0 => {
+                Self::Spell(SpellId::HEAL_ALL).effects(content, power)
             }
             Self::Fountain(..) => &[],
             Self::Special(kind) => &super::specials::special(kind).effects,
             Self::Blow(_) => &WEAPON_EFFECTS,
         }
     }
-    pub(super) fn appended(self) -> Option<EffectSpec> {
+    pub(super) fn appended(self, amount: u32) -> Option<EffectSpec> {
         use crate::content::level::Restores;
-        let Self::Fountain(restores, amount) = self else { return None };
+        let Self::Fountain(restores) = self else { return None };
         let kind = match restores {
             Restores::Health => EffectKind::Heal,
             Restores::Stamina => EffectKind::Refresh,
@@ -379,17 +378,6 @@ impl SpellRow {
     }
 }
 
-/// What one of a spell's effects is for, as a monster weighs whether the
-/// spell is worth casting at someone.
-#[derive(Clone, Copy, Debug)]
-enum Purpose<'a> {
-    Heals,
-    Refreshes,
-    Afflicts(Condition),
-    Enchants,
-    Cures(&'a [Condition]),
-}
-
 impl SpellRow {
     /// Whether a spell would do anything to `victim` (retail
     /// `MonsterSpellTargetOK`): healing only the hurt, rest only the tired,
@@ -403,75 +391,73 @@ impl SpellRow {
             &crate::game::characters::Vitals,
             &crate::game::characters::Conditions,
         ),
-        enchanted: bool,
+        mut is_enchanted: impl FnMut() -> bool,
     ) -> bool {
-        let has = |condition| conditions.has(condition);
-        let mut purposes = self
-            .effects
-            .iter()
-            .filter_map(|effect| match &effect.kind {
-                EffectKind::Heal => Some(Purpose::Heals),
-                EffectKind::Refresh => Some(Purpose::Refreshes),
-                EffectKind::Afflict { condition, .. } if !effect.landed => {
-                    Some(Purpose::Afflicts(*condition))
-                }
-                EffectKind::SpellEnchant | EffectKind::Enchant(_) => Some(Purpose::Enchants),
-                EffectKind::Cure { conditions, .. } => Some(Purpose::Cures(conditions)),
-                _ => None,
-            })
-            .peekable();
-        purposes.peek().is_none()
-            || purposes.any(|purpose| match purpose {
-                Purpose::Heals => victim.health.current < victim.health.max,
-                Purpose::Refreshes => victim.stamina.current < victim.stamina.max,
-                Purpose::Afflicts(condition) => !has(condition),
-                Purpose::Enchants => !enchanted,
-                Purpose::Cures(conditions) => conditions.iter().any(|&c| has(c)),
-            })
+        let mut enchanted = None;
+        let worth = |effect: &EffectSpec| match &effect.kind {
+            EffectKind::Heal => Some(victim.health.missing() > 0),
+            EffectKind::Refresh => Some(victim.stamina.missing() > 0),
+            EffectKind::Afflict { condition, .. } if !effect.landed => {
+                Some(!conditions.has(*condition))
+            }
+            EffectKind::SpellEnchant | EffectKind::Enchant(_) => {
+                Some(!*enchanted.get_or_insert_with(&mut is_enchanted))
+            }
+            EffectKind::Cure { conditions: cures, .. } => {
+                Some(cures.iter().any(|&c| conditions.has(c)))
+            }
+            _ => None,
+        };
+        let mut checks = self.effects.iter().filter_map(worth);
+        checks.next().is_none_or(|first| first || checks.any(|useful| useful))
     }
 }
 
 impl EffectSpec {
     /// Prismic's either-or settled into the effect it is this time.
-    pub fn pick(mut self, rng: &mut GameRng) -> Self {
+    pub fn pick(&self, rng: &mut GameRng) -> Cow<'_, Self> {
+        let mut spec = Cow::Borrowed(self);
         if let EffectKind::AfflictAny(conditions) = &self.kind {
             let condition = conditions[rng.below(conditions.len() as u32) as usize];
-            self.save = Some(condition_save(condition));
-            self.kind = EffectKind::Afflict { condition, poison: 0, indefinite: false };
+            let spec = spec.to_mut();
+            spec.save = Some(condition_save(condition));
+            spec.kind = EffectKind::Afflict { condition, poison: 0, indefinite: false };
         }
         if let EffectKind::OneOf(choices) = &self.kind {
             let roll = rng.below(100);
             let chosen = crate::game::rng::weighted(roll, choices.iter().map(|c| c.weight));
-            if let Some(choice) = chosen.map(|index| choices[index].clone()) {
+            if let Some(choice) = chosen.map(|index| &choices[index]) {
+                let spec = spec.to_mut();
                 if let EffectKind::Afflict { condition, .. } = choice.kind {
-                    self.save = Some(condition_save(condition));
+                    spec.save = Some(condition_save(condition));
                 }
-                self.roll = Some(choice.roll);
-                self.kind = choice.kind;
+                spec.roll = Some(choice.roll);
+                spec.kind = choice.kind.clone();
             }
         }
-        if self.kind == EffectKind::SpellPrismic {
+        if spec.kind == EffectKind::SpellPrismic {
             let roll = rng.below(100);
+            let spec = spec.to_mut();
             if roll >= 50 {
-                self.roll = Some(Roll::SpellDice);
-                self.kind = EffectKind::Harm;
+                spec.roll = Some(Roll::SpellDice);
+                spec.kind = EffectKind::Harm;
             } else {
                 let pick = crate::game::rng::weighted(roll, AFFLICTIONS.iter().map(|&(_, w)| w))
                     .and_then(|index| AFFLICTIONS[index].0);
-                self.roll = Some(Roll::SpellRounds);
-                self.kind = match pick {
+                spec.roll = Some(Roll::SpellRounds);
+                spec.kind = match pick {
                     Some(condition) => {
-                        self.save = Some(condition_save(condition));
+                        spec.save = Some(condition_save(condition));
                         EffectKind::Afflict { condition, poison: 0, indefinite: false }
                     }
                     None => {
-                        self.save = Some(DEATH_SAVE);
+                        spec.save = Some(DEATH_SAVE);
                         EffectKind::Slay
                     }
                 };
             }
         }
-        self
+        spec
     }
 }
 
@@ -481,7 +467,7 @@ pub fn magnitude(rng: &mut GameRng, dice: Option<Dice>, strength: Strength) -> u
     let Some(dice) = dice else { return 0 };
     let count = dice.count * strength.power as i32;
     let rolled = rng.roll(Dice { count, ..dice });
-    rolled + rolled * strength.boost / 100
+    crate::game::magic::power::boosted(rolled, strength.boost)
 }
 
 /// Retail `RollEffectDuration`: a condition spell's rounds.
@@ -496,7 +482,7 @@ pub fn duration(rng: &mut GameRng, base: i32, per_power: i32, strength: Strength
         1 if rounds <= 2 => rounds += 1,
         _ => {}
     }
-    rounds + rounds * strength.boost / 100
+    crate::game::magic::power::boosted(rounds, strength.boost)
 }
 
 /// A blow's roll (retail `RollEffectDuration` on an empty definition, then
@@ -547,11 +533,11 @@ pub fn roll(
                 1 if base < 3 => base + 1,
                 _ => base,
             };
-            amount + amount * strength.boost / 100
+            crate::game::magic::power::boosted(amount, strength.boost)
         }
         Roll::Fifty => {
             let base = strength.power * 50;
-            base + base * strength.boost / 100
+            crate::game::magic::power::boosted(base, strength.boost)
         }
         Roll::PerPower(each) => strength.power * each,
         Roll::Three { divide, plus, times, over } => {

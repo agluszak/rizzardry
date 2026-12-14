@@ -9,21 +9,12 @@
 use bevy::prelude::*;
 
 use super::action::{Fights, Interrupt};
-use super::swings::strikes;
+use super::swings::strike_with;
 use super::{Battle, CombatNews, CombatSettings};
 use crate::game::characters::{Condition, Conditions, Identity, Vitals};
 use crate::game::inventory::EquipSlot;
 use crate::game::inventory::weapon_sets::{SwapNews, SwapsWeaponSets, held};
 use crate::game::items::{Cursed, ItemNews, Items};
-
-/// A member waiting for their arms to follow the weapon set they swapped
-/// to, to strike again as they meant to.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct OtherSet(pub Fights);
-
-/// This moment's strike is with the set swapped to.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct WithOtherSet;
 
 /// The fight's own swap left the stored set in use: it swaps back as the
 /// fight ends (retail `weapon_swap_pending`).
@@ -35,19 +26,18 @@ pub struct SwappedForFight;
 /// they swapped to strike, otherwise that the fight's swap found someone,
 /// which stays in use until the fight ends.
 pub(super) fn found(
-    In(actor): In<Entity>,
+    In((actor, with_other)): In<(Entity, bool)>,
     mut commands: Commands,
-    members: Query<(&Identity, &Conditions, Has<WithOtherSet>, Has<SwappedForFight>)>,
+    members: Query<(&Identity, &Conditions, Has<SwappedForFight>)>,
     mut news: MessageWriter<CombatNews>,
     mut items: MessageWriter<ItemNews>,
 ) -> Result {
-    let (identity, conditions, with_other, swapped) = members.get(actor)?;
+    let (identity, conditions, swapped) = members.get(actor)?;
     let turned = conditions.has(Condition::Turncoat);
     if with_other {
         let what = if turned { SwapNews::SwappedToStrike } else { SwapNews::SwappedToFind };
         items.write(ItemNews::WeaponSets { member: identity.name.clone(), what });
         let mut member = commands.entity(actor);
-        member.remove::<WithOtherSet>();
         if !turned {
             match swapped {
                 true => member.remove::<SwappedForFight>(),
@@ -64,19 +54,18 @@ pub(super) fn found(
 /// A member's strike found nobody. One whose eye missed someone it could
 /// have struck is done. With the set swapped to, the sets swap back. One
 /// Turncoat holds, or with the fight's swap on, who has weapons to swap and
-/// no curse holding one in use, swaps and waits for their arms. One
+/// no curse holding one in use, swaps and retries with the new arms. One
 /// Turncoat holds who can strike nobody loses the action (interrupt 10).
-#[allow(clippy::type_complexity)]
 pub(super) fn nobody(
-    In((actor, fights, evaded)): In<(Entity, Fights, bool)>,
+    In((actor, fights, evaded, with_other)): In<(Entity, Fights, bool, bool)>,
     mut commands: Commands,
-    members: Query<(&Conditions, Has<WithOtherSet>, &Vitals)>,
+    members: Query<(&Conditions, &Vitals)>,
     curses: Query<&Cursed>,
     settings: Res<CombatSettings>,
     items: Items,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let (conditions, with_other, vitals) = members.get(actor)?;
+    let (conditions, vitals) = members.get(actor)?;
     let turned = conditions.has(Condition::Turncoat);
     let hands = [
         EquipSlot::Primary,
@@ -86,7 +75,6 @@ pub(super) fn nobody(
     ];
     let has_weapons = hands.into_iter().any(|slot| items.worn(actor, slot).is_some());
     if with_other {
-        commands.entity(actor).remove::<WithOtherSet>();
         commands.trigger(SwapsWeaponSets { member: actor, told: false });
     } else if !evaded
         && (turned || settings.autoswap_weapons)
@@ -94,7 +82,23 @@ pub(super) fn nobody(
         && !held(&items, &curses, actor, vitals)
     {
         commands.trigger(SwapsWeaponSets { member: actor, told: false });
-        commands.entity(actor).insert(OtherSet(fights));
+        commands.queue(move |world: &mut World| -> Result {
+            // Let the changed gear settle before attempting the same strike.
+            crate::game::actors::settle(world);
+            if !world.contains_resource::<Battle>()
+                || world.get::<super::Combatant>(actor).is_none()
+            {
+                return Ok(());
+            }
+            if world
+                .get::<Conditions>(actor)
+                .is_some_and(|conditions| conditions.has(Condition::Turncoat))
+            {
+                let () = world.run_system_cached_with(super::turn::take_up_attacks, actor)?;
+            }
+            let () = world.run_system_cached_with(strike_with, (actor, fights, true))?;
+            Ok(())
+        });
         return Ok(());
     }
     if turned {
@@ -103,25 +107,6 @@ pub(super) fn nobody(
     }
     super::turn::finish(&mut commands, actor);
     Ok(())
-}
-
-/// Once a member's arms follow the set swapped to, they strike again. One
-/// Turncoat holds takes up their attacks anew with it (retail
-/// `PrepareCharacterAttacks`, `Combat.cpp:2224`); the fight's own swap
-/// strikes with the attacks taken up (retail only recomputes the hands,
-/// `RefreshAfterItemRecordChange`). Either way the weapons changed, so a
-/// later moment of the round is lost (retail `alternate_hand`, `:2156`).
-pub fn strike_with_other_set(
-    waiting: Query<(Entity, &OtherSet, &Conditions)>,
-    mut commands: Commands,
-) {
-    for (member, &OtherSet(fights), conditions) in &waiting {
-        commands.entity(member).remove::<OtherSet>().insert(WithOtherSet);
-        if conditions.has(Condition::Turncoat) {
-            commands.run_system_cached_with(super::turn::take_up_attacks, member);
-        }
-        commands.run_system_cached_with(strikes, (member, fights));
-    }
 }
 
 /// As the fight ends, the fight's swap is undone for each living member it

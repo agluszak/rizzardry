@@ -7,7 +7,7 @@ use crate::game::{
     time::GameClock,
     world::{
         ActorPose,
-        hostility::{self, Stance},
+        hostility::{Stance, StandingBody},
         level::{InPlay, Level, LevelOwned},
         population::Monster,
     },
@@ -25,14 +25,15 @@ pub struct NpcActors<'w, 's> {
         'w,
         's,
         (
-            (&'static Vitals, &'static crate::game::characters::Conditions),
+            &'static Vitals,
+            StandingBody,
             ActorPose,
             &'static LevelOwned,
             &'static crate::game::actors::Level,
         ),
         With<Monster>,
     >,
-    sides: Query<'w, 's, &'static hostility::Side>,
+    groups: Query<'w, 's, &'static crate::game::world::hostility::SetStance>,
     members: Query<'w, 's, &'static Vitals, With<PartyMember>>,
     levels: Query<'w, 's, (Entity, &'static Level), With<InPlay>>,
     pub content: If<Res<'w, Catalogs>>,
@@ -62,14 +63,23 @@ impl NpcActors<'_, '_> {
     }
     /// The body a person stands in, alive, in the level played.
     pub fn active_body(&self, person: Entity) -> Option<Entity> {
-        self.people.body(person).filter(|&body| {
-            self.bodies
-                .get(body)
-                .is_ok_and(|((v, _), _, l, _)| !v.is_dead() && self.levels.contains(l.0))
-        })
+        self.active(person).map(|(body, ..)| body)
+    }
+
+    fn active(
+        &self,
+        person: Entity,
+    ) -> Option<(
+        Entity,
+        crate::game::world::hostility::StandingBodyItem<'_, '_>,
+        &crate::game::actors::Level,
+    )> {
+        let body = self.people.body(person)?;
+        let (vitals, side, _, owner, level) = self.bodies.get(body).ok()?;
+        (!vitals.is_dead() && self.levels.contains(owner.0)).then_some((body, side, level))
     }
     pub fn position(&self, body: Entity) -> Option<Vec3> {
-        self.bodies.get(body).ok().map(|r| r.1.translation())
+        self.bodies.get(body).ok().map(|r| r.2.translation())
     }
     /// The member a person is, while they have a seat in the party.
     pub fn member(&self, person: Entity) -> Option<Entity> {
@@ -79,7 +89,7 @@ impl NpcActors<'_, '_> {
     pub fn in_party(&self, person: Entity) -> bool {
         self.member(person).is_some()
     }
-    pub fn available(&self, person: Entity) -> bool {
+    pub fn available(&self, person: Entity, factions: &crate::game::factions::Factions) -> bool {
         let (_, _, spoken_for) = self.persons.get(person).expect("a person");
         if let Some(member) = self.member(person) {
             return !self.members.get(member).expect("a member").is_dead();
@@ -89,18 +99,14 @@ impl NpcActors<'_, '_> {
         if spoken_for.is_some_and(|devices| devices.iter().any(speaks)) {
             return true;
         }
-        let Some(body) = self.active_body(person) else { return false };
-        self.sides.get(body).expect("a body").own() != Stance::Hostile
+        let Some((_, side, _)) = self.active(person) else { return false };
+        side.own_with(&self.groups, factions, &self.content) != Stance::Hostile
     }
     pub fn turned(&self, person: Entity) -> bool {
-        self.active_body(person).is_some_and(|body| {
-            let ((_, conditions), ..) = self.bodies.get(body).expect("an active body");
-            conditions.has(crate::game::characters::Condition::Turncoat)
-        })
+        self.active(person).is_some_and(|(_, side, _)| side.turned())
     }
     pub fn species_level(&self, person: Entity) -> u32 {
-        self.active_body(person)
-            .map_or(1, |body| self.bodies.get(body).expect("an active body").3.0.max(1))
+        self.active(person).map_or(1, |(_, _, level)| level.0.max(1))
     }
 }
 #[derive(SystemParam)]
@@ -112,7 +118,7 @@ pub struct Scripts<'w, 's> {
 impl Scripts<'_, '_> {
     pub fn get(&self, actor: Entity) -> Option<&DialogueScript> {
         let (id, alias) = self.names.get(actor).ok()?;
-        self.scripts
-            .get(alias.map(|alias| &alias.script).or_else(|| self.assets.scripts.get(&id.0))?)
+        let handles = if alias.is_some() { &self.assets.renamed } else { &self.assets.scripts };
+        self.scripts.get(handles.get(&id.0)?)
     }
 }

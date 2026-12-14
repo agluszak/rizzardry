@@ -107,9 +107,10 @@ impl Plugin for PresentationPlugin {
         .add_systems(Startup, controls::spawn_exploration_controls)
         .add_systems(PreUpdate, controls::read_controls.after(EnhancedInputSystems::Apply))
         .add_message::<party_voice::SpokenRemark>()
-        .add_message::<automap::OpenAutomap>()
+        .add_message::<screen::OpenWorldView>()
+        .add_systems(Update, screen::open_world_view)
         .init_resource::<effects::CameraShake>()
-        .init_resource::<effects::ScreenDim>()
+        .add_systems(Startup, effects::spawn_dim_pane)
         .init_resource::<party_voice::Fallen>()
         .add_observer(party_voice::react_to_losses)
         .init_resource::<notices::TextLog>()
@@ -117,7 +118,6 @@ impl Plugin for PresentationPlugin {
         .init_resource::<selection::WorldSelection>()
         .init_resource::<music::Music>()
         .init_resource::<PresentationRng>()
-        .add_input_context::<automap::MapKey>()
         .add_input_context::<automap::AutomapScreen>()
         .add_systems(OnEnter(crate::presentation::screen::Screen::Automap), automap::enter_automap)
         .add_systems(
@@ -184,7 +184,6 @@ impl Plugin for PresentationPlugin {
         .add_systems(
             Startup,
             (
-                automap::spawn_map_key,
                 automap::load_automap_art,
                 notices::load_notice_art,
                 camp::load_camp_art,
@@ -200,7 +199,6 @@ impl Plugin for PresentationPlugin {
                 party_view::track_fights.after(GameplaySet::Combat),
                 camp::show_camp,
                 (
-                    automap::request_automap,
                     automap::sync_note_input,
                     automap::draw_note_input,
                     (

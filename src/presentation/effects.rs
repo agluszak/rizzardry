@@ -13,10 +13,11 @@ use rand::Rng;
 
 /// The party camera shaking (Whizzardry `ShakeSystem`).
 #[derive(Resource, Debug, Default)]
-pub struct CameraShake {
-    /// How long it lasts; none when the camera is still.
-    timer: Option<Timer>,
-    /// Metres.
+pub struct CameraShake(Option<Shake>);
+
+#[derive(Debug)]
+struct Shake {
+    timer: Timer,
     amplitude: f32,
     fade_out: bool,
 }
@@ -43,11 +44,11 @@ pub fn play_trigger_effects(
                 // strength. Whizzardry's reconstruction clamps the authored
                 // intensity so that it never matters, which looks like a
                 // min/max slip; here intensity / 250 scales the offset.
-                *shake = CameraShake {
-                    timer: Some(Timer::from_seconds(*seconds, TimerMode::Once)),
+                shake.0 = Some(Shake {
+                    timer: Timer::from_seconds(*seconds, TimerMode::Once),
                     amplitude: (intensity / 250.0).min(1.0) * 250.0 / UNITS_PER_METRE,
                     fade_out: *fade_out,
-                };
+                });
                 None
             }
             // Shown as notices.
@@ -70,50 +71,45 @@ pub fn play_trigger_effects(
     }
 }
 
-/// The sounds of working on a lock or a trap (decomp `MainGameScreen.cpp`).
-/// How dark the story has made the screen, and the pane that darkens it.
-#[derive(Resource, Debug, Default)]
-pub struct ScreenDim {
-    darkness: f32,
-    pane: Option<Entity>,
+/// The pane owns the current darkness in its background alpha.
+#[derive(Component)]
+pub(super) struct ScreenDim;
+
+pub(super) fn spawn_dim_pane(mut commands: Commands) {
+    commands.spawn((
+        ScreenDim,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        GlobalZIndex(i32::MAX - 1),
+        Pickable::IGNORE,
+    ));
 }
 
-/// Dim the screen to black, or bring it back, as the story asks, and say
-/// when it is done.
-pub fn fade_screen(
+/// Fade the pane as the story asks and report when it reaches the target.
+pub(super) fn fade_screen(
     mut commands: Commands,
     time: Res<Time<Real>>,
     fades: Query<(Entity, &crate::game::npcs::story::Fading)>,
-    mut dim: ResMut<ScreenDim>,
-    mut panes: Query<&mut BackgroundColor>,
+    mut colour: Single<&mut BackgroundColor, With<ScreenDim>>,
 ) {
     let Some((fade, fading)) = fades.iter().next() else { return };
-    let pane = *dim.pane.get_or_insert_with(|| {
-        commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                },
-                BackgroundColor(Color::NONE),
-                GlobalZIndex(i32::MAX - 1),
-                Pickable::IGNORE,
-            ))
-            .id()
-    });
     let step = time.delta_secs() / fading.seconds.max(0.001);
-    dim.darkness =
-        if fading.dark { (dim.darkness + step).min(1.0) } else { (dim.darkness - step).max(0.0) };
-    if let Ok(mut colour) = panes.get_mut(pane) {
-        colour.0 = Color::BLACK.with_alpha(dim.darkness);
-    }
-    if dim.darkness == if fading.dark { 1.0 } else { 0.0 } {
+    let alpha = colour.0.alpha();
+    let target = if fading.dark { 1.0 } else { 0.0 };
+    let darkness =
+        if fading.dark { (alpha + step).min(target) } else { (alpha - step).max(target) };
+    colour.set_if_neq(BackgroundColor(Color::BLACK.with_alpha(darkness)));
+    if darkness == target {
         commands.trigger(crate::game::npcs::story::Faded { fade });
     }
 }
 
+/// The sounds of working on a lock or a trap (decomp `MainGameScreen.cpp`).
 pub fn play_lock_sounds(
     mut commands: Commands,
     assets: Res<AssetServer>,
@@ -129,8 +125,8 @@ pub fn play_lock_sounds(
             LockNews::Picked => &["lock_picking_success"],
             LockNews::Forced { .. } => &["lock_forcing_successful"],
             LockNews::NotForced { .. } => &["lock_forcing_fail"],
-            LockNews::Inspected { .. } => &["trap inspection"],
-            LockNews::ComponentDisarmed { component, .. } => {
+            LockNews::Inspected => &["trap inspection"],
+            LockNews::ComponentDisarmed { component } => {
                 &[TRAP_COMPONENT_SOUNDS[(*component).min(TRAP_COMPONENT_SOUNDS.len() - 1)]]
             }
             LockNews::UnsupportedTrap => &[],
@@ -158,16 +154,17 @@ pub fn shake_camera(
     mut camera: Single<&mut Transform, With<PartyCamera>>,
 ) {
     let rest = Vec3::Y * EYE_ABOVE_CENTRE;
-    if shake.timer.as_ref().is_none_or(Timer::is_finished) {
-        if camera.translation != rest {
-            camera.translation = rest;
+    if let Some(active) = &mut shake.0 {
+        if !active.timer.is_finished() {
+            let strength = if active.fade_out { active.timer.fraction_remaining() } else { 1.0 };
+            let offset = Vec3::from_array(std::array::from_fn(|_| rng.0.random_range(-1.0..1.0)));
+            camera.translation = rest + offset * active.amplitude * strength;
+            active.timer.tick(time.delta());
+            return;
         }
-        return;
+        shake.0 = None;
     }
-    let (amplitude, fade_out) = (shake.amplitude, shake.fade_out);
-    let Some(timer) = shake.timer.as_mut() else { return };
-    let strength = if fade_out { timer.fraction_remaining() } else { 1.0 };
-    let offset = Vec3::from_array(std::array::from_fn(|_| rng.0.random_range(-1.0..1.0)));
-    camera.translation = rest + offset * amplitude * strength;
-    timer.tick(time.delta());
+    if camera.translation != rest {
+        camera.translation = rest;
+    }
 }

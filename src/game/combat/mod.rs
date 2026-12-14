@@ -35,8 +35,8 @@ use crate::game::characters::{Dead, Vitals};
 use crate::game::hits::Effect;
 use crate::game::party::roster::PartyRoster;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Side, Stance};
-use crate::game::world::identify::{GroupMember, GroupMembers, GroupRecognition, MonsterGroup};
+use crate::game::world::hostility::{self, Stance};
+use crate::game::world::identify::{GroupMembers, GroupRecognition, MonsterGroup};
 use crate::game::world::population::Monster;
 use bevy::ecs::relationship::RelationshipTarget;
 
@@ -44,117 +44,81 @@ pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((
-            hostility::plugin,
-            turn::plugin,
-            action::plugin,
-            other_set::plugin,
-            monster::plugin,
-            engage::plugin,
-        ))
-        .add_observer(credit_death)
-        .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
-        .add_observer(orders::end_party_move)
-        .add_observer(count_cast)
-        .add_observer(join_party)
-        .add_observer(approach::stop_walking)
-        .add_observer(effort::tire)
-        .add_observer(effort::tires)
-        .add_observer(summon::summon)
-        .add_message::<CombatNews>()
-        .add_message::<CyclePartyMove>()
-        .add_message::<StartRound>()
-        .add_message::<CombatControl>()
-        .add_message::<crate::game::camp::CampNews>()
-        .add_message::<GiveOrder>()
-        .init_resource::<CombatSettings>()
-        .add_systems(
-            Update,
-            (
-                give_orders.run_if(resource_exists::<Battle>),
-                // alerts and turning, then who comes in, then the opening,
-                engage::alert_factions.run_if(resource_exists::<Battle>),
-                engage::turn_by_radius,
-                engage::come_in_provoked,
-                engage::look_to_open.run_if(not(resource_exists::<Battle>)),
-                engage::join.run_if(resource_exists::<Battle>),
-                engage::open_battle,
-                control_combat,
-            )
-                .chain()
-                .in_set(GameplaySet::Combat)
-                .run_if(crate::game::world::level::level_active),
-        )
-        // Rounds run on the fixed step: when each actor acts, and so
-        // every roll, follows simulation time, not how often frames
-        // come. Requests made in Update wait for the next step, and a
-        // move the round starts or ends governs the party's input on
-        // that same step. Spell missiles fly on it too: one lands at
-        // the step its flight ends, its deaths and a defeat it causes
-        // settled before anyone else acts.
-        .add_systems(
-            FixedUpdate,
-            (
-                // What was in the air has landed before anyone acts.
-                crate::game::hits::fly,
-                // The earliest moment comes: its actor decides and acts,
-                // and what the act did lands, its deaths settled, before
-                // the next moment. When none is left the round ends.
-                (stop_party_move, begin_round, next_moment)
+        app.add_plugins((hostility::plugin, turn::plugin, action::plugin, other_set::plugin))
+            .add_observer(credit_death)
+            .add_observer(settle_defeat.run_if(resource_exists::<Battle>))
+            .add_observer(orders::end_party_move)
+            .add_observer(count_cast)
+            .add_observer(join_party)
+            .add_observer(approach::stop_walking)
+            .add_observer(summon::summon)
+            .add_message::<CombatNews>()
+            .add_message::<CyclePartyMove>()
+            .add_message::<StartRound>()
+            .add_message::<CombatControl>()
+            .add_message::<crate::game::camp::CampNews>()
+            .add_message::<GiveOrder>()
+            .init_resource::<CombatSettings>()
+            .add_systems(
+                Update,
+                (give_orders.run_if(resource_exists::<Battle>), engage::engage, control_combat)
                     .chain()
-                    .run_if(resource_exists::<Battle>),
+                    .in_set(GameplaySet::Combat)
+                    .run_if(crate::game::world::level::level_active),
             )
-                .chain()
-                .in_set(GameplaySet::Combat)
-                .run_if(crate::game::world::level::level_active)
-                .after(crate::game::party::body::turn_party)
-                .before(bevy_tnua::TnuaUserControlsSystems),
-        )
-        // What a moment or a round's end did to bodies is settled, and
-        // only then is a closing round judged.
-        .add_systems(
-            FixedUpdate,
-            (
-                other_set::strike_with_other_set.run_if(resource_exists::<Battle>),
-                round_end::close_round,
+            // Rounds run on the fixed step: when each actor acts, and so
+            // every roll, follows simulation time, not how often frames
+            // come. Requests made in Update wait for the next step, and a
+            // move the round starts or ends governs the party's input on
+            // that same step. Spell missiles fly on it too: one lands at
+            // the step its flight ends, its deaths and a defeat it causes
+            // settled before anyone else acts.
+            .add_systems(
+                FixedUpdate,
+                (
+                    // What was in the air has landed before anyone acts.
+                    crate::game::hits::fly,
+                    // The earliest moment comes: its actor decides and acts,
+                    // and what the act did lands, its deaths settled, before
+                    // the next moment. When none is left the round ends.
+                    (begin_round, next_moment).chain().run_if(resource_exists::<Battle>),
+                )
+                    .chain()
+                    .in_set(GameplaySet::Combat)
+                    .run_if(crate::game::world::level::level_active)
+                    .after(crate::game::party::body::turn_party)
+                    .before(bevy_tnua::TnuaUserControlsSystems),
             )
-                .chain()
-                .after(crate::game::actors::settle)
-                .run_if(crate::game::world::level::level_active),
-        )
-        // The party walks on the fixed step; its move is measured on
-        // every step, once physics has moved it, so how frames batch
-        // those steps changes neither the ground counted nor where the
-        // budget runs out.
-        .add_systems(
-            FixedPostUpdate,
-            (track_party_move, approach::spend_moves)
-                .after(avian3d::prelude::PhysicsSystems::Writeback)
-                .run_if(crate::game::world::level::level_active),
-        )
-        // Monsters' moves likewise: headed before navigation plans the
-        // step, charged once physics has walked it.
-        // What monsters make out follows where everyone stands: before the
-        // frame's engagement and the fixed step's fighting and charging.
-        .add_systems(
-            Update,
-            (monster::sight::look, monster::sight::reinforce)
-                .chain()
-                .in_set(GameplaySet::Bodies)
-                .run_if(crate::game::world::level::level_active),
-        )
-        .add_systems(
-            FixedPreUpdate,
-            (monster::sight::look, monster::sight::reinforce)
-                .chain()
-                .run_if(crate::game::world::level::level_active),
-        )
-        .add_systems(
-            FixedPreUpdate,
-            approach::steer_moves
-                .before(bevy_landmass::LandmassSystems::SyncExistence)
-                .run_if(crate::game::world::level::level_active),
-        );
+            // The party walks on the fixed step; its move is measured on
+            // every step, once physics has moved it, so how frames batch
+            // those steps changes neither the ground counted nor where the
+            // budget runs out.
+            .add_systems(
+                FixedPostUpdate,
+                (track_party_move, approach::spend_moves)
+                    .after(avian3d::prelude::PhysicsSystems::Writeback)
+                    .run_if(crate::game::world::level::level_active),
+            )
+            // Monsters' moves likewise: headed before navigation plans the
+            // step, charged once physics has walked it.
+            // What monsters make out follows where everyone stands: before the
+            // frame's engagement and the fixed step's fighting and charging.
+            .add_systems(
+                Update,
+                monster::sight::look
+                    .in_set(GameplaySet::Bodies)
+                    .run_if(crate::game::world::level::level_active),
+            )
+            .add_systems(
+                FixedPreUpdate,
+                monster::sight::look.run_if(crate::game::world::level::level_active),
+            )
+            .add_systems(
+                FixedPreUpdate,
+                approach::steer_moves
+                    .before(bevy_landmass::LandmassSystems::SyncExistence)
+                    .run_if(crate::game::world::level::level_active),
+            );
     }
 }
 
@@ -192,7 +156,7 @@ impl Combatants {
 /// Exists only while there is one. A fight ends by removing the resource,
 /// and its entity goes with it, and with that every combatant's place in it.
 #[derive(Resource, Debug, Default)]
-#[require(Transform, Round, Spoils, PartyMove, Pause)]
+#[require(Transform, Round, Spoils, Pause)]
 #[component(on_remove = over)]
 pub struct Battle {
     pub round: u32,
@@ -206,26 +170,36 @@ pub struct Battle {
 /// The round being played, on the fight.
 #[derive(Component, Debug, Default)]
 pub struct Round {
-    /// A round is accepted or being played.
-    playing: bool,
     /// The moment the round has come to, 1 to 100: 0 while it is accepted
     /// and not begun, past 100 once no moment is left.
-    moment: u32,
-    /// How the party moves this round.
-    pub pace: Option<PartyPace>,
+    moment: Option<u32>,
+    party_move: PartyMove,
     /// Someone has attacked this round.
     attacked: bool,
 }
 
 impl Round {
+    /// Whether the party may walk: only during its own move.
+    pub fn party_moving(&self) -> bool {
+        matches!(self.party_move, PartyMove::Moving { .. })
+    }
+
+    pub fn party_running(&self) -> bool {
+        matches!(self.party_move, PartyMove::Moving { pace: PartyPace::Run, .. })
+    }
+
+    fn party_runs_this_round(&self) -> bool {
+        self.party_move.pace() == Some(PartyPace::Run)
+    }
+
     /// A round is accepted or running, including its pacing delay.
     pub fn executing(&self) -> bool {
-        self.playing
+        self.moment.is_some()
     }
 
     /// The moment the round has come to, 1 to 100; 0 before it begins.
     pub fn moment(&self) -> u32 {
-        self.moment.min(LAST_MOMENT)
+        self.moment.unwrap_or_default().min(LAST_MOMENT)
     }
 
     /// Something in this round counts as an attack, keeping the fight going.
@@ -236,7 +210,7 @@ impl Round {
     /// How far through the round its play is, 0 to 1, while a round is
     /// being played.
     pub fn progress(&self) -> Option<f32> {
-        self.playing.then(|| self.moment.min(100) as f32 / 100.0)
+        self.moment.map(|moment| moment.min(LAST_MOMENT) as f32 / 100.0)
     }
 }
 
@@ -435,22 +409,20 @@ pub fn settle_defeat(
 }
 
 /// Settle a combat death once: news for anyone, spoils for a hostile
-/// with a worth, and credit to a party member who killed it.
-#[allow(clippy::type_complexity)]
+/// monster, and credit to a party member who killed it.
 fn credit_death(
     died: On<Add<Dead>>,
     killed: Query<
         (
             &Dead,
-            &Side,
             &crate::game::actors::Level,
-            Option<&crate::game::world::population::Worth>,
-            Has<crate::game::world::population::Notable>,
+            Option<&Monster>,
             Has<crate::game::magic::pointcasts::SummonedBy>,
         ),
         With<Combatant>,
     >,
     mut spoils: Single<&mut Spoils, With<Battle>>,
+    content: Option<Res<crate::game::data::Catalogs>>,
     mut members: Query<
         (&mut crate::game::characters::Tally, &crate::game::actors::Level),
         With<crate::game::party::roster::PartyMember>,
@@ -458,64 +430,51 @@ fn credit_death(
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
     let actor = died.entity;
-    let Ok((&Dead { by }, side, level, worth, notable, summoned)) = killed.get(actor) else {
+    let Ok((&Dead { by, side }, level, monster, summoned)) = killed.get(actor) else {
         return Ok(());
     };
     news.write(CombatNews::Killed { actor });
-    let Some(worth) = worth.filter(|_| side.own() == Stance::Hostile) else { return Ok(()) };
+    let Some(kind) = monster
+        .filter(|_| side == Stance::Hostile)
+        .and_then(|monster| content.as_ref()?.species.kind(monster.species))
+    else {
+        return Ok(());
+    };
     spoils.kills += 1;
     if !summoned {
-        spoils.experience += worth.0;
+        spoils.experience += kind.experience;
     }
     let Some(killer) = by.filter(|&killer| members.contains(killer)) else { return Ok(()) };
     let (sum, count) =
         members.iter().fold((0, 0), |(sum, count), (_, level)| (sum + level.0, count + 1));
     members.get_mut(killer)?.0.kills += 1;
-    if notable && sum / count + 2 <= level.0 {
+    if kind.notable && sum / count + 2 <= level.0 {
         news.write(CombatNews::Feat { member: killer });
     }
     Ok(())
-}
-
-/// Starting the round while the party moves ends its move (retail
-/// `MGSKeyboard.cpp:568-573`).
-pub fn stop_party_move(
-    mut commands: Commands,
-    fight: Option<Single<&PartyMove, With<Battle>>>,
-    mut news: MessageWriter<CombatNews>,
-    mut starts: MessageReader<StartRound>,
-) {
-    let Some(party_move) = fight else {
-        starts.clear();
-        return;
-    };
-    if starts.read().count() > 0 && matches!(**party_move, PartyMove::Moving { .. }) {
-        commands.trigger(PartyMoveEnds);
-        news.write(CombatNews::PartyStops);
-    }
 }
 
 /// Start the round the player asks for, or in a continuous fight the next
 /// one once the last action's pause is over and nothing is in flight
 /// (retail `UpdateCombat`, `BeginCombatExecution`). Choosing the party's
 /// pace between rounds is taken here too.
-#[allow(clippy::type_complexity)]
 pub fn begin_round(
     mut commands: Commands,
     time: Res<Time>,
-    fight: Option<Single<(&mut Battle, &Round, &mut Pause)>>,
+    fight: Single<(&mut Battle, &Round, &mut Pause)>,
     settings: Res<CombatSettings>,
     in_flight: Query<(), With<crate::game::hits::Deed>>,
     moving: Query<(), With<approach::CombatMove>>,
     mut starts: MessageReader<StartRound>,
     mut moves: MessageReader<CyclePartyMove>,
+    mut news: MessageWriter<CombatNews>,
 ) {
-    let Some((mut battle, round, mut pause)) = fight.map(Single::into_inner) else {
-        starts.clear();
-        moves.clear();
-        return;
-    };
+    let (mut battle, round, mut pause) = fight.into_inner();
     let start = starts.read().count() > 0;
+    if start && round.party_moving() {
+        commands.trigger(PartyMoveEnds);
+        news.write(CombatNews::PartyStops);
+    }
     for _ in moves.read() {
         if !round.executing() {
             battle.party_pace = match battle.party_pace {
@@ -527,22 +486,13 @@ pub fn begin_round(
     }
     // Between rounds a phased fight waits for the player; a continuous one
     // goes on.
-    let accepted = (start || battle.opening.is_some()) && !round.executing();
-    if accepted {
-        commands.trigger(turn::Accepts);
-    }
-    // A finished pause is not ticked again: a fight waiting for the player
-    // stays unchanged.
-    if !pause.0.is_finished() && !pause.0.tick(time.delta()).is_finished() {
-        return;
-    }
-    // The next actor waits until the last one's missiles have landed
-    // (retail `UpdateCombat`).
-    if !in_flight.is_empty() || !moving.is_empty() {
-        return;
-    }
-    if !accepted && !round.executing() && settings.continuous {
-        commands.trigger(turn::Accepts);
+    let ready = pause.0.is_finished() || pause.0.tick(time.delta()).is_finished();
+    if !round.executing()
+        && (start
+            || battle.opening.is_some()
+            || (settings.continuous && ready && in_flight.is_empty() && moving.is_empty()))
+    {
+        commands.run_system_cached(turn::accept);
     }
 }
 
@@ -552,23 +502,18 @@ pub fn begin_round(
 /// who is given it. Two at the same moment go in the fight's order, the
 /// party's move first; members do not act before the party's move. When
 /// no moment is left the timeline is over and the round ends.
-#[allow(clippy::type_complexity)]
 fn next_moment(
     mut commands: Commands,
-    fight: Option<
-        Single<(Entity, &mut Round, &mut PartyMove, &Pause, Option<&Combatants>), With<Battle>>,
-    >,
+    fight: Option<Single<(Entity, &mut Round, &Pause, Option<&Combatants>), With<Battle>>>,
     roster: Single<&PartyRoster>,
     places: crate::game::actors::Places,
     laid: crate::game::actors::Laid,
     turns: Query<&turn::NextMoment>,
     in_flight: Query<(), With<crate::game::hits::Deed>>,
     moving: Query<(), With<approach::CombatMove>>,
-    swapping: Query<(), With<other_set::OtherSet>>,
     mut news: MessageWriter<CombatNews>,
 ) {
-    let Some((fight, mut round, mut party_move, pause, combatants)) = fight.map(Single::into_inner)
-    else {
+    let Some((fight, mut round, pause, combatants)) = fight.map(Single::into_inner) else {
         return;
     };
     let combatants = combatants.map_or(&[][..], Combatants::entities);
@@ -576,23 +521,22 @@ fn next_moment(
         || !pause.0.is_finished()
         || !in_flight.is_empty()
         || !moving.is_empty()
-        || !swapping.is_empty()
-        || matches!(*party_move, PartyMove::Moving { .. })
+        || round.party_moving()
     {
         return;
     }
     // Nobody in the party acts while its move is still to come.
-    let party_waits = matches!(*party_move, PartyMove::Pending { .. });
+    let party_waits = matches!(round.party_move, PartyMove::Pending { .. });
     let next = combatants
         .iter()
         .copied()
         .filter(|actor| !party_waits || !roster.contains(actor))
         .filter_map(|actor| Some((actor, turns.get(actor).ok()?.0)))
         .min_by_key(|&(_, when)| when);
-    if let PartyMove::Pending { pace, phase } = *party_move
+    if let PartyMove::Pending { pace, phase } = round.party_move
         && next.is_none_or(|(_, when)| phase <= when)
     {
-        round.moment = round.moment.max(phase);
+        round.moment = round.moment.max(Some(phase));
         // The party moves further only when every member is hasted: by
         // a fifth of the Speed Haste adds them, averaged.
         let haste = roster
@@ -603,19 +547,19 @@ fn next_moment(
             })
             .map_or(0.0, |sum| (sum / roster.len() as u32) as f32 * 0.2);
         let last = roster.first().map_or(Vec3::ZERO, |&member| places.of(member).centre);
-        *party_move =
+        round.party_move =
             PartyMove::Moving { pace, budget: pace.combat_budget() + haste, moved: 0.0, last };
         news.write(CombatNews::PartyMoves);
         return;
     }
     match next {
         Some((actor, when)) => {
-            round.moment = round.moment.max(when);
-            commands.trigger(turn::Moment { actor });
+            round.moment = round.moment.max(Some(when));
+            commands.run_system_cached_with(turn::take_turn, actor);
         }
         None => {
-            round.moment = LAST_MOMENT + 1;
-            commands.run_system_cached_with(round_end::end_the_round, fight);
+            round.moment = Some(LAST_MOMENT + 1);
+            commands.queue(move |world: &mut World| round_end::end_the_round(world, fight));
         }
     }
 }

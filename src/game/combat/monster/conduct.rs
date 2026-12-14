@@ -2,10 +2,10 @@
 //! section 4): run, withdraw, hold back, or fight on.
 
 use crate::content::species::Reach;
+use crate::content::species::Temper;
 use crate::game::characters::Vitals;
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::{Loyalty, Stance, Standing};
-use crate::game::world::population::Temper;
 
 /// How a monster carries itself this moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +32,6 @@ pub(super) fn conduct(
     (gap, fleeing, npc): (f32, bool, bool),
     rng: &mut GameRng,
 ) -> (Conduct, bool) {
-    let temper = &temper.0;
     if standing.loyalty == Loyalty::Bystander {
         (Conduct::Hold, fleeing)
     } else {

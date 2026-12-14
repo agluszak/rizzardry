@@ -51,8 +51,6 @@ enum Choice {
 fn chosen(mut world: bevy::ecs::world::DeferredWorld, context: bevy::ecs::lifecycle::HookContext) {
     world.commands().entity(context.entity).observe(activate);
 }
-#[derive(Message)]
-pub struct OpenJournal;
 #[derive(InputAction)]
 #[action_output(bool)]
 struct Close;
@@ -64,18 +62,9 @@ struct Previous;
 struct Next;
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<OpenJournal>()
-        .add_input_context::<Journal>()
-        .add_systems(Update, (request, refresh).chain())
+    app.add_input_context::<Journal>()
+        .add_systems(Update, refresh)
         .add_systems(OnEnter(Screen::Journal), enter);
-}
-fn request(
-    mut requests: MessageReader<OpenJournal>,
-    mut state: ParamSet<(super::screen::WorldInput, ResMut<NextState<Screen>>)>,
-) {
-    if requests.read().count() > 0 && state.p0().free() {
-        state.p1().set(Screen::Journal);
-    }
 }
 fn enter(mut commands: Commands, assets: Res<AssetServer>, mut focus: ResMut<InputFocus>) {
     let view = (Journal::default(), RestoreFocus(focus.get()));
@@ -219,7 +208,6 @@ fn activate(
 /// Show the journal's page. It is redrawn only when what it shows changes:
 /// the view's page or mode, the history, the difficulty, the factions, or
 /// the fact and string tables it reads.
-#[allow(clippy::too_many_arguments)]
 fn refresh(
     mut view: Single<&mut Journal>,
     (facts, difficulty, factions): (
@@ -279,8 +267,8 @@ fn refresh(
             }
         }
         JournalMode::Topics => {
-            for (category, text) in &facts.topics {
-                entries.push((format!("{category:?}"), text.clone(), false));
+            for topic in &facts.topics {
+                entries.push((format!("{:?}", topic.category), topic.text.clone(), false));
             }
         }
         JournalMode::Factions => {

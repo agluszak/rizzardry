@@ -1,65 +1,61 @@
 //! Who comes into a fight, and how one opens (`docs/rules/monsters.md`
 //! section 3).
 //!
-//! While a fight runs, a hostile group fighting turns hostile the other
-//! groups of its faction whose leader sees its leader ([`alert_factions`]).
-//! A group may turn hostile by its kind's radius ([`turn_by_radius`]). Then
-//! groups outside the fight come in by four rules: provoked
-//! ([`come_in_provoked`]), opening a fight ([`look_to_open`]), or joining a
-//! running one ([`join`]); they join the fight or open one ([`open_battle`]). NPC bodies keep to
-//! their roles.
+//! Groups come in when provoked, when they can start a fight, or when
+//! close enough to reinforce one. Only the accepted combat membership persists.
 
 use super::monster::aim;
-use super::monster::slot::{self, Slots};
 use super::monster::special;
 use super::*;
 use crate::game::world::navigation::walking_distance;
-use crate::game::world::population::CastChance;
 
-use super::monster::sight::{ENGAGEMENT_RANGE, Eyesight, InPartyView, MakesOutParty, Reinforces};
-use crate::game::actors::fitness::Present;
+use super::monster::sight::{
+    ENGAGEMENT_RANGE, Eyesight, InPartyView, MakesOutParty, Reinforcement,
+};
 use crate::game::actors::{Level, Places};
 use crate::game::npcs::Embodies;
 use crate::game::party::body::PartyBody;
 use crate::game::party::roster::Party;
-use crate::game::world::hostility::{Allegiance, Stand};
-use crate::game::world::identify::Leads;
+use crate::game::world::hostility::{Allegiances, Sides, Stand};
+use crate::game::world::identify::Leader;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::Camouflage;
 use avian3d::prelude::Position;
+use bevy::ecs::{entity::EntityHashSet, system::InMut};
 
 /// While a fight runs, a group of a faction turns hostile when its leader
 /// sees the leader of another group of its faction that is hostile and
 /// fighting (retail `AlertSameFactionGroups`). An NPC's group, an unaligned
 /// one and one hostile already are not stirred.
-pub(super) fn alert_factions(
-    leading: Query<
-        (Entity, &Leads, (&Allegiance, &Vitals, &Side), Has<Combatant>, &LevelOwned),
-        With<Monster>,
-    >,
+fn alert_factions(
+    sides: Sides,
+    groups: Query<(Entity, &Leader, &LevelOwned)>,
+    bodies: Query<(&Vitals, Allegiances, Has<Combatant>), With<Monster>>,
     eyesight: Eyesight,
     level: PlayedLevel,
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
     let leaders = || {
-        leading
-            .iter()
-            .filter(|&(_, _, (_, vitals, _), _, owner)| owner.0 == root && !vitals.is_dead())
+        groups.iter().filter_map(|(group, leader, owner)| {
+            let body = leader.member();
+            let (vitals, side, fighting) = bodies.get(body).ok()?;
+            (owner.0 == root && !vitals.is_dead()).then_some((body, group, side, fighting))
+        })
     };
-    for (leader, &Leads(group), (allegiance, _, side), _, _) in leaders() {
-        let stirred = !allegiance.npc
+    for (leader, group, side, _) in leaders() {
+        let Some(allegiance) = sides.species(&side) else { continue };
+        let stirred = allegiance.npc.is_none()
             && allegiance.faction != crate::game::factions::UNALIGNED
-            && side.own() != Stance::Hostile
-            && leaders().any(
-                |(theirs, &Leads(other), (their_allegiance, _, their_side), fighting, _)| {
-                    other != group
-                        && fighting
-                        && their_side.own() == Stance::Hostile
-                        && their_allegiance.faction == allegiance.faction
-                        && eyesight.sees(leader, theirs)
-                },
-            );
+            && sides.own(&side) != Stance::Hostile
+            && leaders().any(|(theirs, other, their_side, fighting)| {
+                other != group
+                    && fighting
+                    && sides.own(&their_side) == Stance::Hostile
+                    && sides
+                        .species(&their_side)
+                        .is_some_and(|kind| kind.faction == allegiance.faction)
+                    && eyesight.sees(leader, theirs)
+            });
         if stirred {
             commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
         }
@@ -69,13 +65,10 @@ pub(super) fn alert_factions(
 /// A group not hostile whose kind has a hostility radius turns hostile when
 /// one of its fighters makes out the party and the nearest is within the
 /// radius.
-#[allow(clippy::type_complexity)]
-pub(super) fn turn_by_radius(
+fn turn_by_radius(
+    sides: Sides,
     groups: Query<(Entity, &GroupMembers, &LevelOwned), With<MonsterGroup>>,
-    monsters: Query<
-        (Entity, &Allegiance, &Side),
-        (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
-    >,
+    monsters: Query<Fighter, Eligible>,
     making_out: Query<(), With<MakesOutParty>>,
     party: Single<Entity, With<Party>>,
     places: Places,
@@ -87,148 +80,108 @@ pub(super) fn turn_by_radius(
         if owner.0 != root {
             continue;
         }
-        let fighters = || monsters.iter_many(members.iter()).matched();
-        let Some((_, allegiance, side)) = fighters().next() else { continue };
-        let Some(radius) = allegiance.hostility_radius() else { continue };
-        let nearest = fighters().map(|(m, ..)| places.gap(m, *party)).fold(f32::INFINITY, f32::min);
-        let sees = fighters().any(|(m, ..)| making_out.contains(m));
-        if side.own() != Stance::Hostile && sees && nearest <= radius {
+        let mut fighters =
+            monsters.iter_many(members.iter()).matched().filter(FighterItem::present);
+        let Some(first) = fighters.next() else { continue };
+        let Some(radius) = sides.hostility_radius(&first.side) else { continue };
+        if sides.own(&first.side) == Stance::Hostile {
+            continue;
+        }
+        let party = places.of(*party);
+        let (near, sees) =
+            std::iter::once(first).chain(fighters).fold((false, false), |(near, sees), fighter| {
+                (
+                    near || places.of(fighter.entity).gap(&party) <= radius,
+                    sees || making_out.contains(fighter.entity),
+                )
+            });
+        if near && sees {
             commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
         }
     }
 }
 
+/// Choose who comes in, retain their order, and immediately admit them.
+pub(super) fn engage(world: &mut World) -> Result {
+    if world.contains_resource::<Battle>() {
+        world.run_system_cached(alert_factions)?;
+    }
+    world.run_system_cached(turn_by_radius)?;
+    let mut joined = EntityHashSet::default();
+    world.run_system_cached_with(come_in_provoked, &mut joined)?;
+    let fighting = world.contains_resource::<Battle>();
+    world.run_system_cached_with(admit_groups, (&mut joined, fighting))?;
+    if !joined.is_empty() {
+        world.run_system_cached_with(open_battle, joined)?;
+    }
+    Ok(())
+}
+
+#[derive(bevy::ecs::query::QueryFilter)]
+struct Eligible {
+    fit: (With<Monster>, Without<Embodies>, Without<Combatant>),
+}
+
+#[derive(bevy::ecs::query::QueryData)]
+struct Fighter {
+    entity: Entity,
+    side: Allegiances,
+    vitals: &'static Vitals,
+    conditions: &'static crate::game::characters::Conditions,
+}
+
+impl FighterItem<'_, '_> {
+    fn present(&self) -> bool {
+        self.conditions.present(self.vitals)
+    }
+}
+
 /// A group the party has just acted against comes in at once, however far.
-#[allow(clippy::type_complexity)]
-pub(super) fn come_in_provoked(
-    groups: Query<(Entity, &GroupMembers), (With<MonsterGroup>, With<hostility::Provoked>)>,
-    monsters: Query<
-        (Entity, &Allegiance, &Side),
-        (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
-    >,
+fn come_in_provoked(
+    InMut(joined): InMut<EntityHashSet>,
+    sides: Sides,
+    groups: Query<(Entity, &GroupMembers), With<hostility::Provoked>>,
+    monsters: Query<Fighter, Eligible>,
     mut commands: Commands,
 ) {
     for (group, members) in &groups {
         commands.entity(group).remove::<hostility::Provoked>();
-        for (fighter, _, side) in monsters.iter_many(members.iter()).matched() {
-            if side.own() == Stance::Hostile {
-                commands.entity(fighter).insert(ComingIn);
-            }
-        }
+        joined.extend(
+            monsters
+                .iter_many(members.iter())
+                .matched()
+                .filter(|m| m.present() && sides.own(&m.side) == Stance::Hostile)
+                .map(|m| m.entity),
+        );
     }
 }
 
-/// With no fight on, a hostile group one of whose fighters makes out the
-/// party looks at it: each fighter as it would deliberate, at itself and
-/// the living members, weighing its slots at enemies that may be cast, if
-/// it casts, and its breath if it is ready.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn look_to_open(
-    groups: Query<(&GroupMembers, &LevelOwned), With<MonsterGroup>>,
-    monsters: Query<
-        (Entity, &Allegiance, &Side),
-        (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
-    >,
-    making_out: Query<(), With<MakesOutParty>>,
-    casters: Query<(
-        &CastChance,
-        &Slots,
-        Option<(&crate::game::world::population::Special, Option<&super::turn::SpecialCooldown>)>,
-        &crate::game::characters::Conditions,
-        Has<crate::game::actors::KeepsAlchemy>,
-    )>,
-    content: Res<crate::game::data::Catalogs>,
-    roster: Single<&PartyRoster, With<Party>>,
-    members_alive: Query<&Vitals>,
-    level: PlayedLevel,
-    perception: aim::Perception,
-    aiming: aim::Aiming,
+/// A visible hostile opens combat if it can attack, close or cast. In an
+/// existing fight it instead needs a walkable approach or to be plainly in
+/// reach; a neutral body can reinforce. Admission is per group.
+fn admit_groups(
+    (InMut(joined), In(fighting)): (InMut<EntityHashSet>, In<bool>),
+    sides: Sides,
+    groups: Query<(Entity, &GroupMembers, &LevelOwned, Option<&Leader>), With<MonsterGroup>>,
+    monsters: Query<Fighter, Eligible>,
+    (making_out, reinforcing): (Query<(), With<MakesOutParty>>, Reinforcement),
     bodies: Query<(
         &Monster,
         &crate::game::actors::arm::Arms,
-        &Vitals,
+        &crate::game::actors::Nature,
         Has<crate::game::actors::CanFight>,
+        Has<InPartyView>,
+        Option<&crate::game::world::navigation::Walker>,
     )>,
-    party: Single<Entity, With<Party>>,
-    places: Places,
-    mut commands: Commands,
-) {
-    let Some(root) = level.entity() else { return };
-    let living =
-        || roster.iter().filter(|&member| !members_alive.get(member).expect("a member").is_dead());
-    if living().next().is_none() {
-        return;
-    }
-    for (members, owner) in &groups {
-        if owner.0 != root {
-            continue;
-        }
-        let fighters = || monsters.iter_many(members.iter()).matched();
-        if !fighters().next().is_some_and(|(.., side)| side.own() == Stance::Hostile)
-            || !fighters().any(|(m, ..)| making_out.contains(m))
-        {
-            continue;
-        }
-        let can_act = |(fighter, ..): (Entity, &Allegiance, &Side)| {
-            let (monster, reach, vitals, fit) =
-                bodies.get(fighter).expect("a fighter is a monster");
-            let close = reach.longest().is_some_and(|r| r <= crate::content::species::Reach::Short);
-            fit && (reach.reaches(places.gap(fighter, *party))
-                || (close && monster.body.speed > 0.0)
-                || casters.get(fighter).is_ok_and(|(chance, owned, ready, conditions, keeps)| {
-                    let bodies = std::iter::once(fighter).chain(living());
-                    let views = perception.view(fighter, bodies);
-                    owned.0.iter().any(|&(id, _)| {
-                        let Some(spell) = content.spells.get(id) else { return false };
-                        chance.0 != 0
-                            && spell.aimed_at_enemies()
-                            && !crate::game::magic::castable::silenced(spell, conditions, keeps)
-                            && !aiming.aims(spell, false, fighter, &views).is_empty()
-                    }) || ready.is_some_and(|(attack, cooldown)| {
-                        special::ready(attack, cooldown, vitals, conditions)
-                            && !special::summons(&attack.0)
-                            && content
-                                .spells
-                                .get(crate::content::spells::SpellId::SPECIAL_ATTACK_CONE)
-                                .is_some_and(|spell| {
-                                    slot::aimed(spell)
-                                        && !aiming.aims(spell, true, fighter, &views).is_empty()
-                                })
-                    })
-                }))
-        };
-        if fighters().any(can_act) {
-            for (fighter, ..) in fighters() {
-                commands.entity(fighter).insert(ComingIn);
-            }
-        }
-    }
-}
-
-/// Into a running fight a hostile group comes when one of its fighters
-/// makes out the party and its leader (or its first fighter) is in reach of
-/// it: its longest reach and a stride, 65 m at the least, both as the crow
-/// flies and by the way it would walk over the navmesh for its size (retail
-/// `FindNavigatorPathDistance`); or when one of its fighters in the party's
-/// view, not of a kind that keeps hidden, stands within extreme reach
-/// (`MonsterGroupHasRenderableMember`). A neutral group comes when one of
-/// its fighters stands with the fight (`ShouldMonsterGroupEnterCombat`).
-#[allow(clippy::type_complexity)]
-pub(super) fn join(
-    groups: Query<(&GroupMembers, &LevelOwned), With<MonsterGroup>>,
-    monsters: Query<
-        (Entity, &Allegiance, &Side),
-        (With<Present>, Without<Embodies>, Without<Combatant>, Without<ComingIn>),
-    >,
-    leading: Query<(), With<Leads>>,
-    bodies: Query<(&Monster, &crate::game::actors::Nature, &crate::game::actors::arm::Arms)>,
-    making_out: Query<(), With<MakesOutParty>>,
-    in_view: Query<(), With<InPartyView>>,
-    reinforcing: Query<(), With<Reinforces>>,
-    hiding: Query<&crate::game::world::population::Temper>,
-    party: Single<Entity, With<Party>>,
-    places: Places,
+    content: Res<crate::game::data::Catalogs>,
+    spells: super::monster::spell::Spells,
+    special: special::Specials,
+    perception: aim::Perception,
+    aiming: aim::Aiming,
+    party: Single<(Entity, &PartyRoster), With<Party>>,
+    members_alive: Query<&Vitals>,
     level: PlayedLevel,
+    places: Places,
     (navigation, archipelagos): (
         Option<Single<&crate::game::world::navigation::LevelNavigation>>,
         Query<&bevy_landmass::Archipelago3d>,
@@ -236,45 +189,78 @@ pub(super) fn join(
     mut commands: Commands,
 ) {
     let Some(root) = level.entity() else { return };
-    let leader_in_reach = |leader| {
-        let (monster, nature, reach) = bodies.get(leader).expect("a fighter is a monster");
-        let reach =
-            reach.longest().map_or(0.0, |reach| reach.metres()) + nature.stride.unwrap_or(0.0);
-        let reach = reach.max(ENGAGEMENT_RANGE + ENGAGEMENT_FLOOR);
-        let archipelago = navigation.as_ref().and_then(|navigation| {
-            archipelagos.get(navigation.archipelago_for(monster.body.radius)).ok()
-        });
-        let (from, to) = (places.of(leader).feet, places.of(*party).feet);
-        places.gap(leader, *party) <= reach
-            && archipelago
-                .and_then(|archipelago| walking_distance(archipelago, from, to))
+    let (party, roster) = *party;
+    let living =
+        || roster.iter().filter(|&member| !members_alive.get(member).expect("a member").is_dead());
+    if !fighting && living().next().is_none() {
+        return;
+    }
+    let party_place = places.of(party);
+    let in_reach = |leader| {
+        let (monster, arms, nature, ..) = bodies.get(leader).expect("a fighter is a monster");
+        let reach = (arms.longest().map_or(0.0, |reach| reach.metres())
+            + nature.stride.unwrap_or(0.0))
+        .max(ENGAGEMENT_RANGE + ENGAGEMENT_FLOOR);
+        let place = places.of(leader);
+        place.gap(&party_place) <= reach
+            && navigation
+                .as_ref()
+                .and_then(|navigation| {
+                    archipelagos.get(navigation.archipelago_for(monster.body.radius)).ok()
+                })
+                .and_then(|nav| walking_distance(nav, place.feet, party_place.feet))
                 .is_some_and(|walked| walked <= reach)
     };
-    let near_in_view = |m: Entity| {
-        in_view.contains(m)
-            && !hiding.get(m).expect("a fighter has a temper").0.camouflaged
-            && places.gap(m, *party) <= crate::content::species::Reach::Extreme.metres()
+    let near_in_view = |fighter| {
+        let (monster, _, _, _, in_view, _) = bodies.get(fighter).expect("a fighter is a monster");
+        in_view
+            && !content.species[monster.species].temper.camouflaged
+            && places.of(fighter).gap(&party_place)
+                <= crate::content::species::Reach::Extreme.metres()
     };
-    for (members, owner) in &groups {
+    let can_open = |fighter| {
+        let (_, arms, _, fit, _, walker) = bodies.get(fighter).expect("a fighter is a monster");
+        fit && (arms.longest().is_some_and(|reach| {
+            places.of(fighter).gap(&party_place) <= reach.metres()
+                || (reach <= crate::content::species::Reach::Short
+                    && walker.is_some_and(|walker| walker.speed > 0.0))
+        }) || {
+            let views = perception.view(fighter, std::iter::once(fighter).chain(living()));
+            spells.can_open(fighter, &views, &aiming)
+                || special.can_breathe(fighter, &views, &aiming)
+        })
+    };
+    for (group, members, owner, leader) in &groups {
         if owner.0 != root {
             continue;
         }
-        let fighters = || monsters.iter_many(members.iter()).matched();
-        let Some((first, _, side)) = fighters().next() else { continue };
-        let fighting = || fighters().map(|(m, ..)| m);
-        let enters = match side.own() {
-            Stance::Hostile => {
-                let leader = fighting().find(|&m| leading.contains(m)).unwrap_or(first);
-                (fighting().any(|m| making_out.contains(m)) && leader_in_reach(leader))
-                    || fighting().any(near_in_view)
+        let candidates: Vec<_> = monsters
+            .iter_many(members.iter())
+            .matched()
+            .filter(|m| !joined.contains(&m.entity) && m.present())
+            .collect();
+        let Some(first) = candidates.first() else { continue };
+        let fighters = || candidates.iter().map(|m| m.entity);
+        let sees_party = || fighters().any(|m| making_out.contains(m));
+        let enters = match (sides.own(&first.side), fighting) {
+            (Stance::Hostile, false) => sees_party() && fighters().any(can_open),
+            (Stance::Hostile, true) => {
+                let leader = leader
+                    .map(Leader::member)
+                    .filter(|&leader| fighters().any(|m| m == leader))
+                    .unwrap_or(first.entity);
+                (sees_party() && in_reach(leader)) || fighters().any(near_in_view)
             }
-            Stance::Neutral => fighting().any(|m| reinforcing.contains(m)),
-            Stance::Friendly => false,
+            (Stance::Neutral, true) => fighters().any(|m| reinforcing.contains(m, &sides)),
+            _ => false,
         };
         if enters {
-            for fighter in fighting() {
-                commands.entity(fighter).insert(ComingIn);
+            if candidates.iter().any(|m| {
+                sides.own(&m.side) == Stance::Neutral && sides.hostility_radius(&m.side).is_some()
+            }) {
+                commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
             }
+            joined.extend(fighters());
         }
     }
 }
@@ -283,39 +269,16 @@ pub(super) fn join(
 /// 15 m).
 const ENGAGEMENT_FLOOR: f32 = 15.0;
 
-/// On a monster coming into the fight, until it is told of.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(super) struct ComingIn;
-
-/// A neutral group whose kind has a hostility radius turns hostile as it
-/// comes in.
-fn turn_as_it_comes(
-    coming: On<Add<ComingIn>>,
-    monsters: Query<(&Allegiance, &GroupMember, &Side)>,
-    mut commands: Commands,
-) -> Result {
-    let monster = coming.entity;
-    let (allegiance, &GroupMember(group), side) = monsters.get(monster)?;
-    if side.own() == Stance::Neutral && allegiance.hostility_radius().is_some() {
-        commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
-    }
-    Ok(())
-}
-
-pub(super) fn plugin(app: &mut App) {
-    app.add_observer(turn_as_it_comes);
-}
-
 /// Those who came in join the fight under way, or open one: the party may
 /// be surprised, a camp is broken up, and the party looks for whoever came
 /// (retail `StartCombat`).
-pub(super) fn open_battle(
+fn open_battle(
+    In(coming): In<EntityHashSet>,
     mut commands: Commands,
-    coming: Query<(Entity, &Monster), With<ComingIn>>,
     battle: Option<Single<Entity, With<Battle>>>,
     camp: Option<Res<crate::game::camp::Camp>>,
     search: Res<crate::game::world::search::Search>,
-    monsters: Query<(&Monster, &Vitals, &Level, Option<&Camouflage>)>,
+    monsters: Query<(&Monster, &Vitals, &Level)>,
     (laid, places): (crate::game::actors::Laid, Places),
     party: Single<(
         &Position,
@@ -333,21 +296,19 @@ pub(super) fn open_battle(
         ),
         With<crate::game::actors::CanFight>,
     >,
-    watch: Query<&crate::game::actors::Attributes, With<crate::game::actors::Lucid>>,
+    watch: Query<(&crate::game::actors::Attributes, &Vitals, &crate::game::characters::Conditions)>,
     level: PlayedLevel,
     obstacles: WorldObstacles,
     mut recognition: GroupRecognition,
+    content: Res<crate::game::data::Catalogs>,
     mut news: MessageWriter<CombatNews>,
     mut rng: ResMut<GameRng>,
 ) {
-    let mut joined: Vec<_> = coming.iter().map(|(monster, _)| monster).collect();
-    if joined.is_empty() {
-        return;
-    }
-    joined.sort_by_key(|&monster| (coming.get(monster).unwrap().1.location, monster));
-    for &monster in &joined {
-        commands.entity(monster).remove::<ComingIn>();
-    }
+    let mut joined: Vec<_> = coming.into_iter().collect();
+    joined.sort_by_cached_key(|&monster| {
+        let placement = monsters.get(monster).unwrap().0.placement;
+        (placement.is_none(), placement, monster)
+    });
     if let Some(battle) = battle.map(Single::into_inner) {
         for &monster in &joined {
             commands.entity(monster).insert(Combatant(battle));
@@ -358,39 +319,47 @@ pub(super) fn open_battle(
     info!("combat: {} monsters", joined.len());
     let (position, body, the_party, roster, movement) = *party;
     let (eye, forward) = (PartyBody::eye(position), body.forward());
-    let shadow_hound = laid.bonus(the_party).warns;
+    let shadow_hound = laid.warns(the_party);
     let searching = search.on(false);
     let view = crate::game::world::perception::View { eye, forward, far, searching };
-    let members = || members.iter_many(roster.iter()).matched();
-    let seen = joined.iter().any(|&entity| {
-        let (monster, vitals, level, camouflage) = monsters.get(entity).unwrap();
-        view.sees(
-            members(),
-            shadow_hound,
-            (monster, vitals),
-            (*level, camouflage.copied()),
-            places.of(entity).feet,
-            false,
-            &obstacles,
-        )
-    });
+    let members: Vec<_> = members.iter_many(roster.iter()).matched().collect();
+    let mut seen = false;
+    let mut nearest = None;
+    for &entity in &joined {
+        let feet = places.of(entity).feet;
+        if !seen {
+            let (monster, vitals, level) = monsters.get(entity).unwrap();
+            seen = view.sees(
+                members.iter().copied(),
+                shadow_hound,
+                (monster, vitals),
+                (*level, content.species[monster.species].camouflage),
+                feet,
+                false,
+                &obstacles,
+            );
+        }
+        let distance = feet.distance(eye);
+        if nearest.is_none_or(|(_, best): (_, f32)| distance.total_cmp(&best).is_lt()) {
+            nearest = Some((entity, distance));
+        }
+    }
     let opening = opening_surprise(
         seen,
         shadow_hound,
         camp.is_some(),
         movement.running,
         searching,
-        watch.iter_many(roster.iter()).matched(),
+        watch
+            .iter_many(roster.iter())
+            .matched()
+            .filter_map(|(a, vitals, conditions)| conditions.lucid(vitals).then_some(a)),
         &mut rng,
     );
     // The nearest of them, which the view may turn to (retail `StartCombat`
     // hands it to `PointCameraAtMonster`); the party's facing is the
     // player's.
-    let nearest = joined
-        .iter()
-        .map(|&m| (m, places.of(m).feet))
-        .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
-        .map(|(m, _)| m);
+    let nearest = nearest.map(|(monster, _)| monster);
     let battle = commands
         .spawn((Name::new("Battle"), Battle { opening, ..default() }, LevelOwned(root)))
         .id();

@@ -6,10 +6,7 @@ use crate::{
         actors::Level,
         characters::{Condition, Vitals},
         combat::monster::noticing::{Noticing, notices},
-        world::{
-            obstacles::WorldObstacles,
-            population::{Camouflage, Monster},
-        },
+        world::{obstacles::WorldObstacles, population::Monster},
     },
 };
 use bevy::prelude::*;
@@ -46,14 +43,49 @@ pub fn in_view(
 }
 
 impl View {
-    pub fn in_range(self, (monster, vitals): (&Monster, &Vitals), feet: Vec3) -> bool {
-        !vitals.is_dead() && party_distance(self.eye, monster, feet) <= self.far
+    pub fn gap(self, (monster, vitals): (&Monster, &Vitals), feet: Vec3) -> Option<f32> {
+        if vitals.is_dead() {
+            return None;
+        }
+        let gap = party_distance(self.eye, monster, feet);
+        (gap <= self.far).then_some(gap)
     }
+
     /// Whether the party makes out a monster ([`notices`]): it hides by its
     /// level and, outside a fight, by its kind's camouflage. Shadow Hound
     /// supplies the full-range override, while blindness, the target's
     /// concealment and solid scenery still apply.
     pub fn sees<'a>(
+        self,
+        members: impl Iterator<
+            Item = (
+                &'a crate::game::actors::Traits,
+                &'a crate::game::characters::Conditions,
+                &'a crate::game::actors::Attributes,
+                &'a crate::game::actors::Skills,
+            ),
+        >,
+        shadow_hound: bool,
+        (monster, body): (&Monster, &Vitals),
+        (level, camouflage): (Level, u8),
+        feet: Vec3,
+        in_combat: bool,
+        obstacles: &WorldObstacles,
+    ) -> bool {
+        let Some(gap) = self.gap((monster, body), feet) else { return false };
+        self.sees_at_gap(
+            members,
+            shadow_hound,
+            monster,
+            (level, camouflage),
+            feet,
+            gap,
+            in_combat,
+            obstacles,
+        )
+    }
+
+    pub fn sees_at_gap<'a>(
         self,
         mut members: impl Iterator<
             Item = (
@@ -64,13 +96,14 @@ impl View {
             ),
         >,
         shadow_hound: bool,
-        (monster, body): (&Monster, &Vitals),
-        (level, camouflage): (Level, Option<Camouflage>),
+        monster: &Monster,
+        (level, camouflage): (Level, u8),
         feet: Vec3,
+        gap: f32,
         in_combat: bool,
         obstacles: &WorldObstacles,
     ) -> bool {
-        if body.is_dead() || !in_view((self.eye, self.far), monster, feet, obstacles) {
+        if !obstacles.clear(self.eye, monster.eye(feet)) {
             return false;
         }
         let angle = if shadow_hound {
@@ -78,8 +111,7 @@ impl View {
         } else {
             self.forward.with_y(0.0).angle_between((feet - self.eye).with_y(0.0))
         };
-        let concealment = if in_combat { 0 } else { camouflage.map_or(0, |c| u32::from(c.0)) };
-        let gap = party_distance(self.eye, monster, feet);
+        let concealment = if in_combat { 0 } else { u32::from(camouflage) };
         let level = level.0 as i32;
         members.any(|(profile, conditions, attributes, skills)| {
             notices(&Noticing {

@@ -58,7 +58,11 @@ impl ActorPoseItem<'_, '_> {
 /// The level rotation that looks from `here` toward `toward`, if they are
 /// apart.
 pub fn facing(here: Vec3, toward: Vec3) -> Option<Quat> {
-    let delta = (toward - here).with_y(0.0);
+    facing_delta(toward - here)
+}
+
+pub(crate) fn facing_delta(delta: Vec3) -> Option<Quat> {
+    let delta = delta.with_y(0.0);
     (delta.length_squared() > 0.0001)
         .then(|| Quat::from_rotation_y(crate::game::party::body::yaw_toward(delta)))
 }
@@ -88,8 +92,7 @@ impl Plugin for WorldPlugin {
             .init_resource::<search::Search>()
             .add_message::<triggers::TriggerEffect>()
             .add_message::<interaction::LockNews>()
-            .add_message::<items::TakeItem>()
-            .add_message::<items::DropHeld>()
+            .add_message::<items::ItemGesture>()
             .add_message::<population::Birth>()
             .add_observer(crate::game::automap::commit_note)
             .add_plugins((interaction::plugin, encounters::plugin, triggers::plugin))
@@ -110,10 +113,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     level::activate_level.in_set(GameplaySet::LevelActivation),
-                    (items::take_items, items::drop_held)
-                        .chain()
-                        .after(GameplaySet::Bodies)
-                        .before(GameplaySet::Combat),
+                    items::handle_gestures.after(GameplaySet::Bodies).before(GameplaySet::Combat),
                     population::give_birth.run_if(level::level_active).before(GameplaySet::Combat),
                     population::come.run_if(level::level_active).before(GameplaySet::Combat),
                     search::toggle_search.run_if(level::level_active).after(level::activate_level),
@@ -129,7 +129,6 @@ impl Plugin for WorldPlugin {
             .add_systems(FixedUpdate, search::search_pulse.run_if(level::level_active))
             .add_observer(bidden::begin)
             .add_observer(bidden::jump)
-            .add_observer(bidden::played)
             .add_observer(noise::hear)
             .add_observer(noise::spells_are_heard)
             .add_observer(noise::fights_are_heard)

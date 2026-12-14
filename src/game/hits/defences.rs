@@ -73,7 +73,7 @@ pub fn resist(rng: &mut GameRng, amount: u32, resistance: i32, level: u32, again
 /// The rounds a cure takes off a timed condition: `power²`, boosted.
 pub fn cure_rounds(strength: Strength) -> u32 {
     let per = strength.power.pow(2);
-    per + per * strength.boost / 100
+    crate::game::magic::power::boosted(per, strength.boost)
 }
 
 /// What a cure did to what ails a victim.
@@ -89,21 +89,20 @@ pub fn cure(
     outright: bool,
 ) -> Option<Condition> {
     let per = cure_rounds(strength);
+    if cured.contains(&Condition::Poisoned) {
+        conditions.weaken_poison(per, rng);
+    }
     let mut first = None;
     for &condition in cured {
-        let Some(lasting) = conditions.lasting(condition) else { continue };
-        match lasting {
-            _ if outright => {}
-            Lasting::Rounds(left) if left <= per => {}
-            Lasting::Rounds(left) => {
-                conditions.shorten(condition, left - per);
-                continue;
-            }
-            Lasting::Indefinite if rng.below(100) < strength.power * 15 => {}
-            Lasting::Indefinite => continue,
+        if conditions.change_lasting(condition, |lasting| match lasting {
+            _ if outright => None,
+            Lasting::Rounds(left) if left <= per => None,
+            Lasting::Rounds(left) => Some(Lasting::Rounds(left - per)),
+            Lasting::Indefinite if rng.below(100) < strength.power * 15 => None,
+            Lasting::Indefinite => Some(lasting),
+        }) {
+            first.get_or_insert(condition);
         }
-        conditions.lift(condition);
-        first.get_or_insert(condition);
     }
     first
 }
@@ -171,18 +170,17 @@ pub fn defend(
         Some(condition) => immune.contains(&condition),
         None => matches!(row.kind, K::Slay) && death_immune,
     };
+    let resistance = realm.map(|realm| resistances.realms[realm]);
     let mut saved = false;
-    if !resisted && let (Some(save), Some(realm)) = (row.save, realm) {
-        let resistance = resistances.realms[realm];
+    if !resisted && let (Some(save), Some(resistance)) = (row.save, resistance) {
         let chance = condition_chance(level, resistance, against, save);
         resisted = save_roll(rng, difficulty.scale(chance, stance));
         saved = resisted;
     }
     if !resisted
         && row.roll.is_some()
-        && let Some(realm) = realm
+        && let Some(resistance) = resistance
     {
-        let resistance = resistances.realms[realm];
         magnitude = resist(rng, magnitude, resistance, level, against);
         resisted = magnitude == 0;
     }
@@ -191,7 +189,7 @@ pub fn defend(
         && row.save.is_some()
         && let Some(condition) = affliction
     {
-        resisted = resistances.wards.contains(&condition);
+        resisted = resistances.wards.contains(condition);
     }
     if resisted { Defended::Resisted { saved } } else { Defended::Through(magnitude) }
 }
@@ -321,7 +319,7 @@ mod tests {
     /// even if no realm gave a save; one that allows no save is not.
     #[test]
     fn a_ward_resists_an_affliction_that_allows_a_save() {
-        let warded = Resistances { wards: vec![Condition::Poisoned], ..Default::default() };
+        let warded = Resistances { wards: Condition::Poisoned.into(), ..Default::default() };
         let allows = EffectSpec { save: Some(6), ..row(poison()) };
         assert_eq!(
             defended(&allows, 5, WEAK, (false, &warded, (&[], false)), 0),

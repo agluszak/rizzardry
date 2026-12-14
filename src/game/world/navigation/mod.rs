@@ -144,12 +144,11 @@ pub fn float_height(speed: f32) -> f32 {
 /// the level has navmeshes, its Landmass agent.
 pub fn insert_walker(
     entity: &mut EntityCommands,
-    (feet, yaw): (Vec3, f32),
+    (position, rotation, float_height): (Vec3, Quat, f32),
     (radius, speed): (f32, f32),
     navigation: &LevelNavigation,
     configs: &mut Assets<WalkerMotionConfig>,
 ) {
-    let float_height = float_height(speed);
     let config = configs.add(WalkerMotionConfig {
         basis: bevy_tnua::builtins::TnuaBuiltinWalkConfig {
             speed,
@@ -160,8 +159,8 @@ pub fn insert_walker(
     });
     entity.insert((
         RigidBody::Dynamic,
-        Position(feet + Vec3::Y * float_height),
-        Rotation(Quat::from_rotation_y(yaw)),
+        Position(position),
+        Rotation(rotation),
         Collider::cylinder(radius, 2.0 * HALF_HEIGHT),
         LockedAxes::ROTATION_LOCKED,
         TnuaController::<WalkerMotion>::default(),
@@ -170,7 +169,7 @@ pub fn insert_walker(
             SENSOR_RADIUS.min(radius),
             0.0,
         )),
-        Walker { speed, float_height },
+        Walker { speed },
         AgentTarget3d::None,
         Velocity3d::default(),
     ));
@@ -196,14 +195,19 @@ pub fn insert_walker(
 #[derive(Component, Debug)]
 pub struct Walker {
     pub speed: f32,
+}
+
+impl Walker {
     /// How far the body's origin floats above its feet.
-    pub float_height: f32,
+    pub fn float_height(&self) -> f32 {
+        float_height(self.speed)
+    }
 }
 
 /// Where the feet of something at `origin` are: under a walker's floating
 /// body, else at its origin.
 pub fn feet(origin: Vec3, walker: Option<&Walker>) -> Vec3 {
-    origin - Vec3::Y * walker.map_or(0.0, |w| w.float_height)
+    origin - Vec3::Y * walker.map_or(0.0, Walker::float_height)
 }
 
 /// Install a level's navigation under its root, as part of its activation:
@@ -280,14 +284,18 @@ fn track_party_character(
     mut characters: Query<&mut Velocity3d, With<PartyCharacter>>,
 ) {
     for mut tracked in &mut characters {
-        tracked.velocity = velocity.0;
+        if tracked.velocity != velocity.0 {
+            tracked.velocity = velocity.0;
+        }
     }
 }
 
 /// Feed each walker's physical velocity back to Landmass.
 fn sync_walker_velocity(mut walkers: Query<(&LinearVelocity, &mut Velocity3d), With<Walker>>) {
     for (linear, mut velocity) in &mut walkers {
-        velocity.velocity = linear.0;
+        if velocity.velocity != linear.0 {
+            velocity.velocity = linear.0;
+        }
     }
 }
 

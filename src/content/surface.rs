@@ -39,15 +39,18 @@ impl TextureFrames {
         if count == 0 {
             return 0;
         }
-        let steps = (seconds.max(0.0) * self.frames_per_second) as usize;
         let start = self.start_frame.min(count - 1);
+        if self.playback == Playback::Manual {
+            return start;
+        }
+        let frame = start + (seconds.max(0.0) * self.frames_per_second) as usize;
         match self.playback {
             Playback::Manual => start,
-            Playback::Loop => (start + steps) % count,
-            Playback::Once => (start + steps).min(count - 1),
+            Playback::Loop => frame % count,
+            Playback::Once => frame.min(count - 1),
             Playback::PingPong => {
-                let step = (start + steps) % count;
-                if ((start + steps) / count).is_multiple_of(2) { step } else { count - 1 - step }
+                let step = frame % count;
+                if (frame / count).is_multiple_of(2) { step } else { count - 1 - step }
             }
         }
     }

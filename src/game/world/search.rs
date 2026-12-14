@@ -164,10 +164,10 @@ pub fn search_pulse(
         ((&Traits, &Identity), &crate::game::actors::Attributes, &crate::game::actors::Skills),
         With<crate::game::actors::CanAct>,
     >,
-    hidden: Query<(Entity, &Transform), (With<Lying>, With<Hidden>)>,
+    hidden: Query<(Entity, super::ActorPose), (With<Lying>, With<Hidden>)>,
     items: Items,
     obstacles: WorldObstacles,
-    content: If<Res<crate::game::data::Catalogs>>,
+    _content: If<Res<crate::game::data::Catalogs>>,
     mut news: MessageWriter<SearchNews>,
     mut commands: Commands,
 ) {
@@ -180,23 +180,24 @@ pub fn search_pulse(
     let (the_party, position, body, movement, roster) = *party;
     let (from, forward) = (PartyBody::eye(position), body.forward());
     let running = movement.running;
+    let detects = laid.reveals(the_party);
     let mut best: Option<(u32, &Identity)> = None;
     for ((traits, member), attributes, skills) in members.iter_many(roster.iter()).matched() {
         let score = search_score(traits, skills, attributes, search.requested, running);
         if score > best.map_or(0, |b| b.0) {
             best = Some((score, member));
         }
-        if laid.bonus(the_party).reveals && !(best.is_some() && rng.below(2) == 0) {
+        if detects && !(best.is_some() && rng.below(2) == 0) {
             best = Some((100, member));
         }
     }
     let Some((score, searcher)) = best else { return };
-    let catalog = &content.items;
+    let reach = SEARCH_RADIUS.min(score as f32 * RANGE_PER_POINT);
     for (target, at) in &hidden {
-        let to = at.translation;
-        let distance = from.distance(to);
-        let ahead = (to - from).with_y(0.0).dot(forward) > 0.0;
-        if distance >= SEARCH_RADIUS || distance >= score as f32 * RANGE_PER_POINT || !ahead {
+        let to = at.translation();
+        let delta = to - from;
+        let ahead = delta.with_y(0.0).dot(forward) > 0.0;
+        if !ahead || delta.length() >= reach {
             continue;
         }
         if !obstacles.clear(from, to) {
@@ -206,7 +207,7 @@ pub fn search_pulse(
         news.write(SearchNews::Spotted {
             target,
             member: searcher.name.clone(),
-            item: items.name(target, catalog, false).unwrap_or_default(),
+            item: items.name(target, false).unwrap_or_default(),
         });
     }
 }

@@ -8,6 +8,7 @@
 //! from has changed, and the markers below come and go. Rules filter on the markers, and react to their coming
 //! and going.
 
+use super::mark;
 use bevy::prelude::*;
 
 use super::figures;
@@ -22,15 +23,6 @@ pub struct Placed {
     placed: Or<(With<PartyMember>, With<LevelOwned>)>,
 }
 
-/// In its right mind: able to look, keep watch or identify (retail
-/// `highest_condition < INSANE`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Lucid;
-
-/// Able to guard a fellow (retail bodyguards, `highest_condition < BLIND`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct CanGuard;
-
 /// Able to act outside a combat round, such as to search, trade or rest
 /// (retail `highest_condition < TURNCOAT`).
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -40,11 +32,6 @@ pub struct CanAct;
 /// `highest_condition < ASLEEP`).
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct CanFight;
-
-/// Alive and not taken away (retail `highest_condition < DEAD`): time
-/// passes for it.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Present;
 
 /// The schedule that settles what follows from a body's numbers and what
 /// it is made from, in order. [`settle`] runs it before the frame's rules
@@ -68,20 +55,17 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Settle,
         (
-            settle_exhaustion,
-            notice_the_fallen,
-            notice_the_raised,
+            settle_vitals,
             crate::game::items::weigh.run_if(not(resource_exists::<crate::game::combat::Battle>)),
             figures::follow_calling,
-            crate::game::magic::castable::repertoire,
             (figures::attributes, figures::usable_skills),
-            (crate::game::characters::draft::reseed, crate::game::characters::draft::give_back),
+            crate::game::characters::draft::revise_training,
             figures::skills,
             figures::spell_points,
             figures::maxima,
-            (figures::resistances, figures::reduction, figures::mending),
+            figures::defenses,
             figures::initiative,
-            (judge, super::time::tend, super::time::let_go),
+            (judge, super::time::let_go),
         )
             .chain()
             .in_set(Written),
@@ -118,77 +102,44 @@ fn woken_anew(
     });
 }
 
-/// Spent stamina knocks a body out. The exhausted wake above 9.
-fn settle_exhaustion(mut bodies: Query<(&Vitals, &mut Conditions), (Changed<Vitals>, Placed)>) {
-    for (vitals, mut conditions) in &mut bodies {
+/// Settle the two consequences of a change to the body's pools: stamina
+/// controls exhaustion, and crossing zero health is a fall or a revival.
+fn settle_vitals(
+    mut bodies: Query<(Entity, &Vitals, &mut Conditions, Has<Dead>), (Changed<Vitals>, Placed)>,
+    mut commands: Commands,
+) {
+    for (body, vitals, mut conditions, dead) in &mut bodies {
         let spent = vitals.stamina.max > 0 && vitals.stamina.current == 0;
         if spent && !vitals.is_dead() && !conditions.exhausted() {
             conditions.exhaust();
         } else if conditions.exhausted() && vitals.stamina.current > COMES_ROUND_ABOVE {
             conditions.lift(Condition::Unconscious);
         }
-    }
-}
-
-/// A body whose health has run out has fallen.
-fn notice_the_fallen(
-    bodies: Query<(Entity, &Vitals), (Changed<Vitals>, Without<Dead>, Placed)>,
-    mut commands: Commands,
-) {
-    for (body, vitals) in &bodies {
-        if vitals.is_dead() {
-            commands.trigger(Fell { body });
-        }
-    }
-}
-
-/// One of the dead with health again is dead no longer.
-fn notice_the_raised(
-    bodies: Query<(Entity, &Vitals), (Changed<Vitals>, With<Dead>, Placed)>,
-    mut commands: Commands,
-) {
-    for (body, vitals) in &bodies {
-        if !vitals.is_dead() {
-            commands.entity(body).remove::<Dead>();
+        match (vitals.is_dead(), dead) {
+            (true, false) => commands.trigger(Fell { body }),
+            (false, true) => {
+                commands.entity(body).remove::<Dead>();
+            }
+            _ => {}
         }
     }
 }
 
 /// What a body is fit for follows the worst that ails it, and its life.
-#[allow(clippy::type_complexity)]
 fn judge(
     bodies: Query<
-        (
-            Entity,
-            &Vitals,
-            &Conditions,
-            (Has<Lucid>, Has<CanGuard>, Has<CanAct>, Has<CanFight>, Has<Present>),
-        ),
+        (Entity, &Vitals, &Conditions, Has<CanAct>, Has<CanFight>),
         (Or<(Changed<Vitals>, Changed<Conditions>)>, Placed),
     >,
     mut commands: Commands,
 ) {
-    for (body, vitals, conditions, (lucid, guards, acts, fights, present)) in &bodies {
-        let fit = |below| !vitals.is_dead() && conditions.below(below);
+    for (body, vitals, conditions, acts, fights) in &bodies {
+        let worst = conditions.worst();
+        let alive = !vitals.is_dead();
+        let fit = |below| alive && worst.is_none_or(|worst| worst < below);
         let mut body = commands.entity(body);
-        mark::<Lucid>(&mut body, lucid, fit(Condition::Insane));
-        mark::<CanGuard>(&mut body, guards, fit(Condition::Blind));
         mark::<CanAct>(&mut body, acts, fit(Condition::Turncoat));
         mark::<CanFight>(&mut body, fights, fit(Condition::Asleep));
-        mark::<Present>(&mut body, present, fit(Condition::Missing));
-    }
-}
-
-/// The marker is on the body exactly while it should be.
-pub(super) fn mark<M: Component + Default>(body: &mut EntityCommands, has: bool, should: bool) {
-    match (has, should) {
-        (false, true) => {
-            body.insert(M::default());
-        }
-        (true, false) => {
-            body.remove::<M>();
-        }
-        _ => {}
     }
 }
 

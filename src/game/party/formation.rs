@@ -31,16 +31,19 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seat {
+    member: Entity,
+    facing: Row,
+}
+
 /// Who sits where, by member entity: three seats a row.
 #[derive(Component, Debug, Default, Clone, PartialEq)]
 pub struct Formation {
-    seats: EnumMap<Row, [Option<Entity>; 3]>,
+    seats: EnumMap<Row, [Option<Seat>; 3]>,
     /// The row each dead member held, to return to when raised (retail
     /// `bOldQuadrant`).
     vacated: EntityHashMap<Row>,
-    /// The sides members turned to face, away from their row's (retail
-    /// `positions[].facing`).
-    turned: EntityHashMap<Row>,
 }
 
 impl Formation {
@@ -57,7 +60,10 @@ impl Formation {
     /// Where a member sits: its row and seat (0-2).
     pub fn place_of(&self, member: Entity) -> Option<(Row, usize)> {
         self.seats.iter().find_map(|(row, seats)| {
-            seats.iter().position(|&s| s == Some(member)).map(|seat| (row, seat))
+            seats
+                .iter()
+                .position(|seat| seat.is_some_and(|s| s.member == member))
+                .map(|seat| (row, seat))
         })
     }
 
@@ -67,6 +73,10 @@ impl Formation {
         if self.row_of(member).is_some() {
             return;
         }
+        self.seat_without_place(member);
+    }
+
+    fn seat_without_place(&mut self, member: Entity) {
         for row in [Row::Front, Row::Center, Row::Rear] {
             if self.seat_in(row, member) {
                 return;
@@ -80,17 +90,18 @@ impl Formation {
     /// the lead seat again.
     fn seat_in(&mut self, row: Row, member: Entity) -> bool {
         // A new seat faces its row's side.
-        self.turned.remove(&member);
+        let occupant =
+            Some(Seat { member, facing: if row == Row::Center { Row::Front } else { row } });
         let seats = &mut self.seats[row];
         match seats.iter().flatten().count() {
-            0 => seats[0] = Some(member),
+            0 => seats[0] = occupant,
             1 if seats[0].is_some() => {
                 seats[1] = seats[0].take();
-                seats[2] = Some(member);
+                seats[2] = occupant;
             }
             3 => return false,
             _ => match seats.iter_mut().find(|s| s.is_none()) {
-                Some(free) => *free = Some(member),
+                Some(free) => *free = occupant,
                 None => return false,
             },
         }
@@ -100,7 +111,6 @@ impl Formation {
     /// A member leaves the formation for good.
     pub fn unseat(&mut self, member: Entity) {
         self.vacated.remove(&member);
-        self.turned.remove(&member);
         self.take_seat(member);
     }
 
@@ -115,50 +125,49 @@ impl Formation {
     /// place and remembers its row; back, they return to that row when it
     /// has room, or are seated like a joiner.
     pub fn update_seat(&mut self, member: Entity, away: bool) {
-        if away {
-            if let Some(row) = self.take_seat(member) {
-                self.vacated.insert(member, row);
-            }
+        let seat = self.place_of(member);
+        if seat.is_some() == !away {
             return;
         }
-        if self.row_of(member).is_some() {
-            return;
-        }
-        let returned = self.vacated.remove(&member).is_some_and(|row| self.seat_in(row, member));
-        if !returned {
-            self.seat(member);
+        self.update_seat_at(member, seat);
+    }
+
+    fn update_seat_at(&mut self, member: Entity, seat: Option<(Row, usize)>) {
+        if let Some((row, seat)) = seat {
+            self.seats[row][seat] = None;
+            self.vacated.insert(member, row);
+        } else if !self.vacated.remove(&member).is_some_and(|row| self.seat_in(row, member)) {
+            self.seat_without_place(member);
         }
     }
 
     /// The side a member faces: their row's, the center facing front,
     /// unless they turned (retail `SetFormationPosition`).
     pub fn facing(&self, member: Entity) -> Option<Row> {
-        let row = self.row_of(member)?;
-        Some(self.turned.get(&member).copied().unwrap_or(match row {
-            Row::Center => Row::Front,
-            side => side,
-        }))
+        let (row, seat) = self.place_of(member)?;
+        self.seats[row][seat].map(|seat| seat.facing)
     }
 
     /// Turn a member toward a side (retail `TurnCharacterTowardMonster`).
     pub fn turn(&mut self, member: Entity, side: Row) {
-        if self.row_of(member).is_some() {
-            self.turned.insert(member, side);
+        if let Some((row, seat)) = self.place_of(member)
+            && let Some(occupant) = &mut self.seats[row][seat]
+        {
+            occupant.facing = side;
         }
     }
 
     /// Whether the center rank stands between two members on opposite
     /// sides, so a touch-range blow cannot pass (retail `FrontRankScreens`).
     pub fn screens(&self, from: Entity, to: Entity) -> bool {
-        match (self.row_of(from), self.row_of(to)) {
-            (Some(from), Some(to)) => {
-                from != to
-                    && from != Row::Center
-                    && from.opposite() == Some(to)
-                    && self.occupied(Row::Center)
-            }
-            _ => false,
-        }
+        self.row_of(from).zip(self.row_of(to)).is_some_and(|(from, to)| self.screens_rows(from, to))
+    }
+
+    pub(crate) fn screens_rows(&self, from: Row, to: Row) -> bool {
+        from != to
+            && from != Row::Center
+            && from.opposite() == Some(to)
+            && self.occupied(Row::Center)
     }
 
     /// How many occupied rows stand between a member and a monster in
@@ -166,7 +175,10 @@ impl Formation {
     /// the monster's row is occupied; for the row opposite it, one more when
     /// that row or the center screens.
     pub fn rows_between(&self, member: Entity, quadrant: Row) -> u32 {
-        let Some(row) = self.row_of(member) else { return 0 };
+        self.row_of(member).map_or(0, |row| self.rows_between_rows(row, quadrant))
+    }
+
+    fn rows_between_rows(&self, row: Row, quadrant: Row) -> u32 {
         if row == quadrant {
             return 0;
         }
@@ -182,17 +194,18 @@ impl Formation {
     /// reach a step, past touch to none; long and extreme reach are not
     /// shortened.
     pub fn reach(&self, member: Entity, quadrant: Row, reach: Reach) -> Option<Reach> {
+        self.row_of(member).map_or(Some(reach), |row| self.reach_from(row, quadrant, reach))
+    }
+
+    pub(crate) fn reach_from(&self, row: Row, quadrant: Row, reach: Reach) -> Option<Reach> {
         if reach >= Reach::Long {
             return Some(reach);
         }
-        let mut reach = Some(reach);
-        for _ in 0..self.rows_between(member, quadrant) {
-            reach = match reach {
-                Some(Reach::Short) => Some(Reach::Touch),
-                _ => None,
-            };
+        match (self.rows_between_rows(row, quadrant), reach) {
+            (0, _) => Some(reach),
+            (1, Reach::Short) => Some(Reach::Touch),
+            _ => None,
         }
-        reach
     }
 }
 
@@ -214,7 +227,6 @@ pub fn quadrant(from: Vec3, yaw: f32, to: Vec3) -> Row {
 /// A member's seat follows what they are fit for: the dead, the missing
 /// and those their conditions keep from their place give it up, and take it
 /// back when they can stand in it again.
-#[allow(clippy::type_complexity)]
 pub fn keep_seat(
     members: Query<
         (
@@ -240,8 +252,9 @@ pub fn keep_seat(
         let Ok(mut formation) = formations.get_mut(member.0) else { continue };
         // Only a seat that is to change is touched, so that the formation
         // is marked changed when it has.
-        if formation.row_of(entity).is_some() != stands {
-            formation.update_seat(entity, !stands);
+        let seat = formation.place_of(entity);
+        if seat.is_some() != stands {
+            formation.update_seat_at(entity, seat);
         }
     }
 }

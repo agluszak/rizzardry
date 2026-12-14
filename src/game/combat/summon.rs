@@ -15,7 +15,7 @@ use crate::game::world::hostility::{self, SetStance, Stance};
 use crate::game::world::level::{InPlay, PlayedLevel};
 use crate::game::world::navigation::{LevelNavigation, Walker, WalkerMotionConfig, feet};
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::{self, Monster, MonsterBodies, PopulationIds, Unborn};
+use crate::game::world::population::{self, Monster, MonsterBodies, Unborn};
 use crate::game::world::{ActorPose, STEP_HEIGHT};
 
 /// A summoning landing: a group of `species` comes for the summoner.
@@ -44,9 +44,9 @@ pub fn summon(
     battle: Single<Entity, With<Battle>>,
     party: Single<(&Position, &PartyBody)>,
     monsters: Query<(&Monster, ActorPose, Option<&Walker>, &Vitals)>,
-    ids: PopulationIds,
-    sides: Query<hostility::Allegiances>,
-    levels: Single<(Entity, &LevelNavigation, &mut Unborn, &MonsterBodies), With<InPlay>>,
+    sides: Query<hostility::StandingBody>,
+    allegiance: hostility::Sides,
+    levels: Single<(Entity, &LevelNavigation, &MonsterBodies), With<InPlay>>,
     level: PlayedLevel,
     obstacles: WorldObstacles,
     definitions: Res<Assets<MonsterBody>>,
@@ -59,21 +59,19 @@ pub fn summon(
     let Some(far) = level.view_distance() else { return };
     let species = &content.species;
     let (party_at, party_body) = *party;
-    let (root, navigation, mut unborn, bodies) = levels.into_inner();
+    let (root, navigation, bodies) = levels.into_inner();
     let eye = PartyBody::eye(party_at);
-    let (next_location, authored) = ids.next(root, &unborn);
     let Summon { summoner, species: id } = *summon;
     let (caller, caller_at, caller_walker, _) = monsters.get(summoner).unwrap();
     let kind = &species[id];
     let definition = bodies.get(id, &definitions).expect("bodies load with the level");
     let count = rng.roll(kind.group_size);
-    let mut members =
-        population::roll_group(next_location, (id, count), (kind, definition), &mut rng);
+    let mut members = population::roll_group((id, count), (kind, definition), &mut rng);
     let count = members.len();
     if count == 0 {
         return;
     }
-    let stance = match sides.get(summoner).map(|standing| standing.stance()) {
+    let stance = match sides.get(summoner).map(|standing| standing.stance(&allegiance)) {
         Ok(Stance::Friendly) => Stance::Friendly,
         _ => Stance::Hostile,
     };
@@ -142,14 +140,18 @@ pub fn summon(
     }
     let set = Some(SetStance { stance, at: clock.ms });
     if kind.unborn {
-        unborn.0.extend(members.into_iter().map(|member| (authored, member)));
+        commands.spawn((
+            crate::game::world::identify::MonsterGroup::default(),
+            crate::game::world::level::LevelOwned(root),
+            Unborn(members),
+        ));
         return;
     }
     population::spawn_group(
         &mut commands,
         root,
         members,
-        (authored, set),
+        set,
         &content,
         (navigation, &mut configs),
         |member| {

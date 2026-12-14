@@ -20,11 +20,11 @@ use crate::game::magic::reach::Aim;
 use crate::game::party::body::{PartyBody, PartyMovement};
 use crate::game::party::roster;
 use crate::game::time::GameClock;
-use crate::game::world::hostility::{Side, Stance};
+use crate::game::world::hostility::Stance;
 use crate::game::world::identify::{GroupMember, Identified, MonsterGroup};
 use crate::game::world::level::Level;
 use crate::game::world::navigation::{Walker, WalkerMotionConfig};
-use crate::game::world::population::{ScaledBody, Worth};
+use crate::game::world::population::ScaledBody;
 use avian3d::prelude::Position;
 
 fn app() -> (App, Entity, Entity) {
@@ -56,6 +56,7 @@ fn app() -> (App, Entity, Entity) {
     let kind = Species {
         disposition: Disposition::Hostile,
         faction: crate::game::factions::UNALIGNED,
+        experience: 120,
         attacks_per_round: 1,
         swings_per_round: 1,
         combat_move_range: 2.0,
@@ -94,6 +95,16 @@ fn app() -> (App, Entity, Entity) {
     (app, party, member)
 }
 
+fn own_side(world: &mut World, actor: Entity) -> Stance {
+    use crate::game::world::hostility::{Allegiances, Sides};
+    use bevy::ecs::system::RunSystemOnce;
+    world
+        .run_system_once(move |actors: Query<Allegiances>, sides: Sides| {
+            sides.own(&actors.get(actor).unwrap())
+        })
+        .unwrap()
+}
+
 fn monster(world: &mut World, battle: Entity, distance: f32) -> Entity {
     let group = world.spawn(MonsterGroup::default()).id();
     monster_in(world, battle, distance, group)
@@ -105,18 +116,16 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
         .spawn((
             made,
             Monster {
-                location: 0,
+                placement: None,
                 species: 0,
-                body: ScaledBody { scale: 1.0, radius: 0.5, eye_height: 1.0, speed: 1.0 },
+                body: ScaledBody { scale: 1.0, radius: 0.5, eye_height: 1.0 },
             },
             Vitals::full(20, 100),
             crate::game::actors::Frame { health: 20, stamina: 100 },
-            Transform::from_xyz(0.0, 0.0, distance),
-            Side::new(Stance::Hostile),
-            Walker { speed: 1.0, float_height: 0.0 },
+            Transform::from_xyz(0.0, Walker { speed: 1.0 }.float_height(), distance),
+            Walker { speed: 1.0 },
             Combatant(battle),
             GroupMember(group),
-            Worth(120),
         ))
         .id();
     // An actor of the level being played, as every monster is.
@@ -127,7 +136,7 @@ fn monster_in(world: &mut World, battle: Entity, distance: f32, group: Entity) -
 }
 
 /// Lay a spell of power one on a bearer, for `turns`, absorbing `absorbs`.
-fn lay(world: &mut World, bearer: Entity, spell: SpellId, turns: u32, absorbs: u32) {
+fn lay(world: &mut World, bearer: Entity, spell: SpellId, turns: u32, absorbs: Option<u32>) {
     use bevy::ecs::system::RunSystemOnce;
     let laid = Enchantment { spell, power: 1, boost: 0 };
     world
@@ -146,14 +155,7 @@ fn is_laid(world: &mut World, bearer: Entity, spell: SpellId) -> bool {
 fn engage(world: &mut World) {
     use crate::game::combat::monster::sight;
     world.run_system_cached(sight::look).unwrap();
-    world.run_system_cached(sight::reinforce).unwrap();
-    world.run_system_cached(engage::turn_by_radius).unwrap();
-    world.run_system_cached(engage::come_in_provoked).unwrap();
-    match world.query_filtered::<(), With<Battle>>().iter(world).next() {
-        Some(()) => world.run_system_cached(engage::join).unwrap(),
-        None => world.run_system_cached(engage::look_to_open).unwrap(),
-    }
-    world.run_system_cached(engage::open_battle).unwrap();
+    engage::engage(world).unwrap();
 }
 
 fn refresh(world: &mut World) {
@@ -164,8 +166,25 @@ fn refresh(world: &mut World) {
 /// The fight's round is being played, at this moment.
 fn play(world: &mut World, fight: Entity, moment: u32) {
     let mut round = world.get_mut::<Round>(fight).unwrap();
-    round.playing = true;
-    round.moment = moment;
+    round.moment = Some(moment);
+}
+
+#[test]
+fn finishing_a_run_stops_movement_but_keeps_its_combat_effect_for_the_round() {
+    let (mut app, _, _) = app();
+    let world = app.world_mut();
+    let fight = world.spawn(Battle { party_pace: Some(PartyPace::Run), ..default() }).id();
+    let (): () = world.run_system_cached(turn::accept).unwrap();
+    let round = world.get::<Round>(fight).unwrap();
+    assert!(!round.party_moving());
+    assert!(round.party_runs_this_round());
+
+    world.run_system_cached(next_moment).unwrap();
+    assert!(world.get::<Round>(fight).unwrap().party_running());
+    world.trigger(PartyMoveEnds);
+    let round = world.get::<Round>(fight).unwrap();
+    assert!(!round.party_moving());
+    assert!(round.party_runs_this_round());
 }
 
 #[test]
@@ -179,23 +198,106 @@ fn an_ordered_melee_attack_lands_and_costs_stamina() {
     let foe = monster(world, fight, 0.3);
     refresh(world);
     play(world, fight, 10);
-    world.entity_mut(member).insert((Ordered(crate::game::party::Order::Attack), Combatant(fight)));
+    world.entity_mut(member).insert((
+        Ordered { action: crate::game::party::Order::Attack, spotting: 0 },
+        Combatant(fight),
+    ));
     let mut arms = world.get_mut::<Arms>(member).unwrap();
     let Arms::Hands(hands) = &mut *arms else { panic!("the member has hands") };
     let fist = &mut hands[WeaponSlot::Primary as usize];
     fist.rating = 1_000;
     fist.swings.most = 1;
-    fist.rolls.punch = Dice { count: 0, sides: 1, base: 6 };
+    fist.rolls.unarmed = Some((Dice { count: 0, sides: 1, base: 6 }, Dice::default()));
     let stamina = world.get::<Vitals>(member).unwrap().stamina.current;
-    world.trigger(action::Acts {
-        actor: member,
-        action: action::Attempt::Strike(action::Fights { waits: false, berserk: false }),
-    });
+    let () = world.run_system_cached_with(turn::take_turn, member).unwrap();
     world.flush();
     assert!(world.get::<Vitals>(foe).unwrap().health.current < 20);
     assert!(world.get::<Vitals>(member).unwrap().stamina.current < stamina);
     assert!(world.resource_mut::<Messages<CombatNews>>().drain().any(|news| {
         matches!(news, CombatNews::Result { attacker, target, hits: 1, damage } if attacker == member && target == foe && damage > 0)
+    }));
+}
+
+#[test]
+fn a_poisoned_blow_damages_then_poisons_only_a_surviving_target() {
+    use crate::content::items::{AttackEffect, AttackEffects};
+    use crate::game::characters::{Condition, Conditions};
+    use crate::game::hits::{
+        Effect,
+        definitions::{Blow, Rows},
+        effects::Strike,
+    };
+    use crate::game::magic::Strength;
+
+    let (mut app, _, _) = app();
+    let world = app.world_mut();
+    let fight = world.spawn(Battle::default()).id();
+    let survivor = monster(world, fight, 1.0);
+    let killed = monster(world, fight, 1.0);
+    let mut effects = AttackEffects { strength: 8, ..default() };
+    effects.chances[AttackEffect::Poison] = 100;
+    let hit = |world: &mut World, victim, damage| {
+        let strike = Strike::new(
+            Rows::Blow(Blow { damage, effects, by_monster: false }),
+            Strength { against: 100, ..default() },
+            None,
+        );
+        hits::strike_now(world, strike, victim).unwrap()
+    };
+
+    world.insert_resource(GameRng::seeded(5));
+    assert_eq!(
+        hit(world, survivor, 5),
+        [
+            Effect::Damaged { victim: survivor, amount: 5 },
+            Effect::Inflicted { victim: survivor, condition: Condition::Poisoned },
+        ],
+    );
+    assert_eq!(world.get::<Conditions>(survivor).unwrap().poison, 8);
+    assert_eq!(hit(world, killed, 20), [Effect::Damaged { victim: killed, amount: 20 }]);
+    assert!(!world.get::<Conditions>(killed).unwrap().has(Condition::Poisoned));
+}
+
+#[test]
+fn fallback_swaps_to_the_other_weapons_and_strikes_in_one_step() {
+    use crate::content::items::{EquipClass, ItemDefinition, ItemId};
+    use crate::game::inventory::EquipSlot;
+    use crate::game::items::{CarriedAt, CarriedBy, Item};
+
+    let (mut app, _, member) = app();
+    app.add_plugins((crate::game::items::plugin, crate::game::inventory::weapon_sets::plugin));
+    let world = app.world_mut();
+    let fight = world.spawn(Battle::default()).id();
+    let foe = monster(world, fight, 3.6);
+    world.resource_mut::<CombatSettings>().autoswap_weapons = true;
+    world.resource_mut::<Catalogs>().items.0.push(ItemDefinition {
+        id: ItemId(0),
+        class: EquipClass::ExtendedWeapon,
+        weapon_skill: Some(crate::content::characters::Skill::Polearm),
+        reach: Reach::Long,
+        attack_modes: AttackMode::Thrust.into(),
+        professions: enumset::EnumSet::all(),
+        races: enumset::EnumSet::all(),
+        genders: enumset::EnumSet::all(),
+        ..default()
+    });
+    let weapon = world
+        .spawn((
+            Item(ItemId(0)),
+            CarriedBy { member, at: CarriedAt::Worn(EquipSlot::AlternatePrimary) },
+        ))
+        .id();
+    refresh(world);
+    play(world, fight, 10);
+    world.entity_mut(member).insert((
+        Ordered { action: crate::game::party::Order::Attack, spotting: 0 },
+        Combatant(fight),
+    ));
+    let () = world.run_system_cached_with(turn::take_turn, member).unwrap();
+    world.flush();
+    assert_eq!(world.get::<CarriedBy>(weapon).unwrap().at, CarriedAt::Worn(EquipSlot::Primary));
+    assert!(world.resource_mut::<Messages<CombatNews>>().drain().any(|news| {
+        matches!(news, CombatNews::Attack { attacker, target, .. } if attacker == member && target == foe)
     }));
 }
 
@@ -207,7 +309,7 @@ fn final_cloud_pulse_settles_and_credits_the_kill_before_victory() {
     play(world, fight, 101);
     world.get_mut::<Round>(fight).unwrap().attacked = true;
     let actor = monster(world, fight, 3.0);
-    lay(world, actor, SpellId::FIRESTORM, 1, 0);
+    lay(world, actor, SpellId::FIRESTORM, 1, None);
     let before = world.get::<crate::game::characters::Experience>(member).unwrap().earned;
     world.run_schedule(FixedUpdate);
     assert!(world.get::<Vitals>(actor).unwrap().is_dead());
@@ -237,8 +339,8 @@ fn a_clouds_last_pulse_still_sees_the_targets_protection() {
     let fight = world.spawn(Battle::default()).id();
     play(world, fight, 101);
     let actor = monster(world, fight, 3.0);
-    lay(world, actor, SpellId::FIRESTORM, 1, 0);
-    lay(world, actor, SpellId::GUARDIAN_ANGEL, 1, 100);
+    lay(world, actor, SpellId::FIRESTORM, 1, None);
+    lay(world, actor, SpellId::GUARDIAN_ANGEL, 1, Some(100));
     world.run_schedule(FixedUpdate);
     assert_eq!(world.get::<Vitals>(actor).unwrap().health.current, 20);
     world.flush();
@@ -371,9 +473,8 @@ fn a_target_leaving_play_does_not_cancel_other_arrivals() {
 #[test]
 fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
     use crate::game::characters::{Condition, Lasting};
-    use crate::game::world::hostility::{Allegiance, Provocation, Stand};
+    use crate::game::world::hostility::{Provocation, Stand};
     use crate::game::world::level::LevelOwned;
-    use crate::game::world::population::{CastChance, Special, Temper};
     let (mut app, ..) = app();
     let world = app.world_mut();
     let level = world.query_filtered::<Entity, With<Level>>().single(world).unwrap();
@@ -383,15 +484,10 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
         let foe = monster(world, fight, 500.0);
         let group = world.get::<GroupMember>(foe).unwrap().0;
         world.entity_mut(group).insert(LevelOwned(level));
-        world.entity_mut(foe).remove::<Combatant>().insert((
-            Allegiance::of(&Species::default()),
-            Temper(default()),
-            Special(default()),
-            CastChance(0),
-        ));
+        world.entity_mut(foe).remove::<Combatant>();
         world.trigger(Stand { group, stance: Some(Stance::Neutral) });
         world.flush();
-        assert_eq!(world.get::<Side>(foe).unwrap().own(), Stance::Neutral);
+        assert_eq!(own_side(world, foe), Stance::Neutral);
         (foe, group)
     };
     // Under Turncoat, or dead, it provokes nobody.
@@ -402,13 +498,13 @@ fn a_provoked_neutral_group_stands_hostile_and_enters_the_fight() {
         .afflict(Condition::Turncoat, Lasting::Rounds(5));
     world.trigger(Provocation { monster: turned });
     world.flush();
-    assert_eq!(world.get::<Side>(turned).unwrap().own(), Stance::Neutral);
+    assert_eq!(own_side(world, turned), Stance::Neutral);
     engage(world);
     assert!(world.get::<Combatant>(turned).is_none());
     let (foe, _) = neutral(world);
     world.trigger(Provocation { monster: foe });
     world.flush();
-    assert_eq!(world.get::<Side>(foe).unwrap().own(), Stance::Hostile);
+    assert_eq!(own_side(world, foe), Stance::Hostile);
     // Engagement looks at it the same step: the provoked hostile group
     // enters, far off as it is, which nothing else brings it to do.
     engage(world);
@@ -604,7 +700,7 @@ fn a_drain_gives_back_what_a_guardian_angel_took() {
     let fight = world.spawn(Battle::default()).id();
     let foe = monster(world, fight, 3.0);
     refresh(world);
-    lay(world, foe, SpellId::GUARDIAN_ANGEL, 10, 100);
+    lay(world, foe, SpellId::GUARDIAN_ANGEL, 10, Some(100));
     world.get_mut::<Vitals>(member).unwrap().health.current = 1;
     let choice = spell_choice((SpellId::LIFESTEAL, 1, Aim::Body(foe)));
     cast_in(world, member, choice);
@@ -668,23 +764,18 @@ fn an_instruments_toll_is_scaled_like_other_fatigue() {
 /// A monster that casts, with its spells in its slots and a budget, of a
 /// kind that neither runs nor breathes.
 fn caster(world: &mut World, monster: Entity, spells: &[SpellId]) {
-    use crate::game::world::population::{CastChance, Special, SpellBudget, Temper};
-    let mut kind = Species::default();
+    use crate::game::world::population::SpellBudget;
+    let mut content = world.resource_mut::<Catalogs>();
+    let mut kind = content.species.0[0].clone();
+    kind.magic.chance = 100;
     for (slot, &spell) in kind.magic.spells.iter_mut().zip(spells) {
-        let mut catalog = std::mem::take(&mut world.resource_mut::<Catalogs>().spells.0);
-        catalog[spell.0 as usize].monsters_cast = true;
-        world.resource_mut::<Catalogs>().spells = SpellCatalog::new(catalog);
+        content.spells.0[spell.0 as usize].monsters_cast = true;
         *slot = Some(spell);
     }
-    let slots =
-        crate::game::combat::monster::slot::of_kind(&kind, &world.resource::<Catalogs>().spells);
-    world.entity_mut(monster).insert((
-        Temper(default()),
-        Special(default()),
-        CastChance(100),
-        SpellBudget(100),
-        slots,
-    ));
+    let species = content.species.0.len() as u32;
+    content.species.0.push(kind);
+    world.get_mut::<Monster>(monster).unwrap().species = species;
+    world.entity_mut(monster).insert(SpellBudget(100));
 }
 
 /// A group out of a fight, whose only way to reach the party is a spell,
@@ -708,11 +799,10 @@ fn a_group_whose_spell_reaches_the_party_opens_a_fight() {
         let foe = monster(world, fight, 15.0);
         let group = world.get::<GroupMember>(foe).unwrap().0;
         world.entity_mut(group).insert(LevelOwned(level));
-        world.entity_mut(foe).remove::<Combatant>().insert((
-            crate::game::world::hostility::Allegiance::of(&Species::default()),
-            Walker { speed: 0.0, float_height: 0.0 },
-        ));
-        world.get_mut::<Monster>(foe).unwrap().body.speed = 0.0;
+        world
+            .entity_mut(foe)
+            .remove::<Combatant>()
+            .insert((Walker { speed: 0.0 }, Transform::from_xyz(0.0, 0.0, 15.0)));
         caster(world, foe, spells);
         world.despawn(fight);
         refresh(world);
@@ -777,7 +867,7 @@ fn eye_for_an_eye_turns_a_monsters_spell_back_on_it() {
     let fight = world.spawn(Battle::default()).id();
     let caster = monster(world, fight, 3.0);
     refresh(world);
-    lay(world, member, SpellId::EYE_FOR_AN_EYE, 10, 0);
+    lay(world, member, SpellId::EYE_FOR_AN_EYE, 10, None);
     assert!(is_laid(world, member, SpellId::EYE_FOR_AN_EYE));
     self::caster(world, caster, &[SpellId::ENERGY_BLAST]);
     let castable = Source::Monster(SpellId::ENERGY_BLAST);
@@ -858,8 +948,8 @@ fn a_lure_holds_a_monster_failing_its_save_and_outside_a_fight_its_group() {
 #[test]
 fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     use crate::game::magic::pointcasts::SummonedBy;
-    use crate::game::world::hostility::Allegiances;
-    use crate::game::world::population::{MonsterBodies, Unborn};
+    use crate::game::world::hostility::{Sides, StandingBody};
+    use crate::game::world::population::MonsterBodies;
     let (mut app, _, member) = app();
     let world = app.world_mut();
     knows_spot_spell(world, member, SpellId::SUMMON_ELEMENTAL);
@@ -874,7 +964,6 @@ fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
     let level = world.query_filtered::<Entity, With<Level>>().single(world).unwrap();
     world.entity_mut(level).insert((
         bodies,
-        Unborn::default(),
         crate::game::world::triggers::LevelState::default(),
         crate::game::world::navigation::LevelNavigation::default(),
     ));
@@ -888,11 +977,19 @@ fn an_elemental_answers_in_a_fight_and_a_second_is_refused_while_it_stands() {
         "{news:?}"
     );
     refresh(world);
-    let mut summoned = world.query::<(Entity, &SummonedBy, &Combatant, Allegiances)>();
-    let answered: Vec<_> = summoned
-        .iter(world)
-        .map(|(elemental, by, fighting, standing)| (elemental, by.0, fighting.0, standing.stance()))
-        .collect();
+    use bevy::ecs::system::RunSystemOnce;
+    let answered = world
+        .run_system_once(
+            |summoned: Query<(Entity, &SummonedBy, &Combatant, StandingBody)>, sides: Sides| {
+                summoned
+                    .iter()
+                    .map(|(elemental, by, fighting, standing)| {
+                        (elemental, by.0, fighting.0, standing.stance(&sides))
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap();
     let [(_, by, fighting, stance)] = answered.as_slice() else { panic!("{answered:?}") };
     assert_eq!((*by, *fighting, *stance), (member, fight, Stance::Friendly));
     let news = cast_at_spot(world, member, SpellId::SUMMON_ELEMENTAL, at);

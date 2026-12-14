@@ -24,7 +24,7 @@ use bevy_enhanced_input::prelude::*;
 use enumset::EnumSet;
 
 use super::screen_art::{
-    BitmapText, Picture, absolute, centred, empty_hands, label, picture, rect, screen,
+    BitmapText, Picture, absolute, centred, hand_art, label, picture, rect, screen,
 };
 use crate::content::items::QuantityKind;
 use crate::content::ui::SpriteSheet;
@@ -39,47 +39,31 @@ use crate::game::party::roster::PartyRoster;
 use crate::presentation::retail_controls::FocusRing;
 use crate::presentation::screen::Screen;
 use crate::presentation::screen_art::GameStrings;
-use crate::presentation::screen_art::{show_sheet, visible_if};
+use crate::presentation::screen_art::{
+    format_text, set_text, show_retail_sheet, show_sheet, visible_if,
+};
 
 const CELL: Vec2 = Vec2::new(46.0, 54.0);
 /// Pool cells shown at once.
 const POOL_CELLS: usize = 8;
 
-/// Equipment cells on the paper doll, by equipment slot: position and size.
-fn equipment_cell(slot: EquipSlot) -> Rect {
-    let (x, y, width, height) = match slot {
-        EquipSlot::Head => (188.0, 176.0, 45.0, 57.0),
-        EquipSlot::Misc1 => (431.0, 198.0, 40.0, 40.0),
-        EquipSlot::Misc2 => (431.0, 241.0, 40.0, 40.0),
-        EquipSlot::Cloak => (376.0, 176.0, 38.0, 73.0),
-        EquipSlot::Torso => (134.0, 241.0, 57.0, 58.0),
-        EquipSlot::Hands => (387.0, 257.0, 35.0, 43.0),
-        EquipSlot::Primary => (158.0, 308.0, 34.0, 101.0),
-        EquipSlot::Secondary => (400.0, 308.0, 34.0, 72.0),
-        EquipSlot::AlternatePrimary => (121.0, 308.0, 34.0, 101.0),
-        EquipSlot::AlternateSecondary => (437.0, 308.0, 34.0, 72.0),
-        EquipSlot::Legs => (203.0, 359.0, 34.0, 77.0),
-        EquipSlot::Feet => (362.0, 378.0, 26.0, 58.0),
+/// Paper doll position, size, and first highlight frame, by equipment slot.
+fn equipment_art(slot: EquipSlot) -> (Rect, usize) {
+    let (x, y, width, height, rim) = match slot {
+        EquipSlot::Head => (188.0, 176.0, 45.0, 57.0, 0),
+        EquipSlot::Misc1 => (431.0, 198.0, 40.0, 40.0, 40),
+        EquipSlot::Misc2 => (431.0, 241.0, 40.0, 40.0, 36),
+        EquipSlot::Cloak => (376.0, 176.0, 38.0, 73.0, 44),
+        EquipSlot::Torso => (134.0, 241.0, 57.0, 58.0, 4),
+        EquipSlot::Hands => (387.0, 257.0, 35.0, 43.0, 32),
+        EquipSlot::Primary => (158.0, 308.0, 34.0, 101.0, 12),
+        EquipSlot::Secondary => (400.0, 308.0, 34.0, 72.0, 24),
+        EquipSlot::AlternatePrimary => (121.0, 308.0, 34.0, 101.0, 8),
+        EquipSlot::AlternateSecondary => (437.0, 308.0, 34.0, 72.0, 28),
+        EquipSlot::Legs => (203.0, 359.0, 34.0, 77.0, 16),
+        EquipSlot::Feet => (362.0, 378.0, 26.0, 58.0, 20),
     };
-    Rect::new(x, y, x + width, y + height)
-}
-
-/// The slot's highlight rim, its first frame in the highlights sheet.
-fn equipment_rim(slot: EquipSlot) -> usize {
-    match slot {
-        EquipSlot::Head => 0,
-        EquipSlot::Misc1 => 40,
-        EquipSlot::Misc2 => 36,
-        EquipSlot::Cloak => 44,
-        EquipSlot::Torso => 4,
-        EquipSlot::Hands => 32,
-        EquipSlot::Primary => 12,
-        EquipSlot::Secondary => 24,
-        EquipSlot::AlternatePrimary => 8,
-        EquipSlot::AlternateSecondary => 28,
-        EquipSlot::Legs => 16,
-        EquipSlot::Feet => 20,
-    }
+    (Rect::new(x, y, x + width, y + height), rim)
 }
 
 /// Where a backpack (left) or pool (right) cell is: two columns of four.
@@ -236,8 +220,8 @@ pub fn load_inventory_art(mut commands: Commands, assets: Res<AssetServer>) {
         bronze: load("fonts/palettebronze.sti"),
         red: load("fonts/palettered.sti"),
         leveling_bar: load("review/leveling_bar.sti"),
-        realms: ["fire", "water", "air", "earth", "mental", "divine"]
-            .map(|realm| load(&format!("spell casting/{realm}_realm.sti"))),
+        realms: crate::presentation::screen_art::REALM_ART
+            .map(|(name, ..)| crate::presentation::screen_art::realm_icon(&assets, name)),
         info_dialog: load("dialogs/popup_monsterinfo.sti"),
         info_buttons: load("dialogs/popup_confirmationbuttons.sti"),
     });
@@ -248,44 +232,9 @@ pub fn load_inventory_art(mut commands: Commands, assets: Res<AssetServer>) {
 #[derive(Component, Clone, Default)]
 pub struct InventoryRoot;
 
-/// I opens the screen while the party is in the world.
-#[derive(Component, Clone, Default)]
-pub struct InventoryKey;
-
-#[derive(InputAction)]
-#[action_output(bool)]
-struct OpenInventory;
-
 #[derive(InputAction)]
 #[action_output(bool)]
 struct CloseInventory;
-
-pub fn spawn_inventory_key(mut commands: Commands) {
-    commands.spawn_scene(bsn! {
-        InventoryKey
-        Actions<InventoryKey> [
-            Action::<OpenInventory>::new()
-            Bindings [ Binding(KeyCode::KeyI) ]
-        ]
-        ContextActivity::<InventoryKey>::INACTIVE
-        on(open_with_key)
-    });
-}
-
-/// The key is held by the same rule as the other world shortcuts, so a
-/// question or a focused control owns the keyboard instead.
-fn hold_inventory_key(
-    mut commands: Commands,
-    world_keys: super::main_screen::keys::WorldKeys,
-    keys: Query<(Entity, &ContextActivity<InventoryKey>)>,
-) {
-    let active = world_keys.active();
-    for (entity, activity) in &keys {
-        if **activity != active {
-            commands.entity(entity).insert(ContextActivity::<InventoryKey>::new(active));
-        }
-    }
-}
 
 /// The one acceptance rule for opening a member's review, however it was
 /// asked for: the party is in the world, entering no level, under no
@@ -301,6 +250,13 @@ pub(crate) struct OpenReview<'w, 's> {
 }
 
 impl OpenReview<'_, '_> {
+    /// Open the currently selected member's review.
+    pub(super) fn open_selected(&mut self) {
+        if let Some(member) = self.selected.member(&self.roster) {
+            self.open(member);
+        }
+    }
+
     /// Open `member`'s review; whether it opens.
     pub(crate) fn open(&mut self, member: Entity) -> bool {
         if *self.screen.get() != Screen::World
@@ -313,17 +269,6 @@ impl OpenReview<'_, '_> {
         self.selected.set_if_neq(super::main_screen::SelectedMember(Some(member)));
         self.next.set(Screen::Inventory);
         true
-    }
-}
-
-/// Retail opens the selected character.
-fn open_with_key(
-    _: On<Start<OpenInventory>>,
-    mut review: OpenReview,
-    roster: Single<&PartyRoster>,
-) {
-    if let Some(member) = review.selected.member(&roster) {
-        review.open(member);
     }
 }
 
@@ -398,7 +343,7 @@ fn statue(race: Race, gender: Gender) -> String {
 }
 
 /// A place an item can be clicked in or out of.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 enum Cell {
     /// A slot the member wears things in.
     Slot(EquipSlot),
@@ -418,69 +363,57 @@ impl Cell {
         }
     }
 
-    /// The item in the cell, if any.
-    fn item(
-        self,
-        held: &Items,
-        member: Entity,
-        party: Entity,
-        pool_start: usize,
-    ) -> Option<Entity> {
-        match self {
-            Self::Slot(slot) => held.worn(member, slot),
-            Self::Pack(slot) => held.pack(member)[slot],
-            Self::Pool(index) => held.pool(party).get(pool_start + index).copied(),
-        }
-    }
-
     /// Where the cell is and its size.
     fn area(self) -> Rect {
         match self {
-            Cell::Slot(slot) => equipment_cell(slot),
+            Cell::Slot(slot) => equipment_art(slot).0,
             Cell::Pack(i) => Rect::from_corners(grid(11.0, i), grid(11.0, i) + CELL),
             Cell::Pool(i) => Rect::from_corners(grid(512.0, i), grid(512.0, i) + CELL),
         }
     }
 }
 
-#[derive(Component)]
-struct ItemCell {
-    cell: Cell,
-}
-
 #[derive(Component, Clone, Copy)]
 enum CellPart {
-    Picture,
-    Count,
     Unusable,
     Unidentified,
     Rim,
 }
 
+#[derive(Component, Default, Clone)]
+struct CellImage;
+#[derive(Component, Default, Clone)]
+struct CellCount;
+
 /// A cell's count: a stack above one, charges or shots; `?` for charges
 /// not yet identified.
-fn count_label(held: &Items, item: Entity, kind: QuantityKind) -> Option<String> {
-    let count = held.charges(item).unwrap_or(held.units(item) as u16);
-    let identified = held.known(item).is_some_and(|known| known.identified);
+fn count_label(
+    known: crate::game::items::Known,
+    count: Option<u16>,
+    charges: Option<u16>,
+    kind: QuantityKind,
+) -> Option<Result<u16, &'static str>> {
+    let count = charges.or(count).unwrap_or(1);
     match kind {
         QuantityKind::None | QuantityKind::Unlabelled => None,
         QuantityKind::Stack if count <= 1 => None,
-        QuantityKind::Charges | QuantityKind::Uses if !identified => Some("?".to_owned()),
-        _ => Some(count.to_string()),
+        QuantityKind::Charges | QuantityKind::Uses if !known.identified => Some(Err("?")),
+        _ => Some(Ok(count)),
     }
 }
 
-#[derive(Clone, Copy)]
-enum HeaderPart {
-    Portrait,
-    Statue,
+#[derive(Component, Clone, Copy)]
+enum HeaderText {
     Name,
     Race,
     Profession,
     Level,
 }
-#[derive(Component)]
-struct HeaderDisplay(HeaderPart);
+#[derive(Component, Clone, Copy)]
+enum HeaderArt {
+    Portrait,
+    Statue,
+}
 #[derive(Component, Clone, Copy, PartialEq, Eq, FromTemplate)]
 struct InventoryMemberButton(Entity);
 #[derive(Component, Clone, Default)]
@@ -520,15 +453,15 @@ fn header(art: &InventoryArt) -> impl SceneList {
         .collect();
     bsn_list! {
         @rect(Vec2::ZERO, Vec2::ZERO, Color::NONE) MemberSelector Children [{empty}]
-        -- @picture(default(),0,Vec2::new(164.0,12.0)) template(|_|Ok(HeaderDisplay(HeaderPart::Portrait)))
+        -- @picture(default(),0,Vec2::new(164.0,12.0)) template(|_|Ok(HeaderArt::Portrait))
         -- @picture(art.corner.clone(),9,Vec2::new(164.0,12.0))
         -- @picture(art.left_plug.clone(),0,Vec2::new(165.0,14.0)) template(|_|Ok(HeaderCondition::Icon))
         -- @picture(art.condition_rim.clone(),0,Vec2::new(164.0,13.0)) template(|_|Ok(HeaderCondition::Rim)) Visibility::Hidden
         -- @picture(art.right_plug.clone(),0,Vec2::new(238.0,14.0))
-        -- @label(art.bold.clone(),Vec2::new(116.0,96.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Name)))
-        -- @label(art.font.clone(),Vec2::new(116.0,111.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Race)))
-        -- @label(art.font.clone(),Vec2::new(116.0,124.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Profession)))
-        -- @label(art.font.clone(),Vec2::new(116.0,137.0),186.0) template(|_|Ok(HeaderDisplay(HeaderPart::Level)))
+        -- @label(art.bold.clone(),Vec2::new(116.0,96.0),186.0) template(|_|Ok(HeaderText::Name))
+        -- @label(art.font.clone(),Vec2::new(116.0,111.0),186.0) template(|_|Ok(HeaderText::Race))
+        -- @label(art.font.clone(),Vec2::new(116.0,124.0),186.0) template(|_|Ok(HeaderText::Profession))
+        -- @label(art.font.clone(),Vec2::new(116.0,137.0),186.0) template(|_|Ok(HeaderText::Level))
         -- @picture(art.column.clone(),0,Vec2::new(129.0,11.0)) template(|_|Ok(HeaderHand::Background))
         -- @picture(default(),0,Vec2::new(133.0,34.0)) template(|_|Ok(HeaderHand::Hand(false)))
         -- @picture(default(),0,Vec2::new(133.0,58.0)) template(|_|Ok(HeaderHand::Hand(true)))
@@ -593,13 +526,14 @@ fn cell_controls(cell: Cell, art: &InventoryArt) -> impl Scene {
     };
     let grid = !matches!(cell, Cell::Slot(_));
     let fill = art.fill.clone();
+    let font = art.font.clone();
     let node = absolute(area.min, size + 1.0);
     let rim = match cell {
-        Cell::Slot(slot) => equipment_rim(slot) + 3,
+        Cell::Slot(slot) => equipment_art(slot).1 + 3,
         _ => 0,
     };
     bsn! {
-        node template(move |_|Ok(ItemCell{cell}))
+        node template(move |_|Ok(cell))
         UiButton TabIndex(0) Pickable::default()
         FocusRing
         on(click_cell)
@@ -611,9 +545,10 @@ fn cell_controls(cell: Cell, art: &InventoryArt) -> impl Scene {
             -- @picture(art.unusable.clone(),0,Vec2::ZERO)
             template(|_| Ok(CellPart::Unusable))
             -- @picture(default(),frame,at)
-            template(|_| Ok(CellPart::Picture))
-            -- @label(art.font.clone(),count_at,width)
-            template(|_| Ok(CellPart::Count))
+            CellImage
+            -- CellCount template(move |_| Ok(BitmapText {
+                font: font.clone(), at: count_at, width, justify: bevy::text::Justify::Right, ..default()
+            }))
             -- @picture(art.unidentified.clone(),0,Vec2::ZERO)
             template(|_| Ok(CellPart::Unidentified))
             -- @picture(art.highlights.clone(),rim,-Vec2::splat(2.0))
@@ -662,7 +597,7 @@ fn spawn_inventory_screen(
             {fixed}
             -- @label(art.bold.clone(),Vec2::new(12.0,174.0),93.0) template(|_|Ok(RetailLabel(0x92b)))
             -- @label(art.bold.clone(),Vec2::new(486.0,174.0),141.0) template(|_|Ok(RetailLabel(0x92c)))
-            -- @picture(default(),0,Vec2::new(194.0,165.0)) template(|_|Ok(HeaderDisplay(HeaderPart::Statue)))
+            -- @picture(default(),0,Vec2::new(194.0,165.0)) template(|_|Ok(HeaderArt::Statue))
             -- @label(art.font.clone(),Vec2::new(553.0,425.0),48.0) GoldLabel
             -- {cells}
         ]
@@ -778,21 +713,28 @@ fn draw_header_condition(
 fn draw_header_hands(
     screen: Single<&InventoryScreen>,
     assets: Res<AssetServer>,
-    content: If<Res<Catalogs>>,
-    members: Query<(&crate::game::characters::Birth, &crate::game::actors::Armour)>,
+    members: Query<(
+        &crate::game::characters::Birth,
+        &crate::game::actors::Armour,
+        &crate::game::actors::HitPlaces,
+    )>,
     held: Items,
     mut parts: Query<(&HeaderHand, &mut Visibility, Option<&mut Picture>, Option<&mut BitmapText>)>,
+    mut scratch: Local<String>,
 ) {
-    let catalog = &content.items;
-    let (birth, armour) = members.get(screen.member).unwrap();
-    let worn = |slot| held.worn(screen.member, slot);
-    let two_handed = worn(EquipSlot::Primary)
-        .and_then(|item| held.id(item))
-        .is_some_and(|id| catalog[id].two_handed);
+    let (birth, armour, places) = members.get(screen.member).unwrap();
+    let hands = [EquipSlot::Primary, EquipSlot::Secondary].map(|slot| {
+        let item = held.worn(screen.member, slot)?;
+        held.definition_and_count(item)
+    });
+    let two_handed = hands[0].is_some_and(|(definition, _)| definition.two_handed);
     for (part, mut visibility, picture, text) in &mut parts {
         let off = matches!(*part, HeaderHand::Hand(true) | HeaderHand::Count(true));
-        let item = worn(if off { EquipSlot::Secondary } else { EquipSlot::Primary });
+        let item = hands[usize::from(off)];
         visibility.set_if_neq(visible_if(!(off && two_handed)));
+        if off && two_handed {
+            continue;
+        }
         match (*part, picture, text) {
             (HeaderHand::Background, Some(mut picture), _) => {
                 picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(if two_handed {
@@ -802,30 +744,27 @@ fn draw_header_hands(
                 });
             }
             (HeaderHand::Hand(_), Some(mut picture), _) => {
-                let (path, frame, x) = match item.and_then(|e| held.id(e)) {
-                    Some(id) => (crate::content::paths::retail(&catalog[id].image), 2, 132.),
-                    None => (
-                        format!(
-                            "retail://data/main interface/{}.sti",
-                            empty_hands(birth.race)[usize::from(off)]
-                        ),
-                        0,
-                        133.,
-                    ),
+                let frame = if let Some((definition, _)) = item {
+                    show_retail_sheet(&mut picture, &assets, &definition.image);
+                    2
+                } else {
+                    let (path, frame) = hand_art(birth.race, off, None);
+                    show_sheet(&mut picture, &assets, path);
+                    frame
                 };
-                show_sheet(&mut picture, &assets, path);
+                let x = if frame == 0 { 133.0 } else { 132.0 };
                 picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(frame);
                 picture.reborrow().map_unchanged(|p| &mut p.at.x).set_if_neq(x);
             }
             (HeaderHand::Count(_), _, Some(mut text)) => {
-                let value =
-                    item.and_then(|e| held.count(e)).map_or_else(String::new, |n| n.to_string());
-                text.reborrow().map_unchanged(|text| &mut text.value).set_if_neq(value);
+                if let Some((_, Some(count))) = item {
+                    format_text(&mut text, &mut scratch, format_args!("{count}"));
+                } else {
+                    set_text(&mut text, "");
+                }
             }
             (HeaderHand::Armour, _, Some(mut text)) => {
-                text.reborrow()
-                    .map_unchanged(|text| &mut text.value)
-                    .set_if_neq(armour.average.to_string());
+                format_text(&mut text, &mut scratch, format_args!("{}", armour.average(places)));
             }
             _ => {}
         }
@@ -907,60 +846,52 @@ fn draw_header(
         &Vitals,
     )>,
     strings: GameStrings,
-    mut displays: Query<(&HeaderDisplay, Option<&mut Picture>, Option<&mut BitmapText>)>,
+    mut pictures: Query<(&HeaderArt, &mut Picture)>,
+    mut labels: Query<(&HeaderText, &mut BitmapText)>,
+    mut scratch: Local<String>,
 ) {
     let ((identity, birth, calling), vitals) = members.get(screen.member).unwrap();
-    for (display, picture, label) in &mut displays {
-        let mut source = None;
-        let mut value = None;
-        match display.0 {
-            HeaderPart::Portrait => {
-                let name = if vitals.is_dead() {
+    for (role, mut picture) in &mut pictures {
+        let path = match role {
+            HeaderArt::Portrait => crate::content::paths::portrait(
+                crate::content::paths::PortraitSize::Medium,
+                if vitals.is_dead() {
                     &super::screen_art::skull(birth.race)[1..]
                 } else {
                     &identity.portrait
-                };
-                source = Some(crate::content::paths::portrait(
-                    crate::content::paths::PortraitSize::Medium,
-                    name,
-                ));
-            }
-            HeaderPart::Statue => {
-                source = Some(crate::content::paths::sheet(&format!(
-                    "review/{}",
-                    statue(birth.race, birth.gender)
-                )));
-            }
-            HeaderPart::Name => value = Some(identity.name.clone()),
-            HeaderPart::Race => {
-                let gender = if birth.gender == Gender::Male { 0x2d1 } else { 0x2d2 };
-                let gender = strings.get(gender);
+                },
+            ),
+            HeaderArt::Statue => crate::content::paths::sheet(&format!(
+                "review/{}",
+                statue(birth.race, birth.gender)
+            )),
+        };
+        show_sheet(&mut picture, &assets, path);
+    }
+    for (role, mut label) in &mut labels {
+        match role {
+            HeaderText::Name => set_text(&mut label, &identity.name),
+            HeaderText::Race => {
+                use std::fmt::Write as _;
+                let gender = strings.get(if birth.gender == Gender::Male { 0x2d1 } else { 0x2d2 });
                 let race = strings.get(crate::content::ui::RACE_NAMES + birth.race as usize);
-                value = Some(format!("{gender} {race}").trim().to_owned());
+                scratch.clear();
+                write!(scratch, "{gender} {race}").expect("writing to a string");
+                set_text(&mut label, scratch.trim());
             }
-            HeaderPart::Profession => {
-                value = Some(
-                    strings
-                        .get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize)
-                        .to_owned(),
-                );
-            }
-            HeaderPart::Level => {
+            HeaderText::Profession => set_text(
+                &mut label,
+                strings.get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize),
+            ),
+            HeaderText::Level => {
                 let title = strings.get(profession_title(calling));
                 let level = strings.get(0x91a);
-                value = Some(format!("{level} {} ({title})", calling.level()));
+                format_text(
+                    &mut label,
+                    &mut scratch,
+                    format_args!("{level} {} ({title})", calling.level()),
+                );
             }
-        }
-        if let Some(mut picture) = picture
-            && let Some(path) = source
-        {
-            show_sheet(&mut picture, &assets, path);
-        }
-        if let Some(mut label) = label
-            && let Some(value) = value
-            && label.value != value
-        {
-            label.value = value;
         }
     }
 }
@@ -970,32 +901,28 @@ fn draw_retail_labels(
     mut labels: Query<(Ref<RetailLabel>, &mut BitmapText)>,
 ) {
     for (label, mut text) in &mut labels {
-        let value = strings.get(label.0);
-        if text.value != value {
-            text.value = value.to_owned();
-        }
+        set_text(&mut text, strings.get(label.0));
     }
 }
 
 fn draw_gold(
     party: Single<Ref<PartyInventory>>,
     mut labels: Query<(Ref<GoldLabel>, &mut BitmapText)>,
+    mut scratch: Local<String>,
 ) {
     if !party.is_changed() && !labels.iter().any(|(label, _)| label.is_added()) {
         return;
     }
-    let value = format_gold(party.gold);
+    scratch.clear();
+    format_gold(&mut scratch, u64::from(party.gold));
     for (_, mut label) in &mut labels {
-        if label.value != value {
-            label.value = value.clone();
-        }
+        set_text(&mut label, &scratch);
     }
 }
 
 fn draw_cells(
     screen: Single<&InventoryScreen>,
     assets: Res<AssetServer>,
-    content: If<Res<Catalogs>>,
     members: Query<(
         (&crate::game::characters::Calling, &crate::game::characters::Birth),
         &crate::game::actors::Attributes,
@@ -1004,66 +931,58 @@ fn draw_cells(
     party: Single<Entity, With<PartyRoster>>,
     held: Items,
     pool_scroll: Option<Single<&bevy::ui_widgets::SliderValue, With<pool_scroll::PoolScroll>>>,
-    cells: Query<(&ItemCell, &Children)>,
-    mut displays: Query<(
-        &CellPart,
-        &mut Visibility,
-        Option<&mut Picture>,
-        Option<&mut BitmapText>,
-    )>,
+    cells: Query<(&Cell, &Children)>,
+    mut icons: Query<
+        (&mut Picture, &mut Visibility),
+        (With<CellImage>, Without<CellCount>, Without<CellPart>),
+    >,
+    mut counts: Query<
+        (&mut BitmapText, &mut Visibility),
+        (With<CellCount>, Without<CellImage>, Without<CellPart>),
+    >,
+    mut decorations: Query<(&CellPart, &mut Visibility), (Without<CellImage>, Without<CellCount>)>,
+    mut scratch: Local<String>,
 ) {
-    let catalog = &content.items;
     let (users, attributes, skills) = members.get(screen.member).unwrap();
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
-    for (cell, children) in &cells {
-        let item = cell.cell.item(&held, screen.member, *party, pool_start);
-        let definition = item.and_then(|i| Some((i, &catalog[held.id(i)?])));
-        let grid = !matches!(cell.cell, Cell::Slot(_));
-        let count = definition.and_then(|(i, d)| count_label(&held, i, d.quantity));
+    let (pack, worn) = held.slots(screen.member);
+    let pool = held.pool(*party);
+    for (&cell, children) in &cells {
+        let item = match cell {
+            Cell::Pack(slot) => pack[slot],
+            Cell::Slot(slot) => worn[slot],
+            Cell::Pool(index) => pool.get(pool_start + index).copied(),
+        };
+        let details = item.and_then(|i| held.details(i));
+        let definition = details.map(|(definition, ..)| definition);
+        let grid = !matches!(cell, Cell::Slot(_));
+        let count = details
+            .and_then(|(d, known, count, charges)| count_label(known, count, charges, d.quantity));
         for child in children.iter() {
-            let Ok((part, mut visible, picture, label)) = displays.get_mut(child) else { continue };
-            let show = match *part {
-                CellPart::Picture => definition.is_some(),
-                CellPart::Count => count.is_some(),
-                CellPart::Unusable => {
-                    grid && definition.is_some_and(|(_, d)| !d.admits(users, attributes, skills))
-                }
-                CellPart::Unidentified => definition
-                    .is_some_and(|(i, _)| held.known(i).is_some_and(|known| !known.identified)),
-                CellPart::Rim => !grid && definition.is_some(),
-            };
-            visible.set_if_neq(visible_if(show));
-            match *part {
-                CellPart::Picture => {
-                    if let Some((_, definition)) = definition
-                        && let Some(mut picture) = picture
-                    {
-                        show_sheet(
-                            &mut picture,
-                            &assets,
-                            crate::content::paths::retail(&definition.image),
-                        );
-                        let at = picture.at;
-                        picture.set_if_neq(Picture {
-                            sheet: picture.sheet.clone(),
-                            frame: if grid { 0 } else { 1 },
-                            at,
-                            bounds: None,
-                        });
+            if let Ok((part, mut visible)) = decorations.get_mut(child) {
+                visible.set_if_neq(visible_if(match *part {
+                    CellPart::Unusable => {
+                        grid && definition.is_some_and(|d| !d.admits(users, attributes, skills))
                     }
-                }
-                CellPart::Count => {
-                    if let Some(mut label) = label {
-                        if label.justify != bevy::text::Justify::Right {
-                            label.justify = bevy::text::Justify::Right;
-                        }
-                        let value = count.as_deref().unwrap_or_default();
-                        if label.value != value {
-                            label.value = value.to_owned();
-                        }
+                    CellPart::Unidentified => {
+                        details.is_some_and(|(_, known, ..)| !known.identified)
                     }
+                    CellPart::Rim => !grid && definition.is_some(),
+                }));
+            } else if let Ok((mut icon, mut visible)) = icons.get_mut(child) {
+                visible.set_if_neq(visible_if(definition.is_some()));
+                if let Some(definition) = definition {
+                    show_retail_sheet(&mut icon, &assets, &definition.image);
                 }
-                _ => {}
+            } else if let Ok((mut label, mut visible)) = counts.get_mut(child) {
+                visible.set_if_neq(visible_if(count.is_some()));
+                match count {
+                    Some(Ok(count)) => {
+                        format_text(&mut label, &mut scratch, format_args!("{count}"))
+                    }
+                    Some(Err(unknown)) => set_text(&mut label, unknown),
+                    None => set_text(&mut label, ""),
+                }
             }
         }
     }
@@ -1075,7 +994,7 @@ fn draw_cells(
 /// Shift-clicking a single unit and manual reloading are not wired to UI yet.
 fn click_cell(
     click: On<Activate>,
-    cells: Query<&ItemCell>,
+    cells: Query<&Cell>,
     screen: Single<(&InventoryScreen, &mut ItemAction)>,
     party: Single<Entity, With<PartyRoster>>,
     held: Items,
@@ -1104,7 +1023,8 @@ fn click_cell(
     let pool_start = pool_scroll.as_ref().map_or(0, |value| value.0 as usize * 2);
     let (member, party) = (screen.member, *party);
     // An armed action takes the click; an empty cell disarms it.
-    let target = cell.cell.item(&held, member, party, pool_start);
+    let at = cell.place(member, pool_start);
+    let target = held.at(party, at);
     match *action {
         ItemAction::Identify => {
             if let Some(item) = target {
@@ -1124,7 +1044,7 @@ fn click_cell(
         }
         _ => {}
     }
-    commands.trigger(Swap(cell.cell.place(member, pool_start)));
+    commands.trigger(Swap(at));
     Ok(())
 }
 
@@ -1173,29 +1093,28 @@ pub fn follow_held(
     scale: Res<UiScale>,
     assets: Res<AssetServer>,
     sheets: Res<Assets<SpriteSheet>>,
-    content: If<Res<Catalogs>>,
+    _content: If<Res<Catalogs>>,
     mut picture: Single<(&mut ImageNode, &mut Node, &mut Visibility), With<HeldPicture>>,
-    mut loading: Local<Option<(String, Handle<SpriteSheet>)>>,
+    mut loading: Local<Option<(crate::content::items::ItemId, Handle<SpriteSheet>)>>,
 ) {
     let (image, node, visibility) = &mut *picture;
-    let catalog = &content.items;
-    let definition = held.held(*party).and_then(|item| held.id(item)).map(|id| &catalog[id]);
+    let item = held.held(*party).and_then(|item| held.definition(item));
     let cursor = pointers
         .iter()
         .find(|(id, _)| **id == PointerId::Mouse)
         .and_then(|(_, location)| location.location.as_ref())
         .map(|location| location.position);
-    let (Some(definition), Some(cursor)) = (definition, cursor) else {
+    let (Some(definition), Some(cursor)) = (item, cursor) else {
         visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    if loading.as_ref().is_none_or(|(path, _)| *path != definition.image) {
-        let handle = assets.load(crate::content::paths::retail(&definition.image));
-        *loading = Some((definition.image.clone(), handle));
+    if loading.as_ref().is_none_or(|(id, _)| *id != definition.id) {
+        *loading =
+            Some((definition.id, assets.load(crate::content::paths::retail(&definition.image))));
     }
-    let Some((_, handle)) = &*loading else { return };
+    let (_, sheet) = loading.as_ref().expect("held item image requested");
     let Some((picture, frame)) =
-        sheets.get(handle).and_then(|s| Some((s.images.first()?, s.frames.first()?)))
+        sheets.get(sheet).and_then(|s| Some((s.images.first()?, s.frames.first()?)))
     else {
         return;
     };
@@ -1213,16 +1132,9 @@ pub struct InventoryPlugin;
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(progression::plugin)
-            .add_input_context::<InventoryKey>()
             .add_input_context::<InventoryRoot>()
             .add_input_context::<info::InfoDialog>()
-            .add_systems(Startup, (load_inventory_art, spawn_inventory_key, spawn_held_picture))
-            .add_systems(
-                PreUpdate,
-                hold_inventory_key
-                    .after(bevy::input_focus::InputFocusSystems::Dispatch)
-                    .before(EnhancedInputSystems::Update),
-            )
+            .add_systems(Startup, (load_inventory_art, spawn_held_picture))
             .add_systems(OnEnter(Screen::Inventory), enter_inventory)
             .add_observer(spawn_inventory_screen)
             .add_systems(
@@ -1265,14 +1177,13 @@ impl Plugin for InventoryPlugin {
 }
 
 /// Gold with thousands separated by commas.
-fn format_gold(gold: impl std::fmt::Display) -> String {
-    let digits = gold.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
+fn format_gold(out: &mut String, gold: u64) {
+    use std::fmt::Write as _;
+    let place = 1000;
+    if gold >= place {
+        format_gold(out, gold / place);
+        write!(out, ",{:03}", gold % place).expect("writing to a string");
+    } else {
+        write!(out, "{gold}").expect("writing to a string");
     }
-    out
 }

@@ -9,10 +9,10 @@ use crate::content::characters::{Attribute, Trait};
 use crate::game::actors::{Attributes, CanFight, Hidden, Laid, Level, Nature, Places, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::party::roster::{Party, PartyRoster};
-use crate::game::world::hostility::{Side, Stance};
+use crate::game::world::hostility::{Allegiances, Sides, Stance};
 use crate::game::world::level::PlayedLevel;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::{Monster, Temper};
+use crate::game::world::population::Monster;
 
 /// How far from the party a group still takes part (retail's 50 m).
 pub const ENGAGEMENT_RANGE: f32 = 50.0;
@@ -43,25 +43,61 @@ pub struct Eyesight<'w, 's> {
 }
 
 impl Eyesight<'_, '_> {
+    pub fn sees(&self, watcher: Entity, watched: Entity) -> bool {
+        self.sees_at(
+            watcher,
+            &self.places.of(watcher),
+            watched,
+            &self.places.of(watched),
+            self.far(),
+        )
+    }
+
+    fn sees_at(
+        &self,
+        watcher: Entity,
+        from: &crate::game::actors::Place,
+        watched: Entity,
+        to: &crate::game::actors::Place,
+        far: f32,
+    ) -> bool {
+        let level = *self.levels.get(watched).expect("a body has a level");
+        self.sees_hidden(watcher, from, to, Hidden::alone(level), far)
+    }
+
+    pub fn makes_out(&self, watcher: Entity, watched: Entity) -> bool {
+        if self.members.contains(watched) {
+            self.sees_party(watcher)
+        } else {
+            watched == watcher || self.sees(watcher, watched)
+        }
+    }
+
     /// Whether a monster makes out a body (`docs/rules/monsters.md` section
     /// 5): a member if its eyes make out the party (`MakesOutParty`), a
     /// monster if its eyes make it out, itself always.
-    pub fn makes_out(&self, monster: Entity, body: Entity) -> bool {
-        match self.members.contains(body) {
-            true => self.making_out.contains(monster),
-            false => body == monster || self.sees(monster, body),
+    pub fn makes_out_at(
+        &self,
+        monster: Entity,
+        from: &crate::game::actors::Place,
+        body: Entity,
+        to: &crate::game::actors::Place,
+        far: f32,
+        sees_party: bool,
+    ) -> bool {
+        if self.members.contains(body) {
+            return sees_party;
         }
+        body == monster || self.sees_at(monster, from, body, to, far)
+    }
+
+    pub fn sees_party(&self, monster: Entity) -> bool {
+        self.making_out.contains(monster)
     }
 
     /// How far the level lets one see: its far clip.
     pub fn far(&self) -> f32 {
         self.level.view_distance().unwrap_or(0.0)
-    }
-
-    /// Whether the party has a clear line to a body within the far clip.
-    pub fn in_party_view(&self, body: Entity) -> bool {
-        let party = self.places.of(self.party.0);
-        party.in_view(&self.places.of(body), self.far(), &self.obstacles)
     }
 
     fn party_hidden(&self) -> Hidden {
@@ -72,23 +108,24 @@ impl Eyesight<'_, '_> {
         )
     }
 
-    fn sees_hidden(&self, watcher: Entity, watched: Entity, hidden: Hidden) -> bool {
+    fn sees_hidden(
+        &self,
+        watcher: Entity,
+        from: &crate::game::actors::Place,
+        to: &crate::game::actors::Place,
+        hidden: Hidden,
+        far: f32,
+    ) -> bool {
         let (a, nature, conditions, can_fight, traits) =
             self.eyes.get(watcher).expect("a body has eyes");
         let open = can_fight
             && (!conditions.has(Condition::Blind) || traits.has(Trait::EffectiveWhileBlind));
-        self.places.of(watcher).sees(
+        from.sees(
             (a[Attribute::Senses] as i32, nature.keen_sight, open),
-            (&self.places.of(watched), hidden),
-            self.far(),
+            (to, hidden),
+            far,
             &self.obstacles,
         )
-    }
-
-    /// Whether a body's eyes make out a monster, which hides by its level.
-    pub fn sees(&self, watcher: Entity, watched: Entity) -> bool {
-        let level = self.levels.get(watched).expect("a body has a level");
-        self.sees_hidden(watcher, watched, Hidden::alone(*level))
     }
 }
 
@@ -100,28 +137,6 @@ pub struct MakesOutParty;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct InPartyView;
 
-/// It stands with the fight (retail `MonsterGroupHasReinforcement`): in the
-/// party's view, not of a kind that keeps hidden and within 50 m of the
-/// party, it stands between the party and a hostile fighting in the party's
-/// view: the way from the party by it to the hostile is under 1.15 times the
-/// hostile's own gap, and it is nearer the party, or nearer the hostile,
-/// than the hostile is to the party.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Reinforces;
-
-/// Puts a marker on or takes it off, as it now holds or not.
-fn mark<M: Component + Default>(commands: &mut Commands, body: Entity, (now, was): (bool, bool)) {
-    match (now, was) {
-        (true, false) => {
-            commands.entity(body).insert(M::default());
-        }
-        (false, true) => {
-            commands.entity(body).remove::<M>();
-        }
-        _ => {}
-    }
-}
-
 /// What each living monster makes out of the party, and whether the party
 /// has it in view, follow where they stand.
 pub fn look(
@@ -130,45 +145,58 @@ pub fn look(
     mut commands: Commands,
 ) {
     let hidden = eyesight.party_hidden();
+    let party = eyesight.places.of(eyesight.party.0);
+    let far = eyesight.far();
     for (monster, vitals, made_out, in_view) in &monsters {
-        let alive = !vitals.is_dead();
-        let now = alive && eyesight.sees_hidden(monster, eyesight.party.0, hidden);
-        mark::<MakesOutParty>(&mut commands, monster, (now, made_out));
-        let now = alive && eyesight.in_party_view(monster);
-        mark::<InPartyView>(&mut commands, monster, (now, in_view));
+        let (now, visible) = if vitals.is_dead() {
+            (false, false)
+        } else {
+            let there = eyesight.places.of(monster);
+            (
+                eyesight.sees_hidden(monster, &there, &party, hidden, far),
+                party.in_view(&there, far, &eyesight.obstacles),
+            )
+        };
+        let mut actor = commands.entity(monster);
+        crate::game::actors::mark::<MakesOutParty>(&mut actor, made_out, now);
+        crate::game::actors::mark::<InPartyView>(&mut actor, in_view, visible);
     }
 }
 
-/// Whether each monster stands with the fight follows where it and the
-/// hostiles fighting stand.
-#[allow(clippy::type_complexity)]
-pub fn reinforce(
-    monsters: Query<(Entity, &Temper, Has<InPartyView>, Has<Reinforces>), With<Monster>>,
+/// A visible, non-camouflaged monster can reinforce if it is near the party
+/// and lies on a short detour toward a hostile combatant the party can see
+/// (retail `MonsterGroupHasReinforcement`). Only engagement and round end need this.
+#[derive(SystemParam)]
+pub(in crate::game::combat) struct Reinforcement<'w, 's> {
+    monsters: Query<'w, 's, &'static Monster, With<InPartyView>>,
     fighting: Query<
-        (Entity, &Vitals, &Side),
+        'w,
+        's,
+        (Entity, &'static Vitals, Allegiances),
         (With<InPartyView>, With<crate::game::combat::Combatant>),
     >,
-    party: Single<Entity, With<Party>>,
-    places: Places,
-    mut commands: Commands,
-) {
-    let hostiles: Vec<Entity> = fighting
-        .iter()
-        .filter(|(_, vitals, side)| !vitals.is_dead() && side.own() == Stance::Hostile)
-        .map(|(hostile, ..)| hostile)
-        .collect();
-    let party_gap = |body| places.gap(body, *party);
-    for (monster, temper, in_view, was) in &monsters {
-        let gap = party_gap(monster);
-        let feet = places.of(monster).feet;
-        let now = in_view
-            && !temper.0.camouflaged
-            && gap <= ENGAGEMENT_RANGE
-            && hostiles.iter().filter(|&&h| h != monster).any(|&hostile| {
-                let theirs = party_gap(hostile);
-                let between = feet.distance(places.of(hostile).feet);
-                between + gap < theirs * REINFORCEMENT_SLACK && (gap < theirs || between < theirs)
-            });
-        mark::<Reinforces>(&mut commands, monster, (now, was));
+    party: Single<'w, 's, Entity, With<Party>>,
+    places: Places<'w, 's>,
+    content: Res<'w, crate::game::data::Catalogs>,
+}
+
+impl Reinforcement<'_, '_> {
+    pub fn contains(&self, monster: Entity, sides: &Sides) -> bool {
+        let Ok(body) = self.monsters.get(monster) else { return false };
+        let place = self.places.of(monster);
+        let party = self.places.of(*self.party);
+        let gap = place.gap(&party);
+        if self.content.species[body.species].temper.camouflaged || gap > ENGAGEMENT_RANGE {
+            return false;
+        }
+        self.fighting.iter().any(|(hostile, vitals, side)| {
+            if hostile == monster || vitals.is_dead() || sides.own(&side) != Stance::Hostile {
+                return false;
+            }
+            let hostile = self.places.of(hostile);
+            let theirs = hostile.gap(&party);
+            let between = place.feet.distance(hostile.feet);
+            between + gap < theirs * REINFORCEMENT_SLACK && (gap < theirs || between < theirs)
+        })
     }
 }

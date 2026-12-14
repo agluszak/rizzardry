@@ -30,7 +30,7 @@ pub(super) fn sync_transcript(
             .transcript
             .iter()
             .map(|line| match line {
-                TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_str()), None),
+                TranscriptLine::Npc(text) => (std::borrow::Cow::Borrowed(text.as_ref()), None),
                 TranscriptLine::Told(outcome) => (
                     std::borrow::Cow::Owned(match outcome {
                         Outcome::Traded => "Trade complete.".into(),
@@ -72,7 +72,7 @@ pub(super) fn sync_transcript(
                     None,
                 ),
                 TranscriptLine::Reward(QuestReward::Taken { member: None }) => {
-                    (std::borrow::Cow::Owned(strings.get(ITEM_TAKEN).to_owned()), None)
+                    (std::borrow::Cow::Borrowed(strings.get(ITEM_TAKEN)), None)
                 }
                 TranscriptLine::Reward(QuestReward::Experience { amount_each }) => (
                     std::borrow::Cow::Owned(
@@ -87,9 +87,13 @@ pub(super) fn sync_transcript(
         let mut length = 0;
         let mut changed = false;
         let font = assets.load("retail://data/fonts/wiz_text_font.sti");
+        let (mut green, mut bronze) = (None, None);
         for (index, (value, palette)) in lines.enumerate() {
             length = index + 1;
-            let palette = palette.map(|path| assets.load(path));
+            let palette = palette.map(|path| {
+                let cached = if path.ends_with("green.sti") { &mut green } else { &mut bronze };
+                cached.get_or_insert_with(|| assets.load::<SpriteSheet>(path)).clone()
+            });
             if let Some(entity) = old.get(index) {
                 if let Ok(mut current) = rows.get_mut(*entity) {
                     if current.value != value {

@@ -44,23 +44,26 @@ fn advance(
     if !traits_of(birth.race, calling).contains(Trait::MergeGadgets) {
         return Ok(());
     }
-    let omnigun =
-        |&item: &Entity| items.definition(item).is_some_and(|item| item.kind == ItemKind::OMNIGUN);
-    let carries = |owner: Entity| items.carried(owner).find(omnigun);
+    let omnigun = |item: Entity| {
+        let id = items.id(item)?;
+        (content.items.get(id)?.kind == ItemKind::OMNIGUN).then_some((item, id))
+    };
+    let carries = |owner: Entity| items.carried(owner).find_map(omnigun);
     let told =
         |tier| ItemNews::Omnigun { member: identity.name.clone(), gender: birth.gender, tier };
     let level = calling.levels[Profession::Gadgeteer];
     if level == 1 {
+        if items.possessions(member).find_map(omnigun).is_some() {
+            return Ok(());
+        }
+        // An omnigun is charged equipment, not a stack: a slot is all it needs.
+        if items.free_pack_slot(member).is_none()
+            && items.pool(party).len() >= crate::game::items::POOL_LIMIT
+        {
+            return Ok(());
+        }
         let definition = &content.items[WEAPONS.omnigun.first];
-        if carries(member).is_some() {
-            return Ok(());
-        }
-        let room = items.pack_room(member, definition.id, true, 1)
-            + items.pool_room(party, definition.id, true, 1);
-        if room == 0 {
-            return Ok(());
-        }
-        let given = make(&mut commands, definition, roll_amount(definition, &mut rng, false), true);
+        let given = make(&mut commands, definition, roll_amount(definition, &mut rng), true);
         commands.entity(given).insert(Known { identified: true, spell: false, curse: true });
         commands.trigger(Give { told: true, ..Give::to_member(given, member) });
         news.write(told(0));
@@ -68,11 +71,10 @@ fn advance(
     }
     let Some((id, tier)) = WEAPONS.omnigun.tier(level) else { return Ok(()) };
     let current = carries(member)
-        .or_else(|| items.held(party).filter(omnigun))
-        .or_else(|| roster.iter().find_map(carries))
-        .or_else(|| items.pool(party).iter().copied().find(omnigun));
-    let Some(current) = current.filter(|&current| items.id(current).is_some_and(|now| now < id))
-    else {
+        .or_else(|| items.held(party).and_then(omnigun))
+        .or_else(|| roster.iter().filter(|&owner| owner != member).find_map(carries))
+        .or_else(|| items.pool(party).iter().copied().find_map(omnigun));
+    let Some((current, _)) = current.filter(|&(_, now)| now < id) else {
         return Ok(());
     };
     // The same gun, grown: what it is made of is read again from the

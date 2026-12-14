@@ -14,14 +14,12 @@ use enum_map::{Enum, EnumMap};
 use serde::Deserialize;
 
 use super::sources::{Abilities, Nature, Traits};
-use super::spells::Laid;
 use super::{Attributes, Skills, fatigue};
 use crate::content::characters::{Attribute, BodyPart, Race, Skill};
 use crate::content::items::AttackMode;
 use crate::game::characters::{Calling, Condition, Conditions, Vitals, skill_available};
-use crate::game::combat::turn::Waited;
 use crate::game::inventory::EquipSlot;
-use crate::game::items::{Burden, Items};
+use crate::game::items::Burden;
 
 /// A part of an actor's armour, as the character screen lists them.
 #[derive(Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +52,7 @@ pub struct HitPlace {
     pub chance: u32,
     /// What covers it, beyond the parts.
     pub cover: i32,
+    slot: Option<EquipSlot>,
 }
 
 /// The places of a body where a blow can land.
@@ -68,11 +67,6 @@ pub struct HitPlaces {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Against(pub EnumMap<AttackMode, i32>);
 
-/// Something it suffers unseats it: it does not keep its place, so a blow at
-/// it on the move gets nothing more past, and its armour is at most -5.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Unseated;
-
 /// A monster caught unaware is 2 worse guarded, and it blocks what misses
 /// it by 10 or less (retail monster flag 0x02).
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -86,8 +80,6 @@ pub struct Armour {
     pub total: i32,
     /// Against being pierced where struck, besides the total.
     pub pierced: i32,
-    /// Over its places, each weighed by how often a blow lands there.
-    pub average: i32,
 }
 
 impl Armour {
@@ -95,6 +87,12 @@ impl Armour {
     /// covers the place.
     pub fn at(&self, place: &HitPlace) -> i32 {
         self.total + self.pierced + place.cover
+    }
+
+    /// The displayed armour, weighted by where blows land.
+    pub fn average(&self, places: &HitPlaces) -> i32 {
+        let weighed: i32 = places.places.iter().map(|p| p.chance as i32 * self.at(p)).sum();
+        if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 }
     }
 }
 
@@ -119,7 +117,12 @@ pub fn born(race: Race) -> impl Bundle {
     parts.0[ArmourPart::Race] = race.row().armour;
     let places = BODY
         .iter()
-        .map(|row| HitPlace { part: Some(row.part), chance: row.chance, cover: 0 })
+        .map(|row| HitPlace {
+            part: Some(row.part),
+            chance: row.chance,
+            cover: 0,
+            slot: Some(row.slot),
+        })
         .collect();
     let trunk = BODY.iter().position(|row| row.part == BodyPart::Body).unwrap_or(0);
     (parts, HitPlaces { places, trunk })
@@ -133,7 +136,12 @@ pub fn of_species(kind: &crate::content::species::Species) -> impl Bundle {
     let places = kind
         .places
         .iter()
-        .map(|place| HitPlace { part: None, chance: u32::from(place.chance), cover: place.cover })
+        .map(|place| HitPlace {
+            part: None,
+            chance: u32::from(place.chance),
+            cover: place.cover,
+            slot: None,
+        })
         .collect();
     (parts, HitPlaces { places, trunk: kind.trunk }, Against(kind.against))
 }
@@ -158,108 +166,73 @@ fn about(vitals: &Vitals, conditions: &Conditions) -> bool {
 const WORN: [ArmourPart; 2] = [ArmourPart::Shield, ArmourPart::MagicItems];
 
 /// Build the sheet breakdown and the combat totals from the same inputs.
-#[allow(clippy::type_complexity)]
-fn protection(
-    mut actors: Query<(
-        Entity,
-        (&Attributes, &Skills, Option<(&Calling, &Abilities)>, &Nature, Option<&Burden>),
-        (&Vitals, &Conditions, &Traits),
-        (Has<Waited>, Has<Unseated>),
-        (&mut ArmourParts, &mut HitPlaces, &mut Armour),
-    )>,
-    items: Items,
-    laid: Laid,
-    mut commands: Commands,
+pub(super) fn protection<'a>(
+    (attributes, skills, trained, nature, burden): (
+        &Attributes,
+        &Skills,
+        Option<(&Calling, &Abilities)>,
+        &Nature,
+        Option<&Burden>,
+    ),
+    (vitals, conditions, traits, waited): (&Vitals, &Conditions, &Traits, bool),
+    (mut parts, mut places, mut armour): (Mut<ArmourParts>, Mut<HitPlaces>, Mut<Armour>),
+    worn: impl Fn(EquipSlot) -> Option<&'a crate::content::items::ItemDefinition>,
+    spells: &super::spells::Bonus,
+    redressed: bool,
 ) {
-    for (
-        actor,
-        (attributes, skills, trained, nature, burden),
-        (vitals, conditions, traits),
-        (waited, was_unseated),
-        (mut parts, mut places, mut armour),
-    ) in &mut actors
-    {
-        let spells = laid.for_actor(actor);
-        let mut now = ArmourParts::default();
-        now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
-        if let Some((calling, abilities)) = trained {
-            let speed = attributes[Attribute::Speed];
-            now.0[ArmourPart::Speed] = i32::from(speed >= 80) + i32::from(speed >= 90)
-                - i32::from(speed < 20)
-                - i32::from(speed < 10);
-            now.0[ArmourPart::Stealth] = skills[Skill::Stealth] as i32 / 10;
-            if skill_available(calling, abilities, Skill::Reflextion) {
-                now.0[ArmourPart::Reflextion] = skills[Skill::Reflextion] as i32 / 20 + 1;
-            }
+    let mut now = ArmourParts::default();
+    now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
+    if let Some((calling, abilities)) = trained {
+        let speed = attributes[Attribute::Speed];
+        now.0[ArmourPart::Speed] = i32::from(speed >= 80) + i32::from(speed >= 90)
+            - i32::from(speed < 20)
+            - i32::from(speed < 10);
+        now.0[ArmourPart::Stealth] = skills[Skill::Stealth] as i32 / 10;
+        if skill_available(calling, abilities, Skill::Reflextion) {
+            now.0[ArmourPart::Reflextion] = skills[Skill::Reflextion] as i32 / 20 + 1;
         }
-        let about = about(vitals, conditions);
-        let mut shield = 0;
-        for protection in GUARDING.into_iter().filter_map(|slot| items.worn_definition(actor, slot))
-        {
-            if protection.class == crate::content::items::EquipClass::Shield {
-                shield += protection.armor_class_bonus;
-            } else {
-                now.0[ArmourPart::MagicItems] += protection.armor_class_bonus;
-            }
+    }
+    let about = about(vitals, conditions);
+    let mut shield = 0;
+    for protection in GUARDING.into_iter().filter_map(&worn) {
+        if protection.class == crate::content::items::EquipClass::Shield {
+            shield += protection.armor_class_bonus;
+        } else {
+            now.0[ArmourPart::MagicItems] += protection.armor_class_bonus;
         }
-        if shield > 0 && about {
-            let skill = skills[Skill::Shield] as i32;
-            let limit = if waited { shield * 3 / 2 } else { shield };
-            shield += (skill / if waited { 15 } else { 25 }).min(limit);
-        }
-        now.0[ArmourPart::Shield] = shield;
-        now.0[ArmourPart::MagicSpells] = spells.armour;
-        now.0[ArmourPart::VsPenetration] = spells.penetration;
-        now.0[ArmourPart::Conditions] = conditions.armour();
-        now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
-        let tired = fatigue(vitals.stamina.spent_percent()) / 10;
-        now.0[ArmourPart::Fatigue] = if nature.fatigue_guards { tired } else { -tired };
-        now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
+    }
+    if shield > 0 && about {
+        let skill = skills[Skill::Shield] as i32;
+        let limit = if waited { shield * 3 / 2 } else { shield };
+        shield += (skill / if waited { 15 } else { 25 }).min(limit);
+    }
+    now.0[ArmourPart::Shield] = shield;
+    now.0[ArmourPart::MagicSpells] = spells.armour;
+    now.0[ArmourPart::VsPenetration] = spells.penetration;
+    now.0[ArmourPart::Conditions] = conditions.armour();
+    now.0[ArmourPart::Encumbrance] = burden.map_or(0, |burden| -burden.load.armour_penalty());
+    let tired = fatigue(vitals.stamina.spent_percent()) / 10;
+    now.0[ArmourPart::Fatigue] = if nature.fatigue_guards { tired } else { -tired };
+    now.0[ArmourPart::DefensiveAction] = if waited { 2 } else { 0 };
 
-        let counts = |part| part != ArmourPart::VsPenetration && (about || WORN.contains(&part));
-        let sum: i32 = now.0.iter().filter(|&(part, _)| counts(part)).map(|(_, value)| value).sum();
-        let unseated = conditions.unseats(traits.0);
-        let total = if unseated { sum.min(-5) } else { sum };
-        let pierced = if about { spells.penetration } else { 0 };
-        let mut weighed = 0;
+    let counts = |part| part != ArmourPart::VsPenetration && (about || WORN.contains(&part));
+    let sum: i32 = now.0.iter().filter(|&(part, _)| counts(part)).map(|(_, value)| value).sum();
+    let unseated = conditions.unseats(traits.0);
+    let total = if unseated { sum.min(-5) } else { sum };
+    let pierced = if about { spells.penetration } else { 0 };
+    if redressed || places.is_changed() {
         for i in 0..places.places.len() {
             let place = places.places[i];
-            let cover = if let Some(part) = place.part {
-                BODY.iter()
-                    .find(|row| row.part == part)
-                    .and_then(|row| items.worn_definition(actor, row.slot))
-                    .map_or(0, |protection| protection.armor_class_bonus)
-            } else {
-                place.cover
-            };
+            let Some(slot) = place.slot else { continue };
+            let cover = worn(slot).map_or(0, |protection| protection.armor_class_bonus);
             if cover != place.cover {
                 places.places[i].cover = cover;
             }
-            weighed += place.chance as i32 * (total + pierced + cover);
         }
-        let average = if weighed < 0 { (weighed - 50) / 100 } else { (weighed + 50) / 100 };
-        armour.set_if_neq(Armour { total, pierced, average });
-        if unseated != was_unseated {
-            if unseated {
-                commands.entity(actor).insert(Unseated);
-            } else {
-                commands.entity(actor).remove::<Unseated>();
-            }
-        }
-        parts.set_if_neq(now);
     }
+    armour.set_if_neq(Armour { total, pierced });
+    parts.set_if_neq(now);
 }
-
-pub(super) fn plugin(app: &mut App) {
-    app.add_systems(
-        super::Settle,
-        protection
-            .in_set(super::Written)
-            .after(super::figures::skills)
-            .before(super::figures::mending),
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,7 +246,9 @@ mod tests {
     /// A world that settles bodies, and a Mage in it.
     fn mage() -> (App, Entity) {
         let mut app = App::new();
-        app.add_plugins(crate::game::actors::plugin).init_resource::<crate::game::rng::GameRng>();
+        app.add_plugins(crate::game::actors::plugin)
+            .init_resource::<crate::game::rng::GameRng>()
+            .insert_resource(crate::game::actors::spells::tests::catalog());
         let mage = crate::game::characters::born("A", Race::Human, Gender::Male, Profession::Mage);
         let member = app.world_mut().spawn(mage).id();
         // Seated, so that dying happens to them.
@@ -316,11 +291,10 @@ mod tests {
         wear(&mut app, member, EquipSlot::Head, EquipClass::Head, 3);
         wear(&mut app, member, EquipSlot::Cloak, EquipClass::Cloak, 1);
         use crate::content::spells::SpellId;
-        use crate::game::actors::spells::{Bonus, Enchantment, LaidOn};
+        use crate::game::actors::spells::{Enchantment, LaidOn};
         app.world_mut().spawn((
             LaidOn(member),
             Enchantment { spell: SpellId::ARMORPLATE, power: 3, boost: 0 },
-            Bonus { penetration: 2, ..default() },
         ));
         let (parts, armour) = settled(&mut app, member);
         assert_eq!(parts.0[ArmourPart::MagicItems], 1);
@@ -332,7 +306,7 @@ mod tests {
         // Head, body, legs, hands, feet.
         assert_eq!(at(&app, &armour), [total + 5, total + 2, total + 2, total + 2, total + 2]);
         // 15 in a hundred land on the head: 3 x 15 = 45 of 100, under a half.
-        assert_eq!(armour.average, total + 2);
+        assert_eq!(armour.average(app.world().get::<HitPlaces>(member).unwrap()), total + 2);
 
         let asleep = (Condition::Asleep, Lasting::Rounds(3));
         app.world_mut().get_mut::<Conditions>(member).unwrap().afflict(asleep.0, asleep.1);
@@ -343,5 +317,30 @@ mod tests {
         let (_, armour) = settled(&mut app, member);
         let dead = at(&app, &armour);
         assert_eq!((armour.total, dead[0], dead[1]), (1, 4, 1));
+    }
+
+    #[test]
+    fn renewed_protection_follows_waiting_and_removed_equipment() {
+        use crate::game::combat::turn::Waited;
+        let (mut app, member) = mage();
+        wear(&mut app, member, EquipSlot::Head, EquipClass::Head, 3);
+        let (parts, original) = settled(&mut app, member);
+        assert_eq!(parts.0[ArmourPart::DefensiveAction], 0);
+        app.world_mut().entity_mut(member).insert(Waited);
+        let (parts, waiting) = settled(&mut app, member);
+        assert_eq!(parts.0[ArmourPart::DefensiveAction], 2);
+        assert_eq!(waiting.total, original.total + 2);
+        app.world_mut().entity_mut(member).remove::<Waited>();
+        assert_eq!(settled(&mut app, member).1, original);
+        let world = app.world_mut();
+        let helmet = world
+            .run_system_once(move |items: crate::game::items::Items| {
+                items.worn(member, EquipSlot::Head).unwrap()
+            })
+            .unwrap();
+        world.despawn(helmet);
+        settled(&mut app, member);
+        let places = app.world().get::<HitPlaces>(member).unwrap();
+        assert_eq!(places.places.iter().find(|p| p.part == Some(BodyPart::Head)).unwrap().cover, 0);
     }
 }

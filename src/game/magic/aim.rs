@@ -8,15 +8,15 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::reach::{Aim, ahead, in_cone};
+use super::reach::{Aim, in_cone};
 use crate::content::spells::Shape;
 use crate::game::actors::{Place, Places};
 use crate::game::characters::Vitals;
 use crate::game::combat::{Battle, Combatants};
 use crate::game::party::roster::{PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{self, Allegiances, Stance, Standing};
-use crate::game::world::identify::{GroupMember, Leader};
+use crate::game::world::hostility::{self, Sides, Stance, Standing, StandingBody};
+use crate::game::world::identify::{GroupMember, GroupMembers, Leader};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::{Monster, Untargetable};
 
@@ -86,9 +86,9 @@ pub enum Area {
     /// down, a clear line to its eye, its feet within the arcs.
     Cone { origin: Vec3, spot: Vec3, reach: f32 },
     /// Every living body it is against whose body reaches within the radius
-    /// of `spot`, with a clear line from `origin` (retail
-    /// `CollectMonstersWithinRadius`).
-    Blast { spot: Vec3, origin: Vec3, radius: f32 },
+    /// of `spot`, with a clear line from it unless another sight origin is
+    /// supplied (retail `CollectMonstersWithinRadius`).
+    Blast { spot: Vec3, sight_from: Option<Vec3>, radius: f32 },
 }
 
 /// What a cast is aimed about: a body, or none; the spot it stands on or
@@ -97,13 +97,12 @@ pub enum Area {
 pub struct About {
     pub body: Option<Entity>,
     pub spot: Vec3,
-    pub origin: Vec3,
 }
 
 impl About {
     /// About a spot, with no body.
     pub fn spot(spot: Vec3) -> Self {
-        Self { body: None, spot, origin: spot }
+        Self { body: None, spot }
     }
 }
 
@@ -121,21 +120,33 @@ pub fn reaches(from: &Place, to: &Place, reach: f32, obstacles: &WorldObstacles)
     from.gap(to) <= reach && obstacles.clear(from.eye, to.eye)
 }
 
+/// A blast reaches a body's edge but needs a clear line to its centre.
+pub(crate) fn blast_hits(
+    spot: Vec3,
+    origin: Vec3,
+    radius: f32,
+    body: &Place,
+    obstacles: &WorldObstacles,
+) -> bool {
+    body.centre.distance(spot) - body.radius <= radius && obstacles.clear(origin, body.centre)
+}
+
 /// Who stands where, as magic sees them: whom an area takes in, the foe an
 /// aim picks, a group's leader.
 #[derive(SystemParam)]
 pub struct Reaching<'w, 's> {
-    #[allow(clippy::type_complexity)]
     bodies: Query<
         'w,
         's,
-        (Entity, &'static Vitals, Allegiances),
+        (Entity, &'static Vitals, StandingBody),
         (Or<(With<Monster>, With<PartyMember>)>, Without<Untargetable>),
     >,
-    stands: Query<'w, 's, (Allegiances, Has<Untargetable>)>,
+    sides: Sides<'w, 's>,
+    stands: Query<'w, 's, (StandingBody, Has<Untargetable>)>,
     roster: Single<'w, 's, &'static PartyRoster>,
     monsters: Query<'w, 's, &'static Monster>,
     members: Query<'w, 's, &'static GroupMember>,
+    groups: Query<'w, 's, &'static GroupMembers>,
     leaders: Query<'w, 's, &'static Leader>,
     fight: Option<Single<'w, 's, &'static Combatants, With<Battle>>>,
     places: Places<'w, 's>,
@@ -151,21 +162,24 @@ impl Reaching<'_, '_> {
     /// About a body, at its feet.
     pub fn about(&self, body: Entity) -> About {
         let feet = self.place(body).feet;
-        About { body: Some(body), spot: feet, origin: feet }
+        About { body: Some(body), spot: feet }
     }
 
     /// The friend an aim from `whose` takes: the body aimed at, if it is
     /// `whose` or friendly to them, and they reach it.
-    pub fn friend(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
+    pub(super) fn friend(&self, whose: Entity, from: &Place, at: Aim, reach: f32) -> Option<About> {
         let body = at.body()?;
         let (mine, _) = self.stands.get(whose).ok()?;
         let (theirs, never) = self.stands.get(body).ok()?;
-        (!never
-            && (body == whose
-                || hostility::between(mine.standing(), theirs.standing()) == Stance::Friendly)
-            && (body == whose
-                || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)))
-        .then_some(body)
+        if never {
+            return None;
+        }
+        let there = if body == whose { *from } else { self.place(body) };
+        (body == whose
+            || (hostility::between(mine.standing(&self.sides), theirs.standing(&self.sides))
+                == Stance::Friendly
+                && reaches(from, &there, reach, &self.obstacles)))
+        .then_some(About { body: Some(body), spot: there.feet })
     }
 
     /// Another body in the fight a spell gone astray goes at, at random:
@@ -191,8 +205,8 @@ impl Reaching<'_, '_> {
             let (x, z) = (across(rng), across(rng));
             let up = rng.below(1001) as f32 / 1000.0 * reach;
             let mut point = origin + Vec3::new(x, up, z);
-            if let Ok(way) = Dir3::new(point - origin)
-                && let Some(hit) = self.obstacles.first_hit(origin, way, origin.distance(point))
+            if let Ok((way, distance)) = Dir3::new_and_length(point - origin)
+                && let Some(hit) = self.obstacles.first_hit(origin, way, distance)
             {
                 point = origin + *way * hit.distance;
             }
@@ -233,7 +247,7 @@ impl Reaching<'_, '_> {
             }
             Shape::Blast => {
                 let blast =
-                    Area::Blast { spot: about.spot, origin: about.origin, radius: extent.radius };
+                    Area::Blast { spot: about.spot, sight_from: None, radius: extent.radius };
                 self.takes(blast, whose, against)
             }
             Shape::Reached => self.takes(Area::Reached { reach: extent.reach }, whose, against),
@@ -242,7 +256,7 @@ impl Reaching<'_, '_> {
                 if extent.radius > 0.0 {
                     let at = self.place(caster);
                     let radius = extent.radius + crate::game::party::body::RADIUS;
-                    let about = Area::Blast { spot: at.centre, origin: at.eye, radius };
+                    let about = Area::Blast { spot: at.centre, sight_from: Some(at.eye), radius };
                     let allies = self.takes(about, whose, against);
                     taken.extend(allies.into_iter().filter(|ally| !self.roster.contains(ally)));
                 }
@@ -266,28 +280,6 @@ impl Reaching<'_, '_> {
         self.roster.iter()
     }
 
-    /// Whether `against`, from `whose`, takes in `body` standing so.
-    fn admits(
-        &self,
-        against: Against,
-        whose: Option<Entity>,
-        body: Entity,
-        theirs: Standing,
-    ) -> bool {
-        let mine = whose.and_then(|whose| self.stands.get(whose).ok());
-        match (against, mine) {
-            (Against::Opponents(side), _) => side.opposes(theirs.stance),
-            (Against::Everyone, _) => true,
-            (Against::FoesOf, Some((mine, false))) => {
-                hostility::between(mine.standing(), theirs) == Stance::Hostile
-            }
-            (Against::FellowsOf, Some((mine, _))) => {
-                Some(body) == whose || mine.stance() == theirs.stance
-            }
-            (Against::FoesOf | Against::FellowsOf, _) => false,
-        }
-    }
-
     /// Those living, takable and `against` would take in, by `within`.
     fn living(
         &self,
@@ -295,80 +287,113 @@ impl Reaching<'_, '_> {
         against: Against,
         within: impl Fn(Entity) -> bool,
     ) -> Vec<Entity> {
-        let mut taken: Vec<Entity> = self
+        let mine = whose
+            .and_then(|whose| self.stands.get(whose).ok())
+            .map(|(mine, never)| (mine.standing(&self.sides), never));
+        let takes = |body, theirs: Standing| match (against, mine) {
+            (Against::Everyone, _) => true,
+            (Against::Opponents(side), _) => side.opposes(theirs.stance),
+            (Against::FoesOf, Some((mine, false))) => {
+                hostility::between(mine, theirs) == Stance::Hostile
+            }
+            (Against::FellowsOf, Some((mine, _))) => {
+                Some(body) == whose || mine.stance == theirs.stance
+            }
+            _ => false,
+        };
+        let mut taken: Vec<_> = self
             .bodies
             .iter()
             .filter(|(body, vitals, theirs)| {
-                !vitals.is_dead() && self.admits(against, whose, *body, theirs.standing())
+                !vitals.is_dead() && within(*body) && takes(*body, theirs.standing(&self.sides))
             })
             .map(|(body, ..)| body)
-            .filter(|&body| within(body))
             .collect();
-        taken.sort_by_key(|&body| self.order_of(body));
+        taken.sort_by_cached_key(|&body| self.order_of(body));
         taken
     }
 
     /// Where a body stands among those magic takes.
-    fn order_of(&self, body: Entity) -> (u8, i64) {
+    fn order_of(&self, body: Entity) -> (u8, i64, Entity) {
         match self.roster.get_index_of(&body) {
-            Some(seat) => (0, seat as i64),
-            None => (1, self.monsters.get(body).map_or(i64::MAX, |m| i64::from(m.location))),
+            Some(seat) => (0, seat as i64, body),
+            None => (
+                1,
+                self.monsters.get(body).ok().and_then(|m| m.placement).map_or(i64::MAX, i64::from),
+                body,
+            ),
         }
     }
 
     /// The foe an aim from `whose` picks among the living foes it reaches:
     /// the one aimed at, or for an automatic aim the one nearest its heading,
     /// the nearer of equals.
-    pub fn foe(&self, whose: Entity, at: Aim, reach: f32) -> Option<Entity> {
-        let from = self.place(whose);
-        let foes = self.living(Some(whose), Against::FoesOf, |body| {
-            body != whose && reaches(&from, &self.place(body), reach, &self.obstacles)
-        });
-        match at {
-            Aim::Ahead => ahead(
+    pub(super) fn foe(&self, whose: Entity, from: &Place, at: Aim, reach: f32) -> Option<About> {
+        let (mine, false) = self.stands.get(whose).ok()? else { return None };
+        let mine = mine.standing(&self.sides);
+        let candidate = |(body, vitals, theirs): (
+            Entity,
+            &Vitals,
+            crate::game::world::hostility::StandingBodyItem<'_, '_>,
+        )| {
+            if body == whose
+                || vitals.is_dead()
+                || hostility::between(mine, theirs.standing(&self.sides)) != Stance::Hostile
+            {
+                return None;
+            }
+            let there = self.place(body);
+            let gap = from.gap(&there);
+            (gap <= reach && self.obstacles.clear(from.eye, there.eye))
+                .then_some((body, there.feet, gap))
+        };
+        let (body, spot, _) = match at {
+            Aim::Ahead => super::reach::ahead_candidate(
                 from.eye,
                 from.forward(),
                 f32::INFINITY,
-                foes.iter().map(|&foe| {
-                    let there = self.place(foe);
-                    (foe, there.feet, from.gap(&there))
-                }),
-            ),
-            at => at.body().filter(|aimed| foes.contains(aimed)),
-        }
+                self.bodies.iter().filter_map(candidate),
+                |body| self.order_of(body),
+            )?,
+            _ => candidate(self.bodies.get(at.body()?).ok()?)?,
+        };
+        Some(About { body: Some(body), spot })
     }
 
     /// Whom `area`, `whose` it is, takes in, against `against`.
     pub fn takes(&self, area: Area, whose: Option<Entity>, against: Against) -> Vec<Entity> {
-        let near = |reach: f32| {
-            move |body: Entity| match whose {
-                Some(whose) => {
-                    body == whose
-                        || reaches(&self.place(whose), &self.place(body), reach, &self.obstacles)
-                }
-                None => false,
-            }
-        };
         match area {
             Area::Group(first) => {
-                let side = self.stands.get(first).map(|(standing, _)| standing.stance()).ok();
+                let side = self.stands.get(first).ok().map(|(s, _)| s.stance(&self.sides));
                 let party = self.roster.contains(&first);
-                let group = self.members.get(first).ok().map(|member| member.0);
-                let mut mates = self.living(whose, Against::Everyone, |mate| {
-                    mate != first
-                        && if party {
-                            self.roster.contains(&mate)
-                        } else {
-                            group.is_some_and(|group| {
-                                self.members.get(mate).is_ok_and(|member| member.0 == group)
+                let group = (!party)
+                    .then(|| self.members.get(first).and_then(|m| self.groups.get(m.0)).ok())
+                    .flatten();
+                let mut mates: Vec<_> = self
+                    .roster
+                    .iter()
+                    .filter(|_| party)
+                    .chain(group.into_iter().flat_map(GroupMembers::iter))
+                    .filter(|&mate| {
+                        mate != first
+                            && self.bodies.get(mate).is_ok_and(|(_, vitals, s)| {
+                                !vitals.is_dead() && Some(s.stance(&self.sides)) == side
                             })
-                        }
-                        && self.stands.get(mate).is_ok_and(|(s, _)| Some(s.stance()) == side)
-                });
+                    })
+                    .collect();
+                if !party {
+                    mates.sort_by_cached_key(|&mate| self.order_of(mate));
+                }
                 mates.insert(0, first);
                 mates
             }
-            Area::Reached { reach } => self.living(whose, against, near(reach)),
+            Area::Reached { reach } => {
+                let Some(caster) = whose else { return Vec::new() };
+                let from = self.place(caster);
+                self.living(whose, against, |body| {
+                    body == caster || reaches(&from, &self.place(body), reach, &self.obstacles)
+                })
+            }
             Area::Cone { origin, spot, reach } => {
                 let apex = whose.map_or(0.0, |whose| self.place(whose).radius);
                 self.living(whose, against, |body| {
@@ -379,11 +404,15 @@ impl Reaching<'_, '_> {
                         && in_cone(spot - origin, there.feet - origin)
                 })
             }
-            Area::Blast { spot, origin, radius } if radius > 0.0 => {
+            Area::Blast { spot, sight_from, radius } if radius > 0.0 => {
                 self.living(whose, against, |body| {
-                    let there = self.place(body);
-                    there.centre.distance(spot) - there.radius <= radius
-                        && self.obstacles.clear(origin, there.centre)
+                    blast_hits(
+                        spot,
+                        sight_from.unwrap_or(spot),
+                        radius,
+                        &self.place(body),
+                        &self.obstacles,
+                    )
                 })
             }
             Area::Blast { .. } => Vec::new(),

@@ -26,9 +26,9 @@ use crate::presentation::screen_art::visible_if;
 const DIE: &str = "DIE";
 
 /// Seconds into its first cycle a monster starts at. Retail starts each
-/// idle at a random frame; here it varies by location.
-fn first_phase(monster: &Monster) -> f32 {
-    (monster.location.unsigned_abs() % 97) as f32 * 0.37
+/// idle at a random frame; here it varies by actor.
+fn first_phase(actor: Entity) -> f32 {
+    (actor.to_bits() % 97) as f32 * 0.37
 }
 
 /// Optional visual content retained while its model loads and plays. It is
@@ -57,28 +57,28 @@ pub struct MonsterPlayback {
     playing: Option<(String, Stopwatch)>,
 }
 
-/// The hierarchy itself records which visual entities were successfully built.
-#[derive(Component, Debug)]
-pub struct ModelRoot;
-
 #[derive(Component, Debug)]
 pub struct ModelCycle(String);
 
 pub fn build_monster_instances(
     mut commands: Commands,
-    actors: Query<(Entity, &Monster, &MonsterVisual, Option<&Walker>), Without<MonsterPlayback>>,
+    actors: Query<(Entity, &Monster, &MonsterVisual, Option<&Walker>, Option<&Children>)>,
+    built: Query<(), With<MonsterPlayback>>,
     models: Res<Assets<MonsterModel>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (actor, monster, visual, walker) in &actors {
+    for (actor, monster, visual, walker, children) in &actors {
+        if children.is_some_and(|children| children.iter().any(|child| built.contains(child))) {
+            continue;
+        }
         let Some(model) = models.get(&visual.0) else { continue };
         // Retail models face -Z; after the Z mirror that is +Z, so turn them
         // to face the actor's forward (-Z). Feet are at the model's origin.
         let model_root = commands
             .spawn((
-                ModelRoot,
+                MonsterPlayback { playing: None },
                 Transform {
-                    translation: Vec3::NEG_Y * walker.map_or(0.0, |w| w.float_height),
+                    translation: Vec3::NEG_Y * walker.map_or(0.0, Walker::float_height),
                     rotation: Quat::from_rotation_y(std::f32::consts::PI),
                     scale: Vec3::splat(monster.body.scale),
                 },
@@ -118,7 +118,6 @@ pub fn build_monster_instances(
             }
         }
         commands.entity(actor).insert((
-            MonsterPlayback { playing: None },
             LightingSample::monster(),
             ActorLight::default(),
             Visibility::default(),
@@ -147,31 +146,41 @@ fn wanted_cycle(
 pub fn animate_monsters(
     mut commands: Commands,
     time: Res<Time<Virtual>>,
-    mut actors: Query<(
-        (Entity, &Monster, &crate::game::characters::Vitals, Option<&Cycle>),
+    actors: Query<(
+        (Entity, &crate::game::characters::Vitals, Option<&Cycle>),
         &MonsterVisual,
-        &mut MonsterPlayback,
         Option<&LinearVelocity>,
         &Children,
     )>,
     models: Res<Assets<MonsterModel>>,
-    roots: Query<&Children, With<ModelRoot>>,
+    mut roots: Query<(&mut MonsterPlayback, &Children)>,
     mut cycles: Query<(&ModelCycle, &mut MorphWeights, &mut Visibility)>,
 ) {
-    for ((actor, monster, vitals, asked), visual, mut playback, velocity, children) in &mut actors {
+    let delta = time.delta();
+    let model_assets_changed = models.is_changed();
+    for ((actor, vitals, asked), visual, velocity, roots_of_actor) in &actors {
+        let mut built = roots.iter_many_mut(roots_of_actor.iter()).matched();
+        let Some((mut playback, children)) = built.fetch_next() else { continue };
         let Some(model) = models.get(&visual.0) else { continue };
         // What the game asked for, unless the actor has died or its model
         // has no such cycle, which is over as soon as asked.
-        let asked = asked.filter(|_| !vitals.is_dead()).map(|cycle| cycle.0.as_str());
-        if asked.is_some_and(|asked| !model.cycles.contains_key(asked)) {
+        let requested = asked.filter(|_| !vitals.is_dead()).map(|cycle| cycle.name.as_str());
+        let asked = requested.and_then(|name| model.cycles.get(name).map(|cycle| (name, cycle)));
+        if requested.is_some() && asked.is_none() {
             commands.trigger(Played { body: actor });
         }
-        let asked = asked.filter(|asked| model.cycles.contains_key(*asked));
-        let wanted = asked.unwrap_or_else(|| wanted_cycle(vitals, velocity));
+        let wanted = asked.map_or_else(|| wanted_cycle(vitals, velocity), |(name, _)| name);
         let once = wanted == DIE || asked.is_some();
         let current = playback.playing.as_ref().is_some_and(|(playing, _)| playing == wanted);
-        let name = if model.cycles.contains_key(wanted) { wanted } else { "IDLE" };
-        let Some(cycle) = model.cycles.get(name) else { continue };
+        let Some((name, cycle)) = asked.or_else(|| {
+            model
+                .cycles
+                .get(wanted)
+                .map(|cycle| (wanted, cycle))
+                .or_else(|| model.cycles.get("IDLE").map(|cycle| ("IDLE", cycle)))
+        }) else {
+            continue;
+        };
         // The previous tick already applied a completed one-shot's final pose.
         // Derive this from its clock rather than storing another completion flag.
         if current
@@ -185,28 +194,28 @@ pub fn animate_monsters(
             }
             continue;
         }
+        if current && delta.is_zero() && !model_assets_changed && !playback.is_added() {
+            continue;
+        }
         if !current {
             // The first cycle starts part-way in.
             let mut played = Stopwatch::new();
             if playback.playing.is_none() {
-                played.set_elapsed(Duration::from_secs_f32(first_phase(monster)));
+                played.set_elapsed(Duration::from_secs_f32(first_phase(actor)));
             }
             playback.playing = Some((wanted.to_owned(), played));
         }
         let Some((_, played)) = &mut playback.playing else { continue };
         let frames = cycle.frame_count as f32;
-        let elapsed = played.tick(time.delta()).elapsed_secs() * cycle.frames_per_second;
+        let elapsed = played.tick(delta).elapsed_secs() * cycle.frames_per_second;
         let frame = if once { elapsed.min(frames - 1.0) } else { elapsed % frames };
-        for root in roots.iter_many(children).matched() {
-            for child in root.iter() {
-                let Ok((cycle_name, mut weights, mut visibility)) = cycles.get_mut(child) else {
-                    continue;
-                };
-                let active = cycle_name.0 == name;
-                visibility.set_if_neq(visible_if(active));
-                if !active {
-                    continue;
-                }
+        for child in children.iter() {
+            let Ok((cycle_name, mut weights, mut visibility)) = cycles.get_mut(child) else {
+                continue;
+            };
+            let active = cycle_name.0 == name;
+            visibility.set_if_neq(visible_if(active));
+            if active {
                 cycle.write_weights(frame, weights.weights_mut());
             }
         }

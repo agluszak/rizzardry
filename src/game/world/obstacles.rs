@@ -48,8 +48,8 @@ impl WorldObstacles<'_, '_> {
     /// Whether nothing solid stands between two points: a line of sight,
     /// or a clear path for something flying. A point is clear of itself.
     pub fn clear(&self, from: Vec3, to: Vec3) -> bool {
-        Dir3::new(to - from)
-            .map_or(true, |direction| self.first_hit(from, direction, from.distance(to)).is_none())
+        Dir3::new_and_length(to - from)
+            .map_or(true, |(direction, length)| self.first_hit(from, direction, length).is_none())
     }
 
     /// The ground a spot stands on: looking down from a step above it, at

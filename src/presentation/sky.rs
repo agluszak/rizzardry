@@ -75,15 +75,16 @@ pub fn shade_clouds(
     clouds: Query<&MeshMaterial3d<StandardMaterial>, With<Cloud>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    const NOON_MS: f32 = 43_200_000.0;
-    let t = (clock.ms % crate::game::time::DAY_MS) as f32;
+    const NOON_MS: f32 = (crate::game::time::DAY_MS / 2) as f32;
+    let t = clock.time_of_day() as f32;
     let brightness = 1.0 - (t - NOON_MS).abs() / NOON_MS;
     let offset = (time.elapsed_secs() * 0.002).fract();
+    let colour = Color::linear_rgba(brightness, brightness, brightness, 0.75 * brightness + 0.25);
+    let uv = Affine2::from_translation(Vec2::new(offset, 0.0));
     for material in &clouds {
         if let Some(mut material) = materials.get_mut(&material.0) {
-            material.base_color =
-                Color::linear_rgba(brightness, brightness, brightness, 0.75 * brightness + 0.25);
-            material.uv_transform = Affine2::from_translation(Vec2::new(offset, 0.0));
+            material.base_color = colour;
+            material.uv_transform = uv;
         }
     }
 }
@@ -106,25 +107,34 @@ pub fn orbit_sun_and_moon(clock: Res<GameClock>, mut bodies: Query<(&Celestial, 
     let (Some(sun), Some(moon)) = (sun, moon) else { return };
     let centre = (sun + moon) / 2.0;
     let radius = sun.distance(moon) / 2.0;
-    let t = (clock.ms % crate::game::time::DAY_MS) as f32;
-    let day = (18_000_000.0..=79_200_000.0).contains(&t) && t > 18_000_000.0;
+    let millis = clock.time_of_day();
+    let t = millis as f32;
+    let day = (crate::game::time::DAWN_MS + 1..=crate::game::time::DUSK_MS).contains(&millis);
+    use crate::game::time::{DAWN_MS, DAY_MS, DUSK_MS};
     let degrees = if day {
-        (t - 18_000_000.0) * 80.0 * 1.634e-8
-    } else if t <= 18_000_000.0 {
-        (t + 7_200_000.0) * 80.0 * 3.968e-8
+        (t - DAWN_MS as f32) * 80.0 * 1.634e-8
+    } else if t <= DAWN_MS as f32 {
+        (t + (DAY_MS - DUSK_MS) as f32) * 80.0 * 3.968e-8
     } else {
-        (t - 79_200_000.0) * 80.0 * 3.968e-8
+        (t - DUSK_MS as f32) * 80.0 * 3.968e-8
     };
     // A rotation about Z keeps its sense under the Z mirror.
     let orbit = centre + Quat::from_rotation_z((degrees - 40.0).to_radians()) * Vec3::Y * radius;
-    for (body, mut transform) in &mut bodies {
-        transform.translation = if body.sun == day { orbit } else { centre };
+    for (body, transform) in &mut bodies {
+        transform
+            .map_unchanged(|transform| &mut transform.translation)
+            .set_if_neq(if body.sun == day { orbit } else { centre });
     }
 }
 
 /// Optional sky content belongs to presentation, including its loading lifetime.
 #[derive(Component, Debug)]
-pub struct LevelSky(pub Option<Handle<LevelGeometry>>);
+pub struct LevelSky(Handle<LevelGeometry>);
+
+#[derive(Component)]
+struct SkyRoot {
+    _geometry: Handle<LevelGeometry>,
+}
 
 /// Request an active level's sky as it becomes active; [`build_sky`] waits
 /// for it.
@@ -135,16 +145,15 @@ pub fn request_skies(
     assets: Res<AssetServer>,
 ) -> Result {
     let level = levels.get(add.entity)?;
-    let sky = crate::content::levels::LevelInfo::for_path(&level.path)
+    let sky = level
+        .info
         .and_then(crate::content::levels::LevelInfo::sky_path)
         .map(|path| assets.load(crate::content::paths::retail(&path)));
-    commands.entity(add.entity).insert(LevelSky(sky));
+    if let Some(sky) = sky {
+        commands.entity(add.entity).insert(LevelSky(sky));
+    }
     Ok(())
 }
-
-/// The level's sky has been built (or it has none).
-#[derive(Component, Debug)]
-pub struct SkyBuilt;
 
 /// The render layer sky worlds are drawn on, by their own camera.
 pub const SKY_LAYER: usize = 1;
@@ -153,21 +162,23 @@ pub const SKY_LAYER: usize = 1;
 /// once it has loaded. Cosmetic: the level is played without waiting.
 pub fn build_sky(
     mut commands: Commands,
-    levels: Query<(Entity, &LevelSky), Without<SkyBuilt>>,
+    levels: Query<(Entity, &LevelSky)>,
     geometry: Res<Assets<LevelGeometry>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (root, level) in &levels {
-        let Some(sky) = &level.0 else {
-            commands.entity(root).insert(SkyBuilt);
-            continue;
-        };
-        let Some(sky) = geometry.get(sky) else { continue };
-        commands.entity(root).insert(SkyBuilt);
+        let Some(sky) = geometry.get(&level.0) else { continue };
+        commands.entity(root).remove::<LevelSky>();
         info!("sky ready: {} parts, {} props", sky.parts.len(), sky.props.len());
         let layer = RenderLayers::layer(SKY_LAYER);
         let sky_root = commands
-            .spawn((Name::new("Sky"), Transform::default(), Visibility::default(), ChildOf(root)))
+            .spawn((
+                Name::new("Sky"),
+                SkyRoot { _geometry: level.0.clone() },
+                Transform::default(),
+                Visibility::default(),
+                ChildOf(root),
+            ))
             .id();
         for part in &sky.parts {
             commands.spawn((
@@ -178,8 +189,9 @@ pub fn build_sky(
             ));
         }
         for prop in &sky.props {
-            let cloud = prop.name.to_lowercase().starts_with("clouds");
-            let celestial = match prop.name.to_lowercase().as_str() {
+            let name = prop.name.to_lowercase();
+            let cloud = name.starts_with("clouds");
+            let celestial = match name.as_str() {
                 "sun" => Some(true),
                 "moon" => Some(false),
                 _ => None,

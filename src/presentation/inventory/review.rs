@@ -1,5 +1,5 @@
 //! Retail character statistics and skills review pages.
-use super::super::screen_art::{BitmapText, Picture, PictureCrop};
+use super::super::screen_art::{BitmapText, Picture, PictureCrop, format_text, set_text};
 use super::{InventoryArt, InventoryScreen, absolute};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::EquipClass;
@@ -12,7 +12,7 @@ use crate::presentation::retail_controls::ControlSkin;
 use crate::presentation::retail_controls::FocusRing;
 use crate::presentation::retail_controls::button_art;
 use crate::presentation::screen_art::spawn_picture as picture;
-use crate::presentation::screen_art::visible_if;
+use crate::presentation::screen_art::{place_skill_row, skill_rows, visible_if};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Selected;
@@ -53,14 +53,17 @@ pub(super) struct StatsInfo {
     items: bool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum EffectFilter {
+pub(super) enum EffectFilter {
     #[default]
     All,
     Beneficial,
     Detrimental,
 }
 #[derive(Component)]
-pub(super) struct EffectButton(usize);
+pub(super) enum EffectButton {
+    Filter(EffectFilter),
+    Items,
+}
 #[derive(Component)]
 pub(super) struct StatsScroll;
 #[derive(Component)]
@@ -205,102 +208,69 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
             ChildOf(stats),
         ))
         .observe(toggle_info);
-    label(
-        commands,
-        stats,
-        art.font.clone(),
-        Vec2::new(347.0, -155.0),
-        285.0,
-        Field::InfoString(Some(0x8b0), Some(0x8be)),
-    );
-    label(
-        commands,
-        stats,
-        art.font.clone(),
-        Vec2::new(350.0, -117.0),
-        0.0,
-        Field::InfoString(Some(0x8b1), None),
-    );
-    label(commands, stats, art.font.clone(), Vec2::new(430.0, -117.0), 32.0, Field::CombatValue(8));
-    for (x, left) in [(470.0, true), (552.0, false)] {
-        label(commands, stats, art.font.clone(), Vec2::new(x, -131.0), 80.0, Field::HandName(left));
+    let mut caption = |x, y, width, field| {
+        label(commands, stats, art.font.clone(), Vec2::new(x, y), width, field);
+    };
+    for (x, y, width, field) in [
+        (347., -155., 285., Field::InfoString(Some(0x8b0), Some(0x8be))),
+        (350., -117., 0., Field::InfoString(Some(0x8b1), None)),
+        (430., -117., 32., Field::CombatValue(8)),
+        (470., -131., 80., Field::HandName(true)),
+        (552., -131., 80., Field::HandName(false)),
+        (474., -33., 0., Field::InfoString(None, Some(0x8bf))),
+        (350., -33., 0., Field::String(0x935)),
+        (350., -19., 0., Field::String(0x936)),
+        (430., -33., 32., Field::Kills),
+        (430., -19., 32., Field::Deaths),
+        (10., 10., 287., Field::String(0x937)),
+        (10., 141., 287., Field::String(0x938)),
+        (315., 10., 315., Field::String(0x939)),
+        (16., 157., 0., Field::Bonus),
+    ] {
+        caption(x, y, width, field);
     }
     for (i, id) in [0x8b6, 0x8bd, 0x8bc, 0x8ba, 0x8bb, 0x8b7, 0x8b8, 0x8b9].into_iter().enumerate()
     {
-        let y = -117.0 + i as f32 * 14.0;
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(504.0, y),
-            94.0,
-            Field::InfoString(Some(id), None),
-        );
-        label(commands, stats, art.font.clone(), Vec2::new(470.0, y), 32.0, Field::CombatValue(i));
+        let y = -117. + i as f32 * 14.;
+        caption(504., y, 94., Field::InfoString(Some(id), None));
+        caption(470., y, 32., Field::CombatValue(i));
     }
     for (i, id) in (1052..1064).enumerate() {
-        let x = if i < 6 { 350.0 } else { 495.0 };
-        let y = -131.0 + (i % 6) as f32 * 14.0;
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(x, y),
-            0.0,
-            Field::InfoString(None, Some(id)),
-        );
+        let x = if i < 6 { 350. } else { 495. };
+        caption(x, -131. + (i % 6) as f32 * 14., 0., Field::InfoString(None, Some(id)));
     }
-    label(
-        commands,
-        stats,
-        art.font.clone(),
-        Vec2::new(474.0, -33.0),
-        0.0,
-        Field::InfoString(None, Some(0x8bf)),
-    );
-    label(commands, stats, art.font.clone(), Vec2::new(350.0, -33.0), 0.0, Field::String(0x935));
-    label(commands, stats, art.font.clone(), Vec2::new(350.0, -19.0), 0.0, Field::String(0x936));
-    // Retail `ReviewCharacterScreen.cpp:1026`: the counts, 80 to the right.
-    label(commands, stats, art.font.clone(), Vec2::new(430.0, -33.0), 32.0, Field::Kills);
-    label(commands, stats, art.font.clone(), Vec2::new(430.0, -19.0), 32.0, Field::Deaths);
-
-    label(commands, stats, art.font.clone(), Vec2::new(10.0, 10.0), 287.0, Field::String(0x937));
-    label(commands, stats, art.font.clone(), Vec2::new(10.0, 141.0), 287.0, Field::String(0x938));
-    label(commands, stats, art.font.clone(), Vec2::new(315.0, 10.0), 315.0, Field::String(0x939));
-    label(commands, stats, art.font.clone(), Vec2::new(16.0, 157.0), 0.0, Field::Bonus);
-    const ATTRIBUTE_NAMES: [usize; 7] = [0x924, 0x925, 0x926, 0x927, 0x928, 0x92a, 0x929];
-    for (i, attribute) in EnumSet::<Attribute>::all().iter().enumerate() {
-        let y = 25.0 + i as f32 * 14.0;
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(10.0, y),
-            123.0,
-            Field::String(ATTRIBUTE_NAMES[i]),
-        );
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(264.0, y),
-            33.0,
-            Field::Attribute(attribute),
-        );
+    let names = [0x924, 0x925, 0x926, 0x927, 0x928, 0x92a, 0x929];
+    let attributes = EnumSet::<Attribute>::all().iter().zip(names).enumerate();
+    for (i, (attribute, name)) in attributes.clone() {
+        let y = 25. + i as f32 * 14.;
+        caption(10., y, 123., Field::String(name));
+        caption(264., y, 33., Field::Attribute(attribute));
+    }
+    for i in 0..17 {
+        caption(350., 26. + i as f32 * 14., 0., Field::Effect(i));
+    }
+    for (i, (attribute, _)) in attributes {
         bar(
             commands,
             stats,
             art.slider.clone(),
-            Vec2::new(136.0, y + 1.0),
+            Vec2::new(136., 26. + i as f32 * 14.),
             Bar::Attribute(attribute),
             0,
         );
     }
-    for (i, y) in [25.0, 49.0, 78.0].into_iter().enumerate() {
+    for (i, (y, button)) in [
+        (25., EffectButton::Filter(EffectFilter::Beneficial)),
+        (49., EffectButton::Filter(EffectFilter::Detrimental)),
+        (78., EffectButton::Items),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let at = Vec2::new(316.0, y);
         commands
             .spawn((
-                EffectButton(i),
+                button,
                 button_art(
                     art.effect_filters.clone(),
                     at,
@@ -334,17 +304,6 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) -
             ChildOf(stats),
         ))
         .observe(crate::presentation::retail_controls::scroll_wheel);
-    for i in 0..17 {
-        label(
-            commands,
-            stats,
-            art.font.clone(),
-            Vec2::new(350.0, 26.0 + i as f32 * 14.0),
-            0.0,
-            Field::Effect(i),
-        );
-    }
-
     let skills = panel(commands, root, Page::Skills);
     picture(commands, skills, art.skills_page.clone(), 2, Vec2::ZERO);
     let expert = picture(commands, skills, art.skills_page.clone(), 0, Vec2::new(310.0, -165.0));
@@ -398,22 +357,11 @@ fn select_filter(
     mut commands: Commands,
 ) {
     if let Ok(button) = buttons.get(click.entity) {
-        match button.0 {
-            0 => {
-                info.filter = if info.filter == EffectFilter::Beneficial {
-                    EffectFilter::All
-                } else {
-                    EffectFilter::Beneficial
-                }
+        match *button {
+            EffectButton::Filter(filter) => {
+                info.filter = if info.filter == filter { EffectFilter::All } else { filter };
             }
-            1 => {
-                info.filter = if info.filter == EffectFilter::Detrimental {
-                    EffectFilter::All
-                } else {
-                    EffectFilter::Detrimental
-                }
-            }
-            _ => info.items = !info.items,
+            EffectButton::Items => info.items = !info.items,
         }
         commands
             .trigger(SetSliderValue { entity: *slider, change: SliderValueChange::Absolute(0.0) });
@@ -423,19 +371,6 @@ fn toggle_info(_: On<Activate>, mut info: Single<&mut StatsInfo>) {
     info.armour = !info.armour;
 }
 
-fn skill_category(skill: Skill) -> usize {
-    use Skill::*;
-    match skill {
-        Sword | Axe | Polearm | MaceAndFlail | Dagger | StaffAndWand | Shield | ModernWeapon
-        | Bow | ThrowingAndSling | MartialArts => 0,
-        LocksAndTraps | Stealth | Music | Pickpocket | Scouting => 1,
-        CloseCombat | RangedCombat | DualWeapons | CriticalStrike | Artifacts | Mythology
-        | Communication | Engineering => 2,
-        Wizardry | Divinity | Alchemy | Psionics | FireMagic | WaterMagic | AirMagic
-        | EarthMagic | MentalMagic | DivineMagic => 3,
-        PowerStrike | PowerCast | IronWill | IronSkin | Reflextion | SnakeSpeed | EagleEye => 4,
-    }
-}
 fn words(value: impl std::fmt::Debug) -> String {
     let value = format!("{value:?}");
     let mut result = String::new();
@@ -447,6 +382,17 @@ fn words(value: impl std::fmt::Debug) -> String {
     }
     result
 }
+fn condition_heading(prefix: &str, name: &str) -> String {
+    // Trim only the outer edges of the joined heading, just as retail displays it.
+    if prefix.trim().is_empty() {
+        name.trim().to_owned()
+    } else if name.trim().is_empty() {
+        prefix.trim().to_owned()
+    } else {
+        format!("{} {}", prefix.trim_start(), name.trim_end())
+    }
+}
+
 pub(super) fn show_pages(
     selected: Single<&SelectedTab, With<PageTabs>>,
     buttons: Query<&PageButton>,
@@ -487,7 +433,9 @@ pub(super) fn refresh(
     strings: crate::presentation::screen_art::GameStrings,
     mut fields: Query<(&Field, &mut BitmapText)>,
     mut info_background: Query<&mut Picture, With<InfoBackground>>,
+    mut scratch: Local<String>,
 ) -> Result {
+    use std::borrow::Cow;
     let member = screen.member;
     let ((calling, usable), vitals, ailing, attributes, skills) = characters.get(member).unwrap();
 
@@ -501,21 +449,21 @@ pub(super) fn refresh(
     let armour_view = info.as_ref().is_some_and(|info| info.armour);
     let effect_filter = info.as_ref().map_or(EffectFilter::All, |info| info.filter);
     let show_items = info.as_ref().is_some_and(|info| info.items);
-    let catalog = &content.items;
     let worn = |slot| held.worn(member, slot);
-    let unidentified = worn(EquipSlot::Primary)
-        .and_then(|item| held.known(item))
-        .is_some_and(|known| !known.identified);
+    let main = worn(EquipSlot::Primary);
+    let unarmed = main.is_none() && worn(EquipSlot::Secondary).is_none();
+    let unidentified =
+        main.and_then(|item| held.known(item)).is_some_and(|known| !known.identified);
     let table = strings.table();
     let spell_catalog = &content.spells;
     let string = |id| table.and_then(|table| table.get(id)).unwrap_or("");
     let mut effects = Vec::new();
     if show_items {
-        let identified = |&(_, item): &(EquipSlot, Entity)| {
-            held.known(item).is_some_and(|known| known.identified)
-        };
-        for (slot, item) in held.in_use(member).filter(identified) {
-            let Some(definition) = held.id(item).map(|id| &catalog[id]) else { continue };
+        for (slot, item) in held.in_use(member) {
+            let Some((definition, known, ..)) = held.details(item) else { continue };
+            if !known.identified {
+                continue;
+            }
             let armour = if definition.armor_class_bonus < 0
                 || (!matches!(
                     slot,
@@ -531,25 +479,28 @@ pub(super) fn refresh(
                 0
             };
             let cursed = curses.get(item).is_ok_and(|curse| !curse.released);
-            let beneficial = definition.hit_bonus > 0
-                || armour > 0
-                || definition.resistance_bonus.values().any(|&value| value > 0);
-            let detrimental = definition.hit_bonus < 0
-                || armour < 0
-                || cursed
-                || definition.resistance_bonus.values().any(|&value| value < 0);
+            let mut beneficial = definition.hit_bonus > 0 || armour > 0;
+            let mut detrimental = definition.hit_bonus < 0 || armour < 0 || cursed;
+            for &value in definition.resistance_bonus.values() {
+                beneficial |= value > 0;
+                detrimental |= value < 0;
+                if beneficial && detrimental {
+                    break;
+                }
+            }
             if !(beneficial || detrimental)
                 || (effect_filter == EffectFilter::Beneficial && !beneficial)
                 || (effect_filter == EffectFilter::Detrimental && !detrimental)
             {
                 continue;
             }
-            effects.push((held.name(item, catalog, false).unwrap_or_default(), true));
+            effects.push((Cow::Borrowed(definition.name.as_str()), true));
             if definition.hit_bonus != 0 {
-                effects.push((format!("{} {:+}", string(0x8b7), definition.hit_bonus), false));
+                effects
+                    .push((format!("{} {:+}", string(0x8b7), definition.hit_bonus).into(), false));
             }
             if armour != 0 {
-                effects.push((format!("{} {:+}", string(0x8df), armour), false));
+                effects.push((format!("{} {:+}", string(0x8df), armour).into(), false));
             }
             for (realm, &bonus) in definition.resistance_bonus.iter() {
                 if bonus != 0 {
@@ -559,21 +510,22 @@ pub(super) fn refresh(
                             string(0x30b + realm as usize),
                             string(0x8e0),
                             bonus
-                        ),
+                        )
+                        .into(),
                         false,
                     ));
                 }
             }
             if cursed {
-                effects.push((string(0x8e1).to_owned(), false));
+                effects.push((Cow::Borrowed(string(0x8e1)), false));
             }
-            effects.push((String::new(), false));
+            effects.push((Cow::Borrowed(""), false));
         }
     } else if effect_filter != EffectFilter::Beneficial {
         if vitals.is_dead() {
-            effects.push((format!("{} {}", string(0x8d1), string(0x390)).trim().to_owned(), true));
-            effects.push((string(0x8d2).to_owned(), false));
-            effects.push((String::new(), false));
+            effects.push((condition_heading(string(0x8d1), string(0x390)).into(), true));
+            effects.push((Cow::Borrowed(string(0x8d2)), false));
+            effects.push((Cow::Borrowed(""), false));
         } else {
             let mut conditions: Vec<_> = ailing.iter().collect();
             conditions.sort_unstable_by_key(|(condition, _)| std::cmp::Reverse(*condition));
@@ -585,22 +537,28 @@ pub(super) fn refresh(
                     _ => 0x348 + ordinal * 4,
                 };
                 let name = string(name_id);
-                let name = if name.is_empty() { words(condition) } else { name.to_owned() };
-                effects.push((format!("{} {}", string(0x8d1), name).trim().to_owned(), true));
+                let fallback;
+                let name = if name.is_empty() {
+                    fallback = words(condition);
+                    &fallback
+                } else {
+                    name
+                };
+                effects.push((condition_heading(string(0x8d1), name).into(), true));
                 if matches!(lasting, crate::game::characters::Lasting::Indefinite) {
-                    effects.push((string(0x8d2).to_owned(), false));
+                    effects.push((Cow::Borrowed(string(0x8d2)), false));
                 }
-                effects.push((String::new(), false));
+                effects.push((Cow::Borrowed(""), false));
             }
         }
     }
     if effect_filter != EffectFilter::Detrimental && !show_items {
         let shared = party.as_ref().into_iter().flat_map(|party| laid.listed(**party));
         for (effect, turns) in laid.listed(screen.member).chain(shared) {
-            effects.push((spell_catalog[effect.spell].name.clone(), true));
+            effects.push((Cow::Borrowed(spell_catalog[effect.spell].name.as_str()), true));
             let turns = turns.unwrap_or(0);
-            effects.push((format!("Power {} · {} turns", effect.power, turns), false));
-            effects.push((String::new(), false));
+            effects.push((format!("Power {} · {} turns", effect.power, turns).into(), false));
+            effects.push((Cow::Borrowed(""), false));
         }
     }
     let maximum = effects.len().max(17) - 17;
@@ -614,76 +572,85 @@ pub(super) fn refresh(
             maximum as f32,
         );
     }
+    let mut best_by_skill = None;
     for (field, mut text) in &mut fields {
+        let effect = match *field {
+            Field::Effect(index) => effects.get(index + offset),
+            _ => None,
+        };
         let palette = match *field {
-            Field::Effect(index)
-                if effects.get(index + offset).is_some_and(|(_, heading)| *heading) =>
-            {
-                Some(art.green.clone())
-            }
+            Field::Effect(_) if effect.is_some_and(|(_, heading)| *heading) => Some(&art.green),
             Field::SkillName(skill) => {
                 let active = usable.0.contains(skill);
                 let level = skills[skill];
                 let best = level > 0
                     && roster.as_ref().is_some_and(|roster| {
-                        profiles
-                            .iter_many(roster.iter())
-                            .matched()
-                            .all(|other| other[skill] <= level)
+                        let best = best_by_skill.get_or_insert_with(|| {
+                            let mut best = enum_map::EnumMap::<Skill, u32>::default();
+                            for other in profiles.iter_many(roster.iter()).matched() {
+                                for (skill, level) in &mut best {
+                                    *level = (*level).max(other[skill]);
+                                }
+                            }
+                            best
+                        });
+                        best[skill] <= level
                     });
                 match (best, active) {
-                    (true, true) => Some(art.yellow.clone()),
-                    (true, false) => Some(art.beige.clone()),
-                    (false, false) => Some(art.gray.clone()),
+                    (true, true) => Some(&art.yellow),
+                    (true, false) => Some(&art.beige),
+                    (false, false) => Some(&art.gray),
                     (false, true) => None,
                 }
             }
             _ => None,
         };
-        if text.palette != palette {
-            text.palette = palette;
+        if text.palette.as_ref() != palette {
+            text.palette = palette.cloned();
         }
-        let value = match *field {
-            Field::String(id) => string(id).to_owned(),
+        let mut number = |value: u32| {
+            format_text(&mut text, &mut scratch, format_args!("{value}"));
+        };
+        match *field {
+            Field::String(id) => set_text(&mut text, string(id)),
             Field::InfoString(combat, armour) => {
-                (if armour_view { armour } else { combat }).map_or("", string).to_owned()
+                set_text(&mut text, (if armour_view { armour } else { combat }).map_or("", string));
             }
-            Field::Attribute(attribute) => attributes[attribute].to_string(),
-            Field::Kills => tally.kills.to_string(),
-            Field::Deaths => tally.deaths.to_string(),
-            Field::Skill(skill) => skills[skill].to_string(),
+            Field::Attribute(attribute) => number(attributes[attribute]),
+            Field::Kills => number(tally.kills),
+            Field::Deaths => number(tally.deaths),
+            Field::Skill(skill) => number(skills[skill]),
             Field::SkillName(skill) => {
-                string(crate::content::ui::SKILL_NAMES + skill as usize).to_owned()
+                set_text(&mut text, string(crate::content::ui::SKILL_NAMES + skill as usize))
             }
             Field::Bonus => {
-                format!(
-                    "{} {}",
-                    string(
-                        crate::content::ui::SKILL_NAMES
-                            + calling.profession.row().bonus_skill as usize
+                format_text(
+                    &mut text,
+                    &mut scratch,
+                    format_args!(
+                        "{} {}",
+                        string(
+                            crate::content::ui::SKILL_NAMES
+                                + calling.profession.row().bonus_skill as usize
+                        ),
+                        string(0x8c5)
                     ),
-                    string(0x8c5)
-                )
+                );
             }
-            Field::Effect(index) => {
-                effects.get(index + offset).map(|(value, _)| value.clone()).unwrap_or_default()
-            }
-            Field::HandName(_) if armour_view => String::new(),
-            Field::HandName(left) => {
-                let empty =
-                    worn(EquipSlot::Primary).is_none() && worn(EquipSlot::Secondary).is_none();
-                string(match (empty, left) {
+            Field::Effect(_) => set_text(&mut text, effect.map_or("", |(value, _)| value.as_ref())),
+            Field::HandName(_) | Field::CombatValue(_) if armour_view => set_text(&mut text, ""),
+            Field::HandName(left) => set_text(
+                &mut text,
+                string(match (unarmed, left) {
                     (true, true) => 0x8b5,
                     (true, false) => 0x8b4,
                     (false, true) => 0x8b2,
                     (false, false) => 0x8b3,
-                })
-                .to_owned()
-            }
-            Field::CombatValue(_) if armour_view => String::new(),
+                }),
+            ),
             Field::CombatValue(index) => {
                 if unidentified && index != 8 {
-                    "?".to_owned()
+                    set_text(&mut text, "?");
                 } else {
                     match index {
                         1 => {
@@ -691,24 +658,33 @@ pub(super) fn refresh(
                             let min = dice.base + dice.count;
                             let max = dice.base + dice.count * dice.sides;
                             let scale = 100 + hand.damage;
-                            format!(
-                                "{}-{}",
-                                ((min * scale + 50) / 100).max(1),
-                                ((max * scale + 50) / 100).max(1)
-                            )
+                            format_text(
+                                &mut text,
+                                &mut scratch,
+                                format_args!(
+                                    "{}-{}",
+                                    ((min * scale + 50) / 100).max(1),
+                                    ((max * scale + 50) / 100).max(1)
+                                ),
+                            );
                         }
-                        3 => hand.attacks.to_string(),
-                        4 => hand.swings.most.to_string(),
-                        5 => format!("{:+}", hand.to_hit),
-                        7 => format!("{:+}%", hand.damage),
-                        8 => (attacks.0 + hand.initiative).to_string(),
-                        _ => String::new(),
+                        3 => number(hand.attacks),
+                        4 => number(hand.swings.most),
+                        5 => {
+                            format_text(&mut text, &mut scratch, format_args!("{:+}", hand.to_hit))
+                        }
+                        7 => {
+                            format_text(&mut text, &mut scratch, format_args!("{:+}%", hand.damage))
+                        }
+                        8 => format_text(
+                            &mut text,
+                            &mut scratch,
+                            format_args!("{}", attacks.0 + hand.initiative),
+                        ),
+                        _ => set_text(&mut text, ""),
                     }
                 }
             }
-        };
-        if text.value != value {
-            text.value = value;
         }
     }
     for mut picture in &mut info_background {
@@ -727,48 +703,24 @@ pub(super) fn layout_skills(
         &crate::game::actors::UsableSkills,
         &crate::game::actors::Skills,
     )>,
-    mut rows: Query<
-        (Entity, &SkillRow, &mut Node, &mut Visibility),
-        (Without<Bar>, Without<CategoryIcon>),
-    >,
+    mut rows: Query<(&SkillRow, &mut Node, &mut Visibility), (Without<Bar>, Without<CategoryIcon>)>,
     mut bars: Query<(&Bar, &mut PictureCrop), Without<SkillRow>>,
     mut backdrop: Query<&mut Picture, With<ExpertBackdrop>>,
     mut icons: Query<(&CategoryIcon, &mut Visibility), Without<SkillRow>>,
 ) {
     let ((training, abilities), usable, skills) = characters.get(screen.member).unwrap();
-    let mut ordered: Vec<_> =
-        rows.iter().map(|(entity, row, _, _)| (row.0 as usize, entity)).collect();
-    ordered.sort_unstable_by_key(|(skill, _)| *skill);
-    let origins = [(352.0, 8.0), (352.0, 204.0), (34.0, 9.0), (34.0, 134.0), (352.0, -132.0)];
-    let mut counts = [0usize; 5];
-    for (_, entity) in ordered {
-        let Ok((_, row, mut node, mut visibility)) = rows.get_mut(entity) else { continue };
-        let category = skill_category(row.0);
-        let shown = usable.0.contains(row.0) || training.0[row.0] > 0 || skills[row.0] > 0;
-        crate::presentation::screen_art::display_if(&mut node, shown);
-        visibility.set_if_neq(visible_if(shown));
-        if shown {
-            let (x, y) = origins[category];
-            let top = px(y + counts[category] as f32 * 14.0);
-            if node.left != px(x) {
-                node.left = px(x);
-            }
-            if node.top != top {
-                node.top = top;
-            }
-            counts[category] += 1;
-        }
+    let (positions, experts) = skill_rows(
+        [(352.0, 8.0), (352.0, 204.0), (34.0, 9.0), (34.0, 134.0), (352.0, -132.0)],
+        |skill| usable.0.contains(skill) || training.0[skill] > 0 || skills[skill] > 0,
+    );
+    for (row, mut node, mut visibility) in &mut rows {
+        place_skill_row(&mut node, &mut visibility, positions[row.0]);
     }
     for mut picture in &mut backdrop {
-        {
-            let frame = usize::from(counts[4] > 0);
-            if picture.frame != frame {
-                picture.frame = frame;
-            }
-        }
+        picture.reborrow().map_unchanged(|p| &mut p.frame).set_if_neq(usize::from(experts));
     }
     for (icon, mut visibility) in &mut icons {
-        visibility.set_if_neq(visible_if(icon.0 != 4 || counts[4] > 0));
+        visibility.set_if_neq(visible_if(icon.0 != 4 || experts));
     }
     for (bar, mut crop) in &mut bars {
         let (start, end) = match *bar {
@@ -801,10 +753,9 @@ pub(super) fn style_effect_buttons(
     buttons: Query<(Entity, &EffectButton, Has<Selected>)>,
 ) {
     for (entity, button, selected) in &buttons {
-        let active = match button.0 {
-            0 => info.filter == EffectFilter::Beneficial,
-            1 => info.filter == EffectFilter::Detrimental,
-            _ => info.items,
+        let active = match *button {
+            EffectButton::Filter(filter) => info.filter == filter,
+            EffectButton::Items => info.items,
         };
         crate::presentation::retail_controls::set_selected(&mut commands, entity, active, selected);
     }

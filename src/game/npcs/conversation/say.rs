@@ -19,7 +19,7 @@ use crate::game::combat::Battle;
 use crate::game::data::Catalogs;
 use crate::game::factions::{FactionNews, Factions};
 use crate::game::inventory::PartyInventory;
-use crate::game::items::{Give, Items, Lose, Place, Put, make, roll_amount};
+use crate::game::items::{Give, Items, Lose, Place, Put, make};
 use crate::game::npcs::access::{NpcActors, Scripts};
 use crate::game::npcs::recruit;
 use crate::game::npcs::story::{self, Readings, StoryFacts};
@@ -53,73 +53,55 @@ enum Step {
         giver: Entity,
     },
     Ask(Asked),
-    /// The person has no more to say to the party.
-    End,
-    /// The person has no more to say and goes back to what they were
-    /// doing, against the party.
-    Resume,
 }
 
-/// What the person still has to say and do, in order. Its ending, once
-/// queued, stays last.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    Leave,
+    Hostility,
+}
+
+/// Speech and actions in order, followed by any pending departure.
 #[derive(Component, Debug, Default)]
-pub struct Script(VecDeque<Step>);
+pub struct Script {
+    steps: VecDeque<Step>,
+    ending: Option<Ending>,
+}
 
 impl Script {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn push(&mut self, step: Step) {
-        match self.0.back() {
-            Some(Step::End | Step::Resume) => self.0.insert(self.0.len() - 1, step),
-            _ => self.0.push_back(step),
-        }
+        self.steps.is_empty() && self.ending.is_none()
     }
 
     /// The person will say a quote, asking its price first if it has one.
     pub(crate) fn say(&mut self, quote: u16) {
-        self.push(Step::Say { quote, line: 0, free: false });
+        self.steps.push_back(Step::Say { quote, line: 0, free: false });
     }
 
     /// Whatever was to come is dropped, and the person says a quote.
     pub(crate) fn restart(&mut self, quote: u16) {
-        self.0.clear();
+        *self = Self::default();
         self.say_free(quote);
     }
 
     /// The person will say a quote whatever its price.
     pub(super) fn say_free(&mut self, quote: u16) {
-        self.push(Step::Say { quote, line: 0, free: true });
+        self.steps.push_back(Step::Say { quote, line: 0, free: true });
     }
 
     /// The conversation ends once everything queued has been said.
     pub(super) fn end(&mut self) {
-        if !matches!(self.0.back(), Some(Step::End | Step::Resume)) {
-            self.0.push_back(Step::End);
-        }
+        self.ending.get_or_insert(Ending::Leave);
     }
 
-    /// The conversation ends once everything queued has been said, and the
-    /// person turns on the party.
+    /// The person turns on the party after they are done speaking.
     pub(super) fn resume(&mut self) {
-        if matches!(self.0.back(), Some(Step::End | Step::Resume)) {
-            self.0.pop_back();
-        }
-        self.0.push_back(Step::Resume);
+        self.ending = Some(Ending::Hostility);
     }
 
     fn ask(&mut self, asked: Asked) {
-        self.push(Step::Ask(asked));
+        self.steps.push_back(Step::Ask(asked));
     }
-}
-
-/// Something was queued, or what the conversation waited on is over: it
-/// goes on with whatever comes next.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub(crate) struct Continue {
-    #[event_target]
-    pub conversation: Entity,
 }
 
 /// A line has been heard out; the screen says so.
@@ -132,16 +114,19 @@ pub struct Spoken {
 /// A line that was heard out is gone, and the conversation goes on.
 pub(super) fn spoken(
     spoken: On<Spoken>,
-    lines: Query<(&SaidIn, &ConversationSpeech)>,
+    mut lines: Query<(&SaidIn, &mut ConversationSpeech)>,
     mut conversations: Query<&mut Conversation>,
     mut commands: Commands,
 ) -> Result {
-    let Ok((&SaidIn(conversation), line)) = lines.get(spoken.speech) else {
+    let Ok((&SaidIn(conversation), mut line)) = lines.get_mut(spoken.speech) else {
         return Ok(());
     };
-    conversations.get_mut(conversation)?.transcript.push(TranscriptLine::Npc(line.text.clone()));
+    conversations
+        .get_mut(conversation)?
+        .transcript
+        .push(TranscriptLine::Npc(std::mem::take(&mut line.text)));
     commands.entity(spoken.speech).despawn();
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -159,7 +144,7 @@ pub(super) fn interrupt(
 /// The person's lines do not hold what was to be said: nothing more is.
 pub(super) fn fall_silent(talk: &mut DialogueItem, commands: &mut Commands, why: &str) {
     warn!("a conversation falls silent: {why}");
-    talk.script.0.clear();
+    *talk.script = Script::default();
     if talk.closing {
         commands.entity(talk.entity).despawn();
     }
@@ -172,8 +157,8 @@ pub(super) fn fall_silent(talk: &mut DialogueItem, commands: &mut Commands, why:
 /// question is put; an ending ends it. With nothing left, one who has
 /// become a friend greets the party, and a conversation the party has left
 /// is over.
-pub(super) fn carry_on(
-    go: On<Continue>,
+pub(crate) fn carry_on(
+    In(conversation): In<Entity>,
     mut talks: Query<Dialogue>,
     (scripts, actors, voices, readings): (Scripts, NpcActors, Voices, Readings),
     (mut npcs, groups, aliases): (Query<&mut Npc>, Query<&GroupMember>, Query<&Alias>),
@@ -189,14 +174,13 @@ pub(super) fn carry_on(
     ),
     mut commands: Commands,
 ) -> Result {
-    let conversation = go.conversation;
     let mut talk = talks.get_mut(conversation)?;
     let closing = talk.closing;
     // The person must still be there to talk with, and the party free to.
     if !entering.is_empty()
         || battle.is_some()
         || camp.is_some()
-        || !actors.available(talk.conversation.actor)
+        || !actors.available(talk.conversation.actor, &factions)
     {
         commands.entity(conversation).despawn();
         return Ok(());
@@ -213,53 +197,55 @@ pub(super) fn carry_on(
     loop {
         let actor = talk.conversation.actor;
         let Some(def) = actors.definition(actor) else { return Ok(()) };
-        let Some(step) = talk.script.0.pop_front() else {
-            if closing {
-                commands.entity(conversation).despawn();
-                return Ok(());
+        let Some(step) = talk.script.steps.pop_front() else {
+            match talk.script.ending.take() {
+                Some(Ending::Leave) => {
+                    // Retail EndNpcDialogueSession: a companion remarks on
+                    // parting with someone who has a body and is no merchant.
+                    if talk.parting
+                        && !def.merchant
+                        && !actors.in_party(actor)
+                        && actors.active_body(actor).is_some()
+                    {
+                        remarks.write(PartyRemark {
+                            event: PARTING_REMARK,
+                            after: 1.0,
+                            speaker: None,
+                        });
+                    }
+                }
+                Some(Ending::Hostility) => {
+                    // Retail ResumeNpc: cool toward the party at best.
+                    if let Ok(mut npc) = npcs.get_mut(actor)
+                        && npc.disposition > 32
+                    {
+                        npc.disposition = 25;
+                    }
+                    if let Some(&GroupMember(group)) =
+                        actors.active_body(actor).and_then(|body| groups.get(body).ok())
+                    {
+                        commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
+                    }
+                }
+                None if !closing => {
+                    // One who has become a friend greets the party as one.
+                    if let Ok(npc) = npcs.get(actor)
+                        && talk.conversation.menu
+                        && Regard::of(&talk, &actors, &voices, &factions)
+                            .is_some_and(|regard| regard.band(npc) == Stance::Friendly)
+                    {
+                        talk.conversation.menu = false;
+                        talk.script.say(greeting(npc, def));
+                        continue;
+                    }
+                    return Ok(());
+                }
+                None => {}
             }
-            // One who has become a friend greets the party as one.
-            if let Ok(npc) = npcs.get(actor)
-                && talk.conversation.menu
-                && Regard::of(&talk, &actors, &voices, &factions)
-                    .is_some_and(|regard| regard.band(npc) == Stance::Friendly)
-            {
-                talk.conversation.menu = false;
-                talk.script.say(greeting(npc, def));
-                continue;
-            }
+            commands.entity(conversation).despawn();
             return Ok(());
         };
         let (quote, line, free) = match step {
-            // Leaving one who has a body and is no merchant, a member has
-            // something to say about it a second later (retail
-            // `EndNpcDialogueSession`).
-            Step::End => {
-                if talk.parting
-                    && !def.merchant
-                    && !actors.in_party(actor)
-                    && actors.active_body(actor).is_some()
-                {
-                    remarks.write(PartyRemark { event: PARTING_REMARK, after: 1.0, speaker: None });
-                }
-                commands.entity(conversation).despawn();
-                return Ok(());
-            }
-            // They are cool toward the party at best, and their group is
-            // against it (retail `ResumeNpc`).
-            Step::Resume => {
-                if let Ok(mut npc) = npcs.get_mut(actor)
-                    && npc.disposition > 32
-                {
-                    npc.disposition = 25;
-                }
-                let group = actors.active_body(actor).and_then(|body| groups.get(body).ok());
-                if let Some(&GroupMember(group)) = group {
-                    commands.trigger(Stand { group, stance: Some(Stance::Hostile) });
-                }
-                commands.entity(conversation).despawn();
-                return Ok(());
-            }
             Step::Ask(asked) => {
                 if closing {
                     commands.entity(conversation).despawn();
@@ -271,7 +257,7 @@ pub(super) fn carry_on(
             // It is given before anything more is said.
             Step::Give { gift, giver } => {
                 commands.run_system_cached_with(deliver, (conversation, giver, gift));
-                commands.trigger(Continue { conversation });
+                commands.run_system_cached_with(carry_on, conversation);
                 return Ok(());
             }
             Step::Say { quote, line, free } => (quote, line, free),
@@ -302,11 +288,10 @@ pub(super) fn carry_on(
             && line == 0
             && let Ok(mut npc) = npcs.get_mut(actor)
             && std::mem::take(&mut npc.greeting_pending)
-            && story.remember_topic(TopicCategory::Person, &def.source_name)
         {
-            talk.conversation.learned_topics.insert(def.source_name.to_lowercase());
+            story.remember_topic(TopicCategory::Person, &def.source_name, Some(conversation));
         }
-        let text = q.text.get(line).cloned().unwrap_or_default();
+        let text = q.text.get(line);
         let last = line + 1 >= q.text.len();
         if last {
             let mut failure = None;
@@ -319,21 +304,22 @@ pub(super) fn carry_on(
                         None
                     }
                     DialogueOp::Mention { category, text } => {
-                        if story.remember_topic(*category, text) {
-                            talk.conversation.learned_topics.insert(text.trim().to_lowercase());
-                        }
+                        story.remember_topic(*category, text, Some(conversation));
                         None
                     }
                     DialogueOp::Give(gift) => {
-                        talk.script.push(Step::Give { gift: *gift, giver: actor });
+                        talk.script.steps.push_back(Step::Give { gift: *gift, giver: actor });
                         None
                     }
                     DialogueOp::AdjustDisposition { npc, delta } => {
                         if let Some(target) = actors.shown(npc)
                             && let Ok(mut n) = npcs.get_mut(target)
                         {
-                            n.disposition =
+                            let disposition =
                                 (i16::from(n.disposition) + i16::from(*delta)).clamp(0, 99) as u8;
+                            if n.disposition != disposition {
+                                n.disposition = disposition;
+                            }
                         }
                         None
                     }
@@ -416,43 +402,46 @@ pub(super) fn carry_on(
                 return Ok(());
             }
         } else {
-            talk.script.0.push_front(Step::Say { quote, line: line + 1, free: true });
+            talk.script.steps.push_front(Step::Say { quote, line: line + 1, free: true });
         }
         // Texts that are not spoken (retail `SpeakNpcSubquote`).
-        let token = text.to_ascii_uppercase();
+        let mut sound_only = false;
         if !q.alert {
-            match token.as_str() {
-                "" => continue,
-                "EMPTY" | "BLANK" => {
-                    if (0x67..=0x69).contains(&quote) {
-                        talk.conversation.transcript.push(TranscriptLine::NoAnswer {
-                            npc: def.source_name.clone(),
-                            second: *alternate,
-                        });
-                        *alternate = !*alternate;
-                    }
-                    continue;
-                }
-                "UNKNOWN" => {
-                    talk.script.say(if rng.below(100) < 50 { 0x1c } else { 0x1d });
-                    continue;
-                }
-                "CLASSIFIED" => {
-                    talk.script.say(0x1e);
-                    continue;
-                }
-                _ => {}
+            let token = text.map_or("", |text| text.as_ref());
+            if token.is_empty() {
+                continue;
             }
+            if token.eq_ignore_ascii_case("EMPTY") || token.eq_ignore_ascii_case("BLANK") {
+                if (0x67..=0x69).contains(&quote) {
+                    talk.conversation.transcript.push(TranscriptLine::NoAnswer {
+                        npc: def.source_name.clone(),
+                        second: *alternate,
+                    });
+                    *alternate = !*alternate;
+                }
+                continue;
+            }
+            if token.eq_ignore_ascii_case("UNKNOWN") {
+                talk.script.say(if rng.below(100) < 50 { 0x1c } else { 0x1d });
+                continue;
+            }
+            if token.eq_ignore_ascii_case("CLASSIFIED") {
+                talk.script.say(0x1e);
+                continue;
+            }
+            sound_only = token.eq_ignore_ascii_case("SOUND");
         }
         let voice = (!q.alert).then(|| {
-            let letter = match line {
-                0 => String::new(),
-                line => char::from(b'a' + (line - 1).min(25) as u8).to_string(),
-            };
-            let name = aliases.get(actor).ok().map(|alias| alias.name);
-            format!("{}_{quote:03}{letter}", def.voice_stem(name))
+            use std::fmt::Write as _;
+            let name = aliases.get(actor).ok().map(|alias| alias.0);
+            let mut voice = def.voice_stem(name);
+            write!(voice, "_{quote:03}").expect("writing to a string");
+            if line != 0 {
+                voice.push(char::from(b'a' + (line - 1).min(25) as u8));
+            }
+            voice
         });
-        let text = if token == "SOUND" && !q.alert { String::new() } else { text };
+        let text = if sound_only { Default::default() } else { text.cloned().unwrap_or_default() };
         if closing {
             speech.write(NpcSpeech { speaker: def.source_name.clone(), text: text.clone() });
         }
@@ -475,7 +464,6 @@ fn deliver(
     held: Items,
     content: If<Res<Catalogs>>,
     level: Single<Entity, With<InPlay>>,
-    mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
     let (party, roster, inventory, at) = &mut *party;
@@ -498,7 +486,7 @@ fn deliver(
         }
         Gift::Item(id) => {
             let d = &content.items[*id];
-            let item = make(&mut commands, d, roll_amount(d, &mut rng, true), true);
+            let item = make(&mut commands, d, d.full_quantity(), true);
             let rests = if d.crucial && held.held(*party).is_none() {
                 Place::Hand
             } else {
@@ -513,14 +501,15 @@ fn deliver(
             let packed = roster.iter().find_map(|member| {
                 held.pack(member).into_iter().flatten().find(is).map(|item| (Some(member), item))
             });
-            let pooled = held.pool(*party).iter().copied().find(is).map(|item| (None, item));
-            packed.or(pooled).map(|(member, item)| {
-                commands.trigger(Lose { item, amount: 1 });
-                QuestReward::Taken {
-                    member: member
-                        .map(|member| characters.get(member).expect("a member").1.name.clone()),
-                }
-            })
+            packed
+                .or_else(|| held.pool(*party).iter().copied().find(is).map(|item| (None, item)))
+                .map(|(member, item)| {
+                    commands.trigger(Lose { item, amount: 1 });
+                    QuestReward::Taken {
+                        member: member
+                            .map(|member| characters.get(member).expect("a member").1.name.clone()),
+                    }
+                })
         }
     };
     if let Some(told) = told

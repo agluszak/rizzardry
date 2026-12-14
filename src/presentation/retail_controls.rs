@@ -119,16 +119,12 @@ use bevy::ui_widgets::{
 };
 
 #[derive(Component)]
-pub struct StepScrollbar {
-    height: f32,
-}
+pub struct StepScrollbar;
 #[derive(Component)]
 pub struct ScrollArrow {
     slider: Entity,
     step: f32,
 }
-#[derive(Component)]
-pub struct ScrollThumb(Entity);
 /// Attach to the content area that forwards wheel input to its own slider.
 #[derive(Component)]
 pub struct ScrollWheel(pub Entity);
@@ -205,7 +201,7 @@ pub fn step_scrollbar(
 ) -> Entity {
     let slider = commands
         .spawn((
-            StepScrollbar { height },
+            StepScrollbar,
             // Native vertical sliders increase upwards. Mirror the track's
             // coordinate system so scroll offsets increase downwards; counter-
             // mirror the thumb artwork. Value and native input stay authoritative.
@@ -223,10 +219,8 @@ pub fn step_scrollbar(
         .observe(cancel_slider_drag)
         .observe(scroll_wheel)
         .id();
-    commands.entity(slider).insert(ScrollWheel(slider));
     commands.spawn((
         SliderThumb,
-        ScrollThumb(slider),
         UiTransform::from_scale(Vec2::new(1.0, -1.0)),
         ControlSkin::new(4, 5, 4, 5, 4),
         Picture { sheet: sheet.clone(), frame: 4, at: Vec2::ZERO, bounds: Some(4) },
@@ -271,14 +265,20 @@ fn step_arrow(
 
 pub fn scroll_wheel(
     mut event: On<PointerScroll>,
-    targets: Query<&ScrollWheel>,
+    targets: Query<Option<&ScrollWheel>>,
+    sliders: Query<(), With<StepScrollbar>>,
     mut commands: Commands,
 ) {
-    if let Ok(target) = targets.get(event.entity)
+    let slider = if sliders.contains(event.entity) {
+        Some(event.entity)
+    } else {
+        targets.get(event.entity).ok().flatten().map(|target| target.0)
+    };
+    if let Some(slider) = slider
         && event.y != 0.0
     {
         commands.trigger(SetSliderValue {
-            entity: target.0,
+            entity: slider,
             change: SliderValueChange::RelativeStep(if event.y < 0.0 { 1.0 } else { -1.0 }),
         });
         event.propagate(false);
@@ -286,9 +286,9 @@ pub fn scroll_wheel(
 }
 
 pub fn sync_scrollbars(
-    sliders: Query<(&StepScrollbar, &SliderValue, &SliderRange)>,
+    sliders: Query<(&Node, &SliderValue, &SliderRange), With<StepScrollbar>>,
     arrows: Query<(Entity, &ScrollArrow, Has<InteractionDisabled>)>,
-    mut thumbs: Query<(&ScrollThumb, &mut Picture, &mut Visibility)>,
+    mut thumbs: Query<(&ChildOf, &mut Picture, &mut Visibility), With<SliderThumb>>,
     mut commands: Commands,
 ) {
     for (entity, arrow, disabled) in &arrows {
@@ -297,12 +297,12 @@ pub fn sync_scrollbars(
         set_enabled(&mut commands, entity, enabled, disabled);
     }
     for (thumb, mut picture, mut visibility) in &mut thumbs {
-        let Ok((scroll, value, range)) = sliders.get(thumb.0) else { continue };
+        let Ok((track, value, range)) = sliders.get(thumb.parent()) else { continue };
+        let Val::Px(height) = track.height else { continue };
         let extent = range.end() - range.start();
         visibility.set_if_neq(visible_if(extent > 0.0));
         let y = if extent > 0.0 {
-            ((scroll.height - 10.0) * (1.0 - ((value.0 - range.start()) / extent).clamp(0.0, 1.0)))
-                .floor()
+            ((height - 10.0) * (1.0 - ((value.0 - range.start()) / extent).clamp(0.0, 1.0))).floor()
         } else {
             0.0
         };
@@ -393,5 +393,27 @@ fn pass_other_clicks(mut click: On<bevy::picking::events::PointerClick>) {
 fn primary_press(event: On<bevy::picking::events::PointerPress>, mut commands: Commands) {
     if event.button != bevy::picking::pointer::PointerButton::Primary {
         commands.entity(event.entity).remove::<Pressed>();
+    }
+}
+
+/// Keep existing rows (and their focus) by key; the child order follows the projection.
+pub(super) fn reconcile_rows<K: Eq + std::hash::Hash, T>(
+    commands: &mut Commands,
+    parent: Entity,
+    children: Option<&Children>,
+    rows: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> K,
+    old: impl Fn(Entity) -> Option<K>,
+    mut render: impl FnMut(&mut Commands, Option<Entity>, T) -> Entity,
+) {
+    let mut existing: std::collections::HashMap<_, _> =
+        children.into_iter().flatten().filter_map(|&e| Some((old(e)?, e))).collect();
+    let ordered: Vec<_> =
+        rows.into_iter().map(|row| render(commands, existing.remove(&key(&row)), row)).collect();
+    for entity in existing.into_values() {
+        commands.entity(entity).despawn();
+    }
+    if children.is_none_or(|c| c.iter().ne(ordered.iter().copied())) {
+        commands.entity(parent).replace_children(&ordered);
     }
 }

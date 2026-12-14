@@ -16,6 +16,7 @@ use crate::content::items::EquipClass;
 use crate::content::spells::SpellId;
 use crate::game::characters::Condition;
 use crate::game::party::roster::PartyMember;
+use definitions::Whom;
 use effects::Strike;
 
 /// What a deed did to one victim.
@@ -91,22 +92,42 @@ pub struct Damaged {
     pub died: bool,
 }
 
+/// Direct damage from a blow, hazard or poison: the same shield and actual
+/// loss are used for gameplay and the damage notification.
+pub(crate) fn hurt(
+    body: Entity,
+    vitals: &mut crate::game::characters::Vitals,
+    amount: u32,
+    by: Option<Entity>,
+    (laying, damage): (&mut crate::game::actors::Laying, &mut MessageWriter<Damaged>),
+) -> u32 {
+    let lost = vitals.hurt(laying.absorb(body, amount), by);
+    tell_damage(damage, body, lost, vitals.is_dead());
+    lost
+}
+
+fn tell_damage(damage: &mut MessageWriter<Damaged>, body: Entity, amount: u32, died: bool) {
+    if amount > 0 {
+        damage.write(Damaged { body, amount, died });
+    }
+}
+
 /// Something done to others, on its way to them: what lands on each, who
 /// it has yet to reach, and what it has done so far.
 #[derive(Component, Clone, Debug)]
 pub struct Deed {
     pub strike: Strike,
     report: Impact,
-    /// The original targets, with the time still to fly or a completed arrival.
+    /// The original targets and their timers, cleared as each arrives.
     targets: Vec<(Entity, Option<Timer>)>,
-    /// Its party effects have landed, with the first member reached.
-    party_reached: bool,
+    pub had_missile: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Impact {
     effects: Vec<Effect>,
     harm: u32,
+    party_reached: bool,
 }
 
 impl Deed {
@@ -120,13 +141,15 @@ impl Deed {
         strike: Strike,
         victims: impl IntoIterator<Item = (Entity, Option<f32>)>,
     ) -> Self {
+        let mut had_missile = false;
         let targets = victims
             .into_iter()
             .map(|(victim, seconds)| {
+                had_missile |= seconds.is_some();
                 (victim, Some(Timer::from_seconds(seconds.unwrap_or(0.0), TimerMode::Once)))
             })
             .collect();
-        Self { strike, targets, report: Impact::default(), party_reached: false }
+        Self { strike, targets, had_missile, report: Impact::default() }
     }
 }
 
@@ -134,7 +157,14 @@ impl Deed {
 /// takes the effects directly and owns their presentation.
 pub(crate) fn strike_now(world: &mut World, strike: Strike, victim: Entity) -> Result<Vec<Effect>> {
     let mut report = Impact::default();
-    effects::land(world, &strike, victim, &mut report)?;
+    let specs = strike.effects(world.resource::<crate::game::data::Catalogs>());
+    effects::land(
+        world,
+        &strike,
+        specs.filter(|spec| spec.on != Whom::Party),
+        victim,
+        &mut report,
+    )?;
     Ok(report.effects)
 }
 
@@ -148,70 +178,54 @@ pub struct Landed {
     pub harm: u32,
 }
 
-impl Landed {
-    /// Whether it did anything to anyone.
-    pub fn affected(&self) -> bool {
-        affected(&self.effects)
-    }
-}
-
 pub(crate) fn affected(effects: &[Effect]) -> bool {
     effects.iter().any(|effect| !matches!(effect, Effect::Nothing { .. }))
 }
 
 /// A deed is made: it lands on those it reaches at once.
 fn release(made: On<Add<Deed>>, mut commands: Commands) {
-    commands.run_system_cached_with(arrive, made.entity);
+    let id = made.entity;
+    commands.queue(move |world: &mut World| arrive(world, id, std::time::Duration::ZERO));
 }
 
 /// Missiles fly on: each step brings them nearer those they are aimed at.
-pub fn fly(mut commands: Commands, mut deeds: Query<(Entity, &mut Deed)>, time: Res<Time>) {
-    for (deed, mut flying) in &mut deeds {
-        let mut due = false;
-        for (_, arrival) in &mut flying.targets {
-            if let Some(timer) = arrival {
-                due |= timer.tick(time.delta()).is_finished();
-            }
-        }
-        if due {
-            commands.run_system_cached_with(arrive, deed);
-        }
+pub fn fly(mut commands: Commands, deeds: Query<Entity, With<Deed>>, time: Res<Time>) {
+    let delta = time.delta();
+    for deed in &deeds {
+        commands.queue(move |world: &mut World| arrive(world, deed, delta));
     }
 }
 
-/// A deed lands on those it has reached (retail `FinishSpellEffectTargets`),
-/// each in turn; its party effects land once, with the first member
-/// reached. Once nobody is left to reach it has landed, and is gone.
-fn arrive(In(id): In<Entity>, mut commands: Commands, mut deeds: Query<&mut Deed>) -> Result {
-    let mut deed = deeds.get_mut(id)?;
+/// Land each due shot in target order, without setting its report aside
+/// just to tick a timer. The deed stays readable through completion.
+fn arrive(world: &mut World, id: Entity, delta: std::time::Duration) -> Result {
+    let Some(mut deed) = world.get_mut::<Deed>(id) else { return Ok(()) };
     let mut due = Vec::new();
     let mut flying = false;
     for (victim, flight) in &mut deed.targets {
         let Some(timer) = flight else { continue };
-        if !timer.duration().is_zero() && !timer.is_finished() {
-            flying = true;
-        } else {
+        if timer.tick(delta).is_finished() {
             *flight = None;
             due.push(*victim);
+        } else {
+            flying = true;
         }
+    }
+    if due.is_empty() && flying {
+        return Ok(());
     }
     let strike = deed.strike;
     let mut report = std::mem::take(&mut deed.report);
-    let mut party_reached = deed.party_reached;
-    commands.queue(move |world: &mut World| {
-        let result = land_on(world, &strike, due, &mut report, &mut party_reached);
-        if flying {
-            if let Some(mut deed) = world.get_mut::<Deed>(id) {
-                deed.report = report;
-                deed.party_reached = party_reached;
-            }
-        } else if world.get::<Deed>(id).is_some() {
-            world.trigger(Landed { deed: id, effects: report.effects, harm: report.harm });
-            world.despawn(id);
+    let result = land_on(world, &strike, due, &mut report);
+    if flying {
+        if let Some(mut deed) = world.get_mut::<Deed>(id) {
+            deed.report = report;
         }
-        result
-    });
-    Ok(())
+    } else if world.get::<Deed>(id).is_some() {
+        world.trigger(Landed { deed: id, effects: report.effects, harm: report.harm });
+        world.despawn(id);
+    }
+    result
 }
 
 /// An immediate action has no entity, timer, or flight-completion observer.
@@ -221,7 +235,7 @@ pub(crate) fn resolve(
     victims: Vec<Entity>,
 ) -> Result<Vec<Effect>> {
     let mut report = Impact::default();
-    land_on(world, &strike, victims, &mut report, &mut false)?;
+    land_on(world, &strike, victims, &mut report)?;
     Ok(report.effects)
 }
 
@@ -230,19 +244,28 @@ fn land_on(
     strike: &Strike,
     victims: Vec<Entity>,
     report: &mut Impact,
-    party_reached: &mut bool,
 ) -> Result {
+    if victims.is_empty() {
+        return Ok(());
+    }
+    let (specs, party): (Vec<_>, Vec<_>) = strike
+        .effects(world.resource::<crate::game::data::Catalogs>())
+        .partition(|spec| spec.on != Whom::Party);
     for victim in victims {
         if world.get::<Disabled>(victim).is_some()
             || world.get::<crate::game::characters::Vitals>(victim).is_none()
         {
             continue;
         }
-        effects::land(world, strike, victim, report)?;
-        if !*party_reached && world.get::<PartyMember>(victim).is_some() {
-            *party_reached = true;
-            let () =
-                world.run_system_cached_with(effects::lands_on_party, (strike, &mut *report))?;
+        effects::land(world, strike, specs.iter().map(std::borrow::Cow::as_ref), victim, report)?;
+        if !report.party_reached && world.get::<PartyMember>(victim).is_some() {
+            report.party_reached = true;
+            if !party.is_empty() {
+                let () = world.run_system_cached_with(
+                    effects::lands_on_party,
+                    (strike, &party[..], &mut *report),
+                )?;
+            }
         }
     }
     Ok(())

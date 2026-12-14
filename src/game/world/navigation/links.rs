@@ -10,21 +10,16 @@ use super::LevelNavigation;
 use super::bake::SIZE_CLASSES;
 use crate::content::level::{LevelDefinition, LevelLink, LinkKind};
 
-use crate::game::world::props::{Prop, PropMotion};
+use crate::game::world::props::PropMotion;
 
 /// A short edge across `at`, perpendicular to `direction`: Landmass links
 /// join edges, not points.
-fn edge_across(at: Vec3, direction: Vec3, half_width: f32) -> (Vec3, Vec3) {
-    let side = direction.with_y(0.0).normalize_or(Vec3::X).cross(Vec3::Y) * half_width;
-    (at - side, at + side)
-}
-
 fn link_bundle(link: &LevelLink, archipelago: Entity, half_width: f32) -> AnimationLink3dBundle {
-    let direction = link.to - link.from;
+    let side = (link.to - link.from).with_y(0.0).normalize_or(Vec3::X).cross(Vec3::Y) * half_width;
     AnimationLink3dBundle {
         link: AnimationLink3d {
-            start_edge: edge_across(link.from, direction, half_width),
-            end_edge: edge_across(link.to, direction, half_width),
+            start_edge: (link.from - side, link.from + side),
+            end_edge: (link.to - side, link.to + side),
             kind: link.kind.into(),
             cost: 1.0,
             bidirectional: link.kind == LinkKind::Door,
@@ -41,9 +36,10 @@ pub fn spawn_level_links(
     archipelagos: &[Entity],
 ) {
     for link in &geometry.links {
+        let name = Name::new(format!("{:?} link", link.kind));
         for (class, &archipelago) in archipelagos.iter().enumerate() {
             commands.spawn((
-                Name::new(format!("{:?} link", link.kind)),
+                name.clone(),
                 link_bundle(link, archipelago, SIZE_CLASSES[class]),
                 LevelOwned(root),
             ));
@@ -60,25 +56,24 @@ pub struct DoorLink {
     centre: Vec3,
     /// From the centre to one face of the closed door.
     half_thickness: Vec3,
+    axis: Vec3,
 }
 
 impl DoorLink {
-    /// The doorway of a door whose closed shape covers `points` (world
-    /// space): crossed along its thinnest horizontal axis, at its floor.
-    pub fn around(points: impl IntoIterator<Item = Vec3>) -> Option<Self> {
-        let (min, max) = points.into_iter().fold(None, |bounds: Option<(Vec3, Vec3)>, p| {
-            Some(bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))))
-        })?;
+    /// A closed door's world-space bounds, crossed along its thinnest
+    /// horizontal axis at its floor.
+    pub fn from_bounds(min: Vec3, max: Vec3) -> Self {
         let size = max - min;
         let across = if size.x < size.z { Vec3::X * size.x } else { Vec3::Z * size.z };
         let centre = ((min + max) / 2.0).with_y(min.y);
-        Some(DoorLink { centre, half_thickness: across / 2.0 })
+        let half_thickness = across / 2.0;
+        Self { centre, half_thickness, axis: half_thickness.normalize() }
     }
 
     /// The doorway crossing for walkers of `radius`: from a radius (and a
     /// margin) beyond one face to the same beyond the other.
     fn link(&self, radius: f32) -> LevelLink {
-        let offset = self.half_thickness + self.half_thickness.normalize() * (radius + 0.3);
+        let offset = self.half_thickness + self.axis * (radius + 0.3);
         LevelLink { kind: LinkKind::Door, from: self.centre + offset, to: self.centre - offset }
     }
 }
@@ -87,24 +82,14 @@ impl DoorLink {
 pub fn sync_door_links(
     mut commands: Commands,
     doors: Query<
-        (
-            Entity,
-            &Prop,
-            &crate::game::world::level::LevelOwned,
-            &PropMotion,
-            &DoorLink,
-            Option<&Children>,
-        ),
+        (Entity, &PropMotion, &DoorLink, Option<&Children>),
         Or<(Changed<PropMotion>, Added<DoorLink>)>,
     >,
     links: Query<(), With<AnimationLink3d>>,
-    definitions: crate::game::world::level::PlayedLevel,
     navigation: Single<&LevelNavigation>,
 ) {
-    for (entity, prop, owner, motion, door, children) in &doors {
-        let Some(model) = prop.model(owner, &definitions) else { continue };
-        let last = model.last_frame() as f32;
-        let open = last > 0.0 && motion.frame >= last * 0.5;
+    for (entity, motion, door, children) in &doors {
+        let open = motion.last > 0.0 && motion.frame >= motion.last * 0.5;
         let existing =
             children.into_iter().flatten().copied().filter(|&child| links.contains(child));
         if open && existing.clone().next().is_none() {
@@ -181,7 +166,7 @@ pub fn use_reached_links(
         match kind {
             LinkKind::Teleport | LinkKind::Climb => {
                 if let Ok((mut position, mut transform)) = bodies.get_mut(entity) {
-                    position.0 = reached.end_point + Vec3::Y * walker.float_height;
+                    position.0 = reached.end_point + Vec3::Y * walker.float_height();
                     transform.translation = position.0;
                 }
             }
@@ -197,18 +182,19 @@ pub fn use_reached_links(
 /// Finish a crossing once the walker reaches the far side.
 pub fn finish_crossings(
     mut commands: Commands,
-    walkers: Query<(
-        Entity,
-        &Crossing,
-        crate::game::world::ActorPose,
-        &super::Walker,
-        Option<&crate::game::characters::Vitals>,
-    )>,
+    walkers: Query<
+        (
+            Entity,
+            &Crossing,
+            crate::game::world::ActorPose,
+            Option<&crate::game::characters::Vitals>,
+        ),
+        With<super::Walker>,
+    >,
 ) {
-    for (entity, crossing, pose, walker, monster) in &walkers {
-        let feet = super::feet(pose.translation(), Some(walker));
+    for (entity, crossing, pose, monster) in &walkers {
         if monster.is_some_and(|m| m.is_dead())
-            || feet.with_y(0.0).distance(crossing.to.with_y(0.0)) < 0.4
+            || pose.translation().xz().distance(crossing.to.xz()) < 0.4
         {
             commands.entity(entity).remove_with_requires::<Crossing>();
         }

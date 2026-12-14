@@ -2,13 +2,13 @@
 //! (`game::characters::draft`); the creation root holds which they are, and
 //! they outlive it into the campaign they begin.
 use super::screen_art::{BitmapText, Picture, absolute, spawn_picture};
-use crate::content::characters::{Attribute, Gender, Profession, Race, Skill};
+use crate::content::characters::{Gender, Profession, Race};
 use crate::content::ui::SpriteSheet;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::creation::{PARTY_LIMIT, PLAYABLE_RACES, default_gender, identity};
 use crate::game::characters::draft::{
-    Allot, Allotment, Allotted, Conceive, Forced, Introduce, MadeIn, Newborn, Pick, Picked, Points,
-    budget, may_raise_attribute, may_raise_skill, newborn_bundle, picks_left, unready,
+    Allot, Allotment, Allotted, Conceive, MadeIn, Making, Newborn, Picked, budget, newborn_bundle,
+    picks_left, unready,
 };
 use crate::game::characters::progression::SpellPicks;
 use crate::game::characters::{Birth, Calling, Identity, Training};
@@ -23,7 +23,7 @@ use bevy::input_focus::{
 };
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextEditChange};
+use bevy::text::EditableText;
 use bevy::ui::{InteractionDisabled, Pressed};
 use bevy::ui_widgets::{Activate, Button as UiButton};
 use bevy_enhanced_input::prelude::Action as InputBindingAction;
@@ -167,12 +167,20 @@ enum Page {
 /// the party in order, the one selected, and the one being made.
 #[derive(Component)]
 struct Creation {
-    candidates: Vec<Entity>,
     party: Vec<Entity>,
     selected: Option<Entity>,
     mode: CreationMode,
     choices: CreatorChoices,
     message: String,
+}
+impl Creation {
+    fn candidates<'a>(&self, making: Option<&'a Making>) -> impl Iterator<Item = Entity> + 'a {
+        let editing = self.mode.draft();
+        making
+            .into_iter()
+            .flat_map(|making| making.entities().iter().copied())
+            .filter(move |&candidate| Some(candidate) != editing)
+    }
 }
 enum CreationMode {
     Party,
@@ -228,7 +236,7 @@ enum Action {
     Quit,
     Menu,
     Add,
-    SelectCandidate(Option<Entity>),
+    SelectCandidate,
     ToggleCandidate,
     DeleteCandidate,
     Page(Page),
@@ -247,8 +255,7 @@ enum Action {
     ResetSpells,
     Portrait(i32),
     PortraitGroup(i32),
-    Attribute(Attribute, bool),
-    Skill(Skill, bool),
+    Allocate(Allotment, bool),
 }
 
 #[derive(Component)]
@@ -446,7 +453,6 @@ fn paint_menu(
 fn creation(mut commands: Commands, assets: Res<AssetServer>) {
     let root = root(&mut commands, Session::Creation);
     commands.entity(root).insert(Creation {
-        candidates: Vec::new(),
         party: Vec::new(),
         selected: None,
         mode: CreationMode::Party,
@@ -473,7 +479,8 @@ fn creation(mut commands: Commands, assets: Res<AssetServer>) {
 fn activate(
     click: On<Activate>,
     buttons: Query<(&Action, Has<InteractionDisabled>)>,
-    mut sessions: Query<(Entity, &mut Creation)>,
+    mut sessions: Query<(Entity, &mut Creation, Option<&Making>)>,
+    candidate_views: Query<&party::CandidateView>,
     mut next: ResMut<NextState<Session>>,
     mut menu: ResMut<NextState<MenuPage>>,
     mut screen: ResMut<NextState<Screen>>,
@@ -487,11 +494,11 @@ fn activate(
     >,
     dialogs: Query<(), With<confirmation::ConfirmDialog>>,
     drafts: Query<(
-        (&Points, &Forced, &Allotted),
+        &Allotted,
         (&Abilities, &Training, &UsableSkills),
         (&Birth, &Calling, &SpellPicks, &Picked),
-        &Identity,
     )>,
+    mut identities: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
     content: If<Res<Catalogs>>,
 ) -> Result {
     if !dialogs.is_empty() {
@@ -538,7 +545,7 @@ fn activate(
         }
         _ => {}
     }
-    let Ok((session_entity, mut session)) = sessions.single_mut() else { return Ok(()) };
+    let Ok((session_entity, mut session, making)) = sessions.single_mut() else { return Ok(()) };
     session.message.clear();
     if !matches!(action, Action::ToggleChoice(_)) {
         session.choices.open = None;
@@ -546,7 +553,7 @@ fn activate(
     let editing = session.mode.draft();
     let sheet = editing.and_then(|draft| drafts.get(draft).ok());
     match *action {
-        Action::Add if session.candidates.len() < PARTY_LIMIT => {
+        Action::Add if session.candidates(making).count() < PARTY_LIMIT => {
             let draft = commands.spawn((newborn_bundle(""), Newborn, MadeIn(session_entity))).id();
             commands.trigger(Conceive {
                 draft,
@@ -560,9 +567,11 @@ fn activate(
                 name.clear();
             }
         }
-        Action::SelectCandidate(Some(candidate)) => {
-            if session.candidates.contains(&candidate) {
-                session.selected = Some(candidate);
+        Action::SelectCandidate => {
+            if let Ok(view) = candidate_views.get(click.entity)
+                && session.candidates(making).any(|id| id == view.id)
+            {
+                session.selected = Some(view.id);
             }
         }
         Action::ToggleCandidate => {
@@ -576,9 +585,9 @@ fn activate(
         }
         Action::DeleteCandidate => {
             if let Some(candidate) = session.selected
-                && let Ok((.., identity)) = drafts.get(candidate)
+                && identities.contains(candidate)
             {
-                confirmation::open(&mut commands, &assets, candidate, &identity.name, &mut focus);
+                confirmation::open(&mut commands, &assets, candidate, &mut focus);
             }
         }
         Action::Cancel => {
@@ -592,16 +601,16 @@ fn activate(
                 if session.choices.open == Some(choice) { None } else { Some(choice) };
         }
         Action::Page(Page::Skills) if session.mode.page() == Page::Identity => {
-            if let Some((spent, (abilities, ..), (_, calling, granted, picked), _)) = sheet
+            if let Some((spent, (abilities, ..), (_, calling, granted, picked))) = sheet
                 && session.choices.complete()
-                && attributes_done(spent, abilities)
+                && spent.attributes_done(abilities)
             {
                 let (_, total) = spell_picks(calling, granted, picked, &content);
                 session.mode.set_page(if total > 0 { Page::Magic } else { Page::Skills });
             }
         }
         Action::Page(Page::Skills) if session.mode.page() == Page::Magic => {
-            if let Some((_, _, (_, calling, granted, picked), _)) = sheet {
+            if let Some((_, _, (_, calling, granted, picked))) = sheet {
                 let (left, total) = spell_picks(calling, granted, picked, &content);
                 if left > 0 && left < total {
                     confirmation::confirm_remaining_spells(&mut commands, &assets, &mut focus);
@@ -611,17 +620,19 @@ fn activate(
             }
         }
         Action::Page(Page::Identity) if session.mode.page() == Page::Skills => {
-            let magic = sheet.is_some_and(|(_, _, (_, calling, granted, picked), _)| {
+            let magic = sheet.is_some_and(|(_, _, (_, calling, granted, picked))| {
                 spell_picks(calling, granted, picked, &content).1 > 0
             });
             session.mode.set_page(if magic { Page::Magic } else { Page::Identity });
         }
         Action::Page(Page::Review) if session.mode.page() == Page::Skills => {
-            if let Some(((points, _, allotted), (_, training, usable), _, identity)) = sheet
-                && skills_done((points, allotted), (training, usable))
+            if let Some((allotted, (_, training, usable), _)) = sheet
+                && allotted.skills_done((training, usable))
             {
                 session.mode.set_page(Page::Review);
-                let nickname = !identity.full_name.trim().is_empty();
+                let nickname = names.iter().any(|(_, name, nickname)| {
+                    !nickname && name.value().chars().any(|c| !c.is_whitespace())
+                });
                 if let Some(entity) = names.iter_mut().find_map(|(entity, _, is_nickname)| {
                     (nickname == is_nickname).then_some(entity)
                 }) {
@@ -647,14 +658,11 @@ fn activate(
             });
         }
         action => {
-            let (
-                Some(draft),
-                Some((spent, (abilities, training, usable), (birth, calling, _, picked), identity)),
-            ) = (editing, sheet)
+            let (Some(draft), Some((spent, (abilities, training, usable), (birth, calling, _, _)))) =
+                (editing, sheet)
             else {
                 return Ok(());
             };
-            let (points, forced, allotted) = spent;
             let choices = session.choices;
             let (race, gender, profession) = (birth.race, birth.gender, calling.profession);
             let conceive = |race, gender, profession| {
@@ -665,37 +673,26 @@ fn activate(
                     profession,
                 })
             };
+            let eligible = |profession| {
+                budget(race, default_gender(profession, gender, choices.gender), profession).is_ok()
+            };
             let result = match action {
                 Action::ResetSpells => {
-                    for &spell in &picked.0 {
-                        commands.trigger(Pick { draft, spell });
-                    }
+                    commands.entity(draft).insert(Picked::default());
                     Ok(())
                 }
                 Action::Race(direction) => {
-                    let i = if choices.race {
-                        PLAYABLE_RACES.iter().position(|&r| r == race).unwrap() as i32
-                    } else if direction > 0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    let choice = (1..=11)
-                        .map(|offset| {
-                            PLAYABLE_RACES[(i + direction * offset).rem_euclid(11) as usize]
-                        })
-                        .find(|&r| budget(r, gender, profession).is_ok())
-                        .unwrap();
+                    let choice =
+                        cycle(PLAYABLE_RACES, choices.race.then_some(race), direction, |r| {
+                            budget(r, gender, profession).is_ok()
+                        });
                     conceive(choice, gender, profession).map(|c| commands.trigger(c))
                 }
                 Action::Gender(direction) => {
-                    let gender = if !choices.gender {
-                        if profession.row().only_gender == Some(Gender::Female) || direction < 0 {
-                            Gender::Female
-                        } else {
-                            Gender::Male
-                        }
-                    } else if gender == Gender::Male {
+                    let gender = if choices.gender {
+                        if gender == Gender::Male { Gender::Female } else { Gender::Male }
+                    } else if profession.row().only_gender == Some(Gender::Female) || direction < 0
+                    {
                         Gender::Female
                     } else {
                         Gender::Male
@@ -703,27 +700,18 @@ fn activate(
                     conceive(race, gender, profession).map(|c| commands.trigger(c))
                 }
                 Action::Profession(direction) => {
-                    let professions: Vec<_> = EnumSet::<Profession>::all().iter().collect();
-                    let i = if choices.profession {
-                        profession as i32
-                    } else if direction > 0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    // Skip professions unavailable to this race and gender; selection is still validated.
-                    let choice = (1..=15)
-                        .map(|offset| professions[(i + direction * offset).rem_euclid(15) as usize])
-                        .find(|&p| {
-                            budget(race, default_gender(p, gender, choices.gender), p).is_ok()
-                        })
-                        .unwrap();
+                    let choice = cycle(
+                        EnumSet::<Profession>::all().iter().collect::<Vec<_>>(),
+                        choices.profession.then_some(profession),
+                        direction,
+                        eligible,
+                    );
                     let gender = default_gender(choice, gender, choices.gender);
                     conceive(race, gender, choice).map(|c| commands.trigger(c))
                 }
                 Action::ChooseProfession(choice) => {
-                    let gender = default_gender(choice, gender, choices.gender);
-                    conceive(race, gender, choice).map(|c| commands.trigger(c))
+                    conceive(race, default_gender(choice, gender, choices.gender), choice)
+                        .map(|c| commands.trigger(c))
                 }
                 Action::ChooseRace(choice) => {
                     conceive(choice, gender, profession).map(|c| commands.trigger(c))
@@ -731,63 +719,37 @@ fn activate(
                 Action::ChooseGender(choice) => {
                     conceive(race, choice, profession).map(|c| commands.trigger(c))
                 }
-                Action::Portrait(direction) => {
-                    let portrait = identity::next_portrait(&identity.portrait, direction);
-                    let identity = Identity { portrait: portrait.into(), ..identity.clone() };
-                    commands.trigger(Introduce { draft, identity });
-                    Ok(())
-                }
-                Action::PortraitGroup(direction) => {
-                    let portrait = identity::next_portrait_group(&identity.portrait, direction);
-                    let identity = Identity { portrait: portrait.into(), ..identity.clone() };
-                    commands.trigger(Introduce { draft, identity });
-                    Ok(())
-                }
-                Action::Attribute(a, up) => {
-                    let may = if up {
-                        may_raise_attribute((points, forced, allotted), abilities, a)
+                Action::Portrait(direction) | Action::PortraitGroup(direction) => {
+                    let change = if matches!(action, Action::Portrait(_)) {
+                        identity::next_portrait
                     } else {
-                        allotted.attributes[a] > 0
+                        identity::next_portrait_group
                     };
-                    if may {
-                        commands.trigger(Allot { draft, what: Allotment::Attribute(a), up });
+                    let mut identity = identities.get_mut(draft)?;
+                    identity.portrait = change(&identity.portrait, direction).into();
+                    Ok(())
+                }
+                Action::Allocate(what, up) => {
+                    if what.allowed(up, spent, (abilities, training, usable)) {
+                        commands.trigger(Allot { draft, what, up });
                         Ok(())
                     } else {
-                        Err("Attribute minimum, allocation limit or point budget reached.")
+                        Err(match what {
+                            Allotment::Attribute(_) => {
+                                "Attribute minimum, allocation limit or point budget reached."
+                            }
+                            Allotment::Skill(_) => {
+                                "Skills allow five allocated points each, within a pool of fifteen."
+                            }
+                        })
                     }
                 }
-                Action::ResetAttributes => {
-                    for (a, &put) in &allotted.attributes {
-                        for _ in 0..put {
-                            commands.trigger(Allot {
-                                draft,
-                                what: Allotment::Attribute(a),
-                                up: false,
-                            });
-                        }
-                    }
+                Action::ResetAttributes | Action::ResetSkills => {
+                    commands.trigger(crate::game::characters::draft::Refund {
+                        draft,
+                        attributes: matches!(action, Action::ResetAttributes),
+                    });
                     Ok(())
-                }
-                Action::ResetSkills => {
-                    for (s, &put) in &allotted.skills {
-                        for _ in 0..put {
-                            commands.trigger(Allot { draft, what: Allotment::Skill(s), up: false });
-                        }
-                    }
-                    Ok(())
-                }
-                Action::Skill(s, up) => {
-                    let may = if up {
-                        may_raise_skill((points, allotted), (training, usable), s)
-                    } else {
-                        allotted.skills[s] > 0
-                    };
-                    if may {
-                        commands.trigger(Allot { draft, what: Allotment::Skill(s), up });
-                        Ok(())
-                    } else {
-                        Err("Skills allow five allocated points each, within a pool of fifteen.")
-                    }
                 }
                 _ => Ok(()),
             };
@@ -795,20 +757,10 @@ fn activate(
                 session.message = message.into();
             } else {
                 match action {
-                    Action::Race(_) => session.choices.race = true,
-                    Action::Gender(_) => session.choices.gender = true,
-                    Action::Profession(_) => session.choices.profession = true,
-                    Action::ChooseRace(_) => {
-                        session.choices.race = true;
-                        session.choices.open = None;
-                    }
-                    Action::ChooseGender(_) => {
-                        session.choices.gender = true;
-                        session.choices.open = None;
-                    }
-                    Action::ChooseProfession(_) => {
-                        session.choices.profession = true;
-                        session.choices.open = None;
+                    Action::Race(_) | Action::ChooseRace(_) => session.choices.race = true,
+                    Action::Gender(_) | Action::ChooseGender(_) => session.choices.gender = true,
+                    Action::Profession(_) | Action::ChooseProfession(_) => {
+                        session.choices.profession = true
                     }
                     _ => {}
                 }
@@ -816,6 +768,23 @@ fn activate(
         }
     }
     Ok(())
+}
+
+fn cycle<T: Copy + PartialEq>(
+    choices: impl AsRef<[T]>,
+    current: Option<T>,
+    dir: i32,
+    allowed: impl Fn(T) -> bool,
+) -> T {
+    let choices = choices.as_ref();
+    let n = choices.len() as i32;
+    let at = current
+        .and_then(|choice| choices.iter().position(|&item| item == choice))
+        .map_or(if dir > 0 { -1 } else { 0 }, |i| i as i32);
+    (1..=n)
+        .map(|step| choices[(at + step * dir).rem_euclid(n) as usize])
+        .find(|&choice| allowed(choice))
+        .expect("an eligible choice")
 }
 
 /// The picks a new character may spend, as (left, granted).
@@ -829,28 +798,14 @@ fn spell_picks(
     (left, granted.available(calling))
 }
 
-/// No attribute may take another point.
-fn attributes_done(spent: (&Points, &Forced, &Allotted), abilities: &Abilities) -> bool {
-    !EnumSet::<Attribute>::all().iter().any(|a| may_raise_attribute(spent, abilities, a))
-}
-
-/// No skill may take another point.
-fn skills_done(spent: (&Points, &Allotted), sheet: (&Training, &UsableSkills)) -> bool {
-    !EnumSet::<Skill>::all().iter().any(|s| may_raise_skill(spent, sheet, s))
-}
-
-#[allow(clippy::type_complexity)]
 fn commit_creation(
-    mut sessions: Query<(Entity, &mut Creation), With<FinishPending>>,
+    mut sessions: Query<(Entity, &mut Creation, Option<&Making>), With<FinishPending>>,
     inputs: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,
-    drafts: Query<(
-        &Identity,
-        (&Points, &Forced, &Allotted),
-        (&Abilities, &Training, &UsableSkills),
-    )>,
+    sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills))>,
+    mut identities: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
     mut commands: Commands,
 ) {
-    for (entity, mut session) in &mut sessions {
+    for (entity, mut session, making) in &mut sessions {
         if inputs.iter().any(|(input, _)| {
             !input.pending_edits.is_empty() || input.pending_paste.is_some() || input.is_composing()
         }) {
@@ -861,54 +816,35 @@ fn commit_creation(
             continue;
         }
         let Some(draft) = session.mode.draft() else { continue };
-        let (identity, spent, sheet) = drafts.get(draft).expect("the draft edited is a character");
-        let mut identity = identity.clone();
-        for (input, nickname) in &inputs {
-            let value = input.value().to_string();
-            if nickname {
-                identity.name = value;
-            } else {
-                identity.full_name = value;
-            }
+        let (spent, sheet) = sheets.get(draft).expect("the draft edited is a character");
+        let (full, short) = inputs.iter().fold((None, None), |(full, short), (input, nickname)| {
+            let name = Some(input.value().to_string());
+            if nickname { (full, name) } else { (name, short) }
+        });
+        let taken = short.as_deref().is_some_and(|name| {
+            crate::game::characters::draft::nickname_taken(
+                name,
+                session.candidates(making).filter_map(|other| identities.get(other).ok()),
+            )
+        });
+        let Ok(mut identity) = identities.get_mut(draft) else { continue };
+        if let Some(full) = full {
+            identity.full_name = full;
         }
-        // The nickname is told apart from every other character made.
-        let others = session.candidates.iter().filter_map(|&other| drafts.get(other).ok());
-        let taken = crate::game::characters::draft::nickname_taken(
-            &identity.name,
-            others.map(|(theirs, ..)| theirs),
-        );
+        if let Some(short) = short {
+            identity.name = short;
+        }
         match unready(&identity, spent, sheet) {
             Some(why) => session.message = why.into(),
             None if taken => {
                 session.message = "A character with that nickname already exists.".into();
             }
             None => {
-                commands.trigger(Introduce { draft, identity });
-                session.candidates.push(draft);
                 session.selected = Some(draft);
                 session.mode = CreationMode::Party;
             }
         }
     }
-}
-
-fn update_name(
-    event: On<TextEditChange>,
-    names: Query<(&EditableText, Has<NicknameInput>), Or<(With<NameInput>, With<NicknameInput>)>>,
-    session: Single<&Creation>,
-    drafts: Query<&Identity>,
-    mut commands: Commands,
-) -> Result {
-    let (name, nickname) = names.get(event.event_target())?;
-    let Some(draft) = session.mode.draft() else { return Ok(()) };
-    let mut identity = drafts.get(draft)?.clone();
-    let value = name.value().to_string();
-    let field = if nickname { &mut identity.name } else { &mut identity.full_name };
-    if *field != value {
-        *field = value;
-        commands.trigger(Introduce { draft, identity });
-    }
-    Ok(())
 }
 
 fn finish_name(

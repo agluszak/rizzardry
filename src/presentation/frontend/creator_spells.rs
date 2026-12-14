@@ -49,10 +49,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         bevy::text::Justify::Center,
         creator_stats::Value::String(0xf4),
     );
-    for (i, (realm, frame)) in
-        [("fire", 3), ("water", 8), ("air", 8), ("earth", 1), ("mental", 14), ("divine", 11)]
-            .into_iter()
-            .enumerate()
+    for (i, (realm, frame, _)) in crate::presentation::screen_art::REALM_ART.into_iter().enumerate()
     {
         let x = 195. + (i % 2) as f32 * 215.;
         let y = 43. + (i / 2) as f32 * 130.;
@@ -68,7 +65,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         let icon = spawn_picture(
             commands,
             root,
-            load(&format!("spell casting/{realm}_realm")),
+            crate::presentation::screen_art::realm_icon(assets, realm),
             frame,
             Vec2::new(x + 15., y + 10.),
         );
@@ -141,29 +138,12 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         bevy::text::Justify::Right,
         creator_stats::Value::Total(Page::Magic),
     );
-    creator_stats::button(commands, root, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(508., 450.),
-        20,
-        Action::ResetSpells,
-    );
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(552., 450.),
-        12,
-        Action::Page(Page::Identity),
-    );
-    creator_stats::button(
+    creator_stats::navigation(
         commands,
         root,
         bottom,
-        Vec2::new(596., 450.),
-        8,
+        Some(Action::ResetSpells),
+        Some(Page::Identity),
         Action::Page(Page::Skills),
     );
 }

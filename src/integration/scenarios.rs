@@ -222,9 +222,8 @@ fn the_arrow_trap_strikes_a_party_in_its_way() {
     let world = app.world_mut();
     let handle = world.query::<&Level>().iter(world).next().unwrap().definition.clone();
     let definition = world.resource::<Assets<LevelDefinition>>().get(&handle).unwrap();
-    let (start, aim) =
-        (definition.spot("Arrowlauncher1").unwrap(), definition.aim("Arrowlauncher1").unwrap());
-    let eye = start + *aim * 6.0;
+    let launcher = definition.oriented_spot("Arrowlauncher1").unwrap();
+    let eye = launcher.position + *launcher.aim * 6.0;
     let mut party = world.query::<(&mut PartyBody, &mut Position, &mut Transform)>();
     let (mut body, mut position, mut transform) = party.single_mut(world).unwrap();
     body.stand(&mut position, &mut transform, eye, 0.0);
@@ -265,7 +264,7 @@ fn an_arnika_lift_goes_through_its_turn() {
     step_until(&mut app, "the gate above opening", |w| state(w) == 3);
     // The button is pressed again once it has come back up.
     step_until(&mut app, "the button coming back", |w| {
-        w.get::<crate::game::world::props::PropMotion>(call).is_none_or(|m| m.frame == m.target)
+        w.get::<crate::game::world::props::PropMotion>(call).is_none_or(|m| !m.is_moving())
     });
     app.world_mut().trigger(Activate { device: call, by: By::Level });
     step_until(&mut app, "the lift down with the gate below open", |w| state(w) == 7);

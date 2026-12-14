@@ -3,12 +3,11 @@
 //! fail to resist it, or an elemental answers the summoner. The cast is paid
 //! for and rolled as any other ([`super::casting`]); the arithmetic of what it
 //! then does is [`super::workings`].
-use super::Outcome;
-use super::casting::{MagicNews, Worked};
+use super::casting::{MagicNews, Report};
 use super::may::Refusal;
 use super::reach::Aim;
-use super::reach::Marked;
 use super::workings::{self, Response};
+use super::{Outcome, Strength};
 use crate::content::characters::{Realm, Skill};
 use crate::content::monster::MonsterBody;
 use crate::content::species::MonsterKind;
@@ -22,12 +21,12 @@ use crate::game::{
     rng::GameRng,
     time::{AGING_TICK_MS, GameClock},
     world::{
-        hostility::{Allegiances, SetStance, Stance},
+        hostility::{SetStance, Sides, Stance, StandingBody},
         identify::{GroupMember, GroupMembers},
-        level::{Level, LevelOwned},
+        level::LevelOwned,
         navigation::{LevelNavigation, WalkerMotionConfig},
         obstacles::WorldObstacles,
-        population::{self, Monster, MonsterBodies, PopulationIds, Unborn},
+        population::{self, Monster, MonsterBodies},
         triggers::LevelState,
     },
 };
@@ -75,13 +74,13 @@ fn release_lured(
 
 /// Where a point spell may be cast: a spot within the spell's reach and an
 /// eye's height of the caster's eye that the caster sees.
-fn spot(aim: Aim, eye: Vec3, reach: f32, obstacles: &WorldObstacles) -> Result<Marked, Refusal> {
+fn spot(aim: Aim, eye: Vec3, reach: f32, obstacles: &WorldObstacles) -> Result<Vec3, Refusal> {
     match aim {
         Aim::Point(at)
             if eye.distance(at) <= reach + crate::content::EYE_HEIGHT
                 && obstacles.clear(eye, at) =>
         {
-            Ok(Marked::Spot(at))
+            Ok(at)
         }
         _ => Err(Refusal::NoTarget),
     }
@@ -95,7 +94,7 @@ pub(super) fn mark(
     alive: Query<&Vitals>,
     places: crate::game::actors::Places,
     obstacles: WorldObstacles,
-) -> Result<Marked, Refusal> {
+) -> Result<Vec3, Refusal> {
     if summoning
         && elementals.get(caster).is_ok_and(|summoned| {
             summoned.iter().any(|elemental| alive.get(elemental).is_ok_and(|v| !v.is_dead()))
@@ -109,7 +108,7 @@ pub(super) fn mark(
 /// A Hypnotic Lure, once paid for and rolled, short of a fizzle, stands at
 /// its spot for the turns the spell lasts.
 pub(super) fn lure(
-    In(worked): In<Worked>,
+    In((at, report, strength)): In<(Vec3, Report, Strength)>,
     mut commands: Commands,
     level: Single<Entity, With<InPlay>>,
     spells: Res<Catalogs>,
@@ -117,8 +116,6 @@ pub(super) fn lure(
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, strength, marked } = worked;
-    let Marked::Spot(at) = marked else { return };
     let (outcome, spell) = (report.outcome, &spells.spells[report.spell]);
     news.write(MagicNews::Done(report));
     if outcome == Outcome::Fizzled {
@@ -143,13 +140,13 @@ pub(super) fn lure(
 /// order of their places in the level, each hostile monster not resisting a
 /// lure already, able to fight and not blind, within the far clip of its
 /// spot on every axis, with a clear line to it.
-#[allow(clippy::type_complexity)]
 pub fn calls(
     set: On<Add<Lure>>,
+    sides: Sides,
     lures: Query<(&Lure, &Transform, &LevelOwned)>,
     others: Query<Entity, With<Lure>>,
     minds: Query<(
-        Allegiances,
+        StandingBody,
         Has<CanFight>,
         &Conditions,
         &crate::game::actors::Level,
@@ -160,7 +157,7 @@ pub fn calls(
     groups: Query<&GroupMembers>,
     battle: Option<Res<Battle>>,
     mut rng: ResMut<GameRng>,
-    level: Single<&Level, With<InPlay>>,
+    level: crate::game::world::level::PlayedLevel,
     monsters: Query<(
         Entity,
         &Monster,
@@ -169,48 +166,48 @@ pub fn calls(
         Option<&LureInfluence>,
     )>,
     obstacles: WorldObstacles,
-    level_assets: Res<Assets<crate::content::level::LevelDefinition>>,
     mut commands: Commands,
 ) -> Result {
     let lure = set.entity;
     let (&Lure { against, .. }, spot, &LevelOwned(root)) = lures.get(lure)?;
     let at = spot.translation;
-    let far =
-        level_assets.get(&level.definition).ok_or("the level played is loaded")?.view_distance();
-    let mut order: Vec<_> = monsters
-        .iter()
-        .filter(|(_, _, owner, ..)| owner.0 == root)
-        .map(|(entity, monster, ..)| (monster.location, entity))
-        .collect();
-    order.sort_unstable();
-    // Who resists a lure already is judged before those before this one go.
-    let mut tested = Vec::new();
-    for (_, monster) in order {
-        let (_, kind, _, pose, influence) = monsters.get(monster)?;
+    let far = level.of(root).ok_or("the lure's level is loaded")?.view_distance();
+    let mut candidates = Vec::new();
+    for (entity, monster, owner, pose, influence) in &monsters {
+        if owner.0 != root || influence.is_some_and(|held| held.response == Response::Resisted) {
+            continue;
+        }
         let (standing, can_fight, conditions, level, resistances, species, member) =
-            minds.get(monster)?;
+            minds.get(entity)?;
         let here = pose.translation();
-        let put_to_test = standing.stance() == Stance::Hostile
-            && !influence.is_some_and(|held| held.response == Response::Resisted)
-            && can_fight
+        if can_fight
             && !conditions.has(Condition::Blind)
             && (here - at).abs().max_element() <= far
-            && obstacles.clear(kind.eye(here), at);
-        if put_to_test {
-            let response = workings::lure_response(
-                &mut rng,
-                (level.0, resistances.realms[Realm::Mental]),
-                species.is_some_and(|kind| kind.0 == MonsterKind::Undead),
-                against,
-            );
-            tested.push((monster, response, member.and_then(|m| groups.get(m.0).ok())));
+            && standing.stance(&sides) == Stance::Hostile
+            && obstacles.clear(monster.eye(here), at)
+        {
+            candidates.push((
+                (monster.placement.is_none(), monster.placement, entity),
+                level.0,
+                resistances.realms[Realm::Mental],
+                species,
+                member,
+            ));
         }
     }
+    candidates.sort_unstable_by_key(|&(key, ..)| key);
+    // Inspect old influence before its deferred despawn.
     for old in others.iter().filter(|&old| old != lure) {
         commands.entity(old).despawn();
     }
-    for (monster, response, group) in tested {
-        let group = group.filter(|_| battle.is_none());
+    for ((_, _, monster), level, mental, species, member) in candidates {
+        let response = workings::lure_response(
+            &mut rng,
+            (level, mental),
+            species.is_some_and(|kind| kind.0 == MonsterKind::Undead),
+            against,
+        );
+        let group = battle.is_none().then(|| member.and_then(|m| groups.get(m.0).ok())).flatten();
         for body in
             group.into_iter().flat_map(GroupMembers::iter).chain(group.is_none().then_some(monster))
         {
@@ -221,20 +218,26 @@ pub fn calls(
 }
 
 /// Summon Elemental, once paid for and rolled, short of a fizzle: an
-/// elemental answers the summoner at the spot ([`Answers`]), its element
+/// elemental answers the summoner at the spot, its element
 /// weighted by the summoner's realm skills (none of fire under water), its
 /// tier by the power, friendly unless the summoning backfired.
 pub(super) fn summon(
-    In(worked): In<Worked>,
+    In((at, report, strength)): In<(Vec3, Report, Strength)>,
     mut commands: Commands,
     realm_skills: Query<&Skills, With<Calling>>,
-    level: Single<&LevelState, With<InPlay>>,
+    level: Single<(Entity, &LevelState, &MonsterBodies, &LevelNavigation), With<InPlay>>,
+    battle: Single<Entity, With<Battle>>,
+    mut laying: crate::game::actors::Laying,
+    (spells, body_assets, mut configs): (
+        Res<Catalogs>,
+        Res<Assets<MonsterBody>>,
+        ResMut<Assets<WalkerMotionConfig>>,
+    ),
+    clock: Res<GameClock>,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
 ) {
-    let Worked { report, strength, marked } = worked;
     let caster = report.caster;
-    let Marked::Spot(at) = marked else { return };
     let outcome = report.outcome;
     news.write(MagicNews::Done(report));
     if outcome == Outcome::Fizzled {
@@ -244,59 +247,19 @@ pub(super) fn summon(
         [Skill::FireMagic, Skill::WaterMagic, Skill::AirMagic, Skill::EarthMagic]
             .map(|skill| skills[skill])
     });
-    let summoned = workings::summon(&mut rng, skills, level.camera_sway, outcome, strength);
-    commands.trigger(Answers { caster, at, summoned, strength });
-}
-
-/// An elemental answers a summoner, at a spot, by the strength of the cast.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Answers {
-    #[event_target]
-    pub caster: Entity,
-    pub at: Vec3,
-    pub summoned: workings::Summoned,
-    pub strength: super::Strength,
-}
-
-/// The elemental that answers is made at the spot as a group of one of the
-/// level's, joins the fight and lasts no longer than it; Power Cast may lay
-/// its element's buff on it, by the same rules of slot and duration as the
-/// spell itself.
-#[allow(clippy::type_complexity)]
-pub fn answer(
-    answers: On<Answers>,
-    mut commands: Commands,
-    level: Single<(Entity, &Unborn, &MonsterBodies, &LevelNavigation), With<InPlay>>,
-    battle: Single<Entity, With<Battle>>,
-    ids: PopulationIds,
-    mut laying: crate::game::actors::Laying,
-    (spells, body_assets, mut configs): (
-        Res<Catalogs>,
-        Res<Assets<MonsterBody>>,
-        ResMut<Assets<WalkerMotionConfig>>,
-    ),
-    clock: Res<GameClock>,
-    mut rng: ResMut<GameRng>,
-) {
-    let Answers { caster, at, summoned, strength } = *answers;
-    let (root, unborn, level_bodies, navigation) = *level;
+    let (root, state, level_bodies, navigation) = *level;
+    let summoned = workings::summon(&mut rng, skills, state.camera_sway, outcome, strength);
     let battle = *battle;
-    let (location, authored) = ids.next(root, unborn);
     let kind = &spells.species[summoned.species];
     let body = level_bodies.get(summoned.species, &body_assets).unwrap();
-    let member = population::Newborn::rolled(
-        (location, summoned.species),
-        (at, 0.0),
-        (kind, body),
-        &mut rng,
-    );
+    let member = population::Newborn::rolled(summoned.species, (at, 0.0), (kind, body), &mut rng);
     let stance = if summoned.backfired { Stance::Hostile } else { Stance::Friendly };
     // The buff's duration is drawn before the elemental is made, as the
     // original draws it.
-    let element = workings::element(summoned.element);
     let buff = summoned
         .buffed
         .then(|| {
+            let element = workings::element(summoned.element);
             spells.spells.0.iter().find(|candidate| {
                 crate::game::hits::definitions::row(candidate)
                     .is_some_and(|row| row.buffs_elemental == Some(element))
@@ -321,13 +284,13 @@ pub fn answer(
         &mut commands,
         root,
         [member],
-        (authored, Some(SetStance { stance, at: clock.ms })),
+        Some(SetStance { stance, at: clock.ms }),
         &spells,
         (navigation, &mut configs),
         |elemental| {
             elemental.insert((Combatant(battle), SummonedBy(caster), ChildOf(battle)));
             if let Some((buff, turns)) = buff {
-                laying.lay(elemental.id(), buff, turns, 0);
+                laying.lay(elemental.id(), buff, turns, None);
             }
         },
     );
@@ -359,26 +322,29 @@ pub fn follow_lures(
         (Without<Combatant>, Without<Lure>),
     >,
 ) {
-    for (influence, (conditions, can_fight), walking, position, mut transform, rotation) in
+    for (influence, (conditions, can_fight), walking, position, transform, rotation) in
         &mut followers
     {
-        let target = lures.get(influence.lure).unwrap().translation;
-        let here = position.map_or(transform.translation, |p| p.0);
-        // It follows while it is controlled and can see, and walks to the
-        // lure while it is more than five metres off.
         let follows = influence.response == Response::Controlled
             && can_fight
             && !conditions.has(Condition::Blind);
-        let walks = follows && here.distance(target) > workings::LURE_HELD_AT;
+        let delta = follows.then(|| {
+            let target = lures.get(influence.lure).unwrap().translation;
+            target - position.map_or(transform.translation, |p| p.0)
+        });
         if let Some(mut walking) = walking {
-            *walking =
-                if walks { AgentTarget3d::Entity(influence.lure) } else { AgentTarget3d::None };
+            let next = if delta.is_some_and(|delta| delta.length() > workings::LURE_HELD_AT) {
+                AgentTarget3d::Entity(influence.lure)
+            } else {
+                AgentTarget3d::None
+            };
+            walking.set_if_neq(next);
         }
-        if follows && let Some(facing) = crate::game::world::facing(here, target) {
+        if let Some(facing) = delta.and_then(crate::game::world::facing_delta) {
             if let Some(mut rotation) = rotation {
-                rotation.0 = facing;
+                rotation.set_if_neq(avian3d::prelude::Rotation(facing));
             }
-            transform.rotation = facing;
+            transform.map_unchanged(|transform| &mut transform.rotation).set_if_neq(facing);
         }
     }
 }

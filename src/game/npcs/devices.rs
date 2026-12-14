@@ -13,7 +13,6 @@ use super::conversation::Begin;
 use super::story::{DeviceAct, Due, Reading, Readings, StoryFacts, StoryTold};
 use crate::content::items::AttackMode;
 use crate::content::items::{Dice, ItemId};
-use crate::content::level::LevelDefinition;
 use crate::content::levels::LevelInfo;
 use crate::content::spells::{SpellId, Targeting};
 use crate::game::actors::Laying;
@@ -25,9 +24,8 @@ use crate::game::factions::Factions;
 use crate::game::hits::Damaged;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects::Strike;
-use crate::game::items::{Items, Lose, Place, Put, make, roll_amount};
+use crate::game::items::{Items, Lose, Place, Put, make};
 use crate::game::magic::power;
-use crate::game::party::damage_member;
 use crate::game::party::roster::PartyMember;
 use crate::game::party::roster::PartyRoster;
 use crate::game::rng::GameRng;
@@ -36,9 +34,9 @@ use crate::game::world::level::InPlay;
 use crate::game::world::level::{Level, LevelOwned, LevelReady, SetAside};
 use crate::game::world::obstacles::WorldObstacles;
 use crate::game::world::population::Monster;
-use crate::game::world::population::{Birth, MonsterBodies, Unborn};
+use crate::game::world::population::{Birth, MonsterBodies};
 use crate::game::world::props::PropMotion;
-use crate::game::world::triggers::{self, Activate, Device, DeviceNames, TriggerEffect};
+use crate::game::world::triggers::{self, Activate, DeviceNames, TriggerEffect};
 use avian3d::prelude::{ColliderAabb, Position};
 
 /// One case of a device's gate.
@@ -70,8 +68,14 @@ struct LevelRows {
 
 /// Every level's rows, by the three letters of the level.
 static GATES: LazyLock<HashMap<String, LevelRows>> = LazyLock::new(|| {
-    ron::from_str(include_str!("../../../assets/tables/devices.ron"))
-        .expect("assets/tables/devices.ron is a table of gates")
+    let mut levels: HashMap<String, LevelRows> =
+        ron::from_str(include_str!("../../../assets/tables/devices.ron"))
+            .expect("assets/tables/devices.ron is a table of gates");
+    for rows in levels.values_mut() {
+        rows.devices =
+            rows.devices.drain().map(|(name, cases)| (name.to_ascii_lowercase(), cases)).collect();
+    }
+    levels
 });
 
 /// The party enters a level (retail's level setups, run as a level loads):
@@ -83,10 +87,11 @@ pub(super) fn enter(
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
-    if ready.read().count() == 0 {
+    if ready.is_empty() {
         return;
     }
-    let rows = LevelInfo::for_path(&level.path).and_then(|info| GATES.get(info.location));
+    ready.clear();
+    let rows = level.info.and_then(|info| GATES.get(info.location));
     for case in rows.into_iter().flat_map(|rows| &rows.enter) {
         if readings.answer(&case.when, None, &story, &factions) != 0 {
             commands.spawn(Due::now(case.then.clone()));
@@ -98,41 +103,12 @@ pub(super) fn enter(
 #[derive(Component, Debug)]
 pub struct Gate(&'static [Case]);
 
-/// Authored speaker candidates, consumed when the device is built and its people exist.
-#[derive(Component)]
-pub(crate) struct PendingSpeaker(pub Vec<crate::content::npcs::NpcId>);
-
-/// Bind a device once, as its authored record becomes available.
-pub(super) fn bind_devices(
-    devices: Query<(Entity, &Device, &LevelOwned, Option<&PendingSpeaker>), Added<Device>>,
-    levels: Query<(&Level, &DeviceNames)>,
-    definitions: crate::game::world::level::PlayedLevel,
-    people: Query<(Entity, &super::ActorId)>,
-    mut commands: Commands,
-) {
-    for (device, made, owner, speaker) in &devices {
-        let Ok(authored) = made.authored(owner, &definitions) else { continue };
-        let name = &authored.name;
-        if let Ok((level, names)) = levels.get(owner.0)
-            && names.named(name) == Some(device)
-            && let Some(gates) =
-                LevelInfo::for_path(&level.path).and_then(|info| GATES.get(info.location))
-            && let Some((_, cases)) =
-                gates.devices.iter().find(|(gated, _)| gated.eq_ignore_ascii_case(name))
-        {
-            commands.entity(device).insert(Gate(cases));
-        }
-        if let Some(PendingSpeaker(ids)) = speaker {
-            let mut device = commands.entity(device);
-            if let Some((speaker, _)) = people.iter().find(|(_, id)| ids.contains(&id.0)) {
-                device.insert(NpcSpeaker(speaker));
-            }
-            device.remove::<PendingSpeaker>();
-        }
-    }
-}
-
 impl Gate {
+    pub(crate) fn on_level(info: Option<&LevelInfo>) -> impl Fn(&str) -> Option<Self> {
+        let gates = info.and_then(|info| GATES.get(info.location));
+        move |name| Some(Self(gates?.devices.get(name)?))
+    }
+
     /// Its first matching case decides what the device and story do.
     pub(crate) fn lets_through(
         &self,
@@ -174,9 +150,9 @@ pub(super) fn befalls_at_a_device(
     In(row): In<DeviceAct>,
     party: Single<(Entity, &PartyRoster)>,
     mut members: Query<(&mut Experience, &Vitals)>,
-    mut played: Option<Single<(&Level, &Unborn, &mut MonsterBodies), With<InPlay>>>,
-    mut generators: Query<(&Name, &mut EncounterGenerator, &LevelOwned)>,
-    (definitions, server): (Res<Assets<LevelDefinition>>, Res<AssetServer>),
+    mut played: Option<Single<(Entity, &Level, &mut MonsterBodies), With<InPlay>>>,
+    mut generators: Query<(&mut EncounterGenerator, &LevelOwned)>,
+    (spots, server): (crate::game::world::level::PlayedLevel, Res<AssetServer>),
     held: Items,
     (content, mut rng): (Res<Catalogs>, ResMut<GameRng>),
     (mut effects, mut told, mut births): (
@@ -192,7 +168,7 @@ pub(super) fn befalls_at_a_device(
             told.write(StoryTold { string: *string });
         }
         DeviceAct::Message(id) => {
-            if let Some((level, ..)) = played.as_deref() {
+            if let Some((_, level, ..)) = played.as_deref() {
                 effects.write(TriggerEffect::Message { source: level.messages.clone(), id: *id });
             }
         }
@@ -208,8 +184,8 @@ pub(super) fn befalls_at_a_device(
         // The generators that draw from one table draw from another from
         // now on (retail `SetEncounterTable`); what it holds is made ready.
         DeviceAct::Breeds { from, to } => {
-            if let Some((level, _, bodies)) = played.as_deref_mut()
-                && let Some(definition) = definitions.get(&level.definition)
+            if let Some((root, _, bodies)) = played.as_deref_mut()
+                && let Some(definition) = spots.of(*root)
                 && let Some((to, other)) = definition
                     .encounters
                     .tables
@@ -217,42 +193,37 @@ pub(super) fn befalls_at_a_device(
                     .enumerate()
                     .find(|(_, table)| table.name.eq_ignore_ascii_case(to))
             {
-                for entry in &other.entries {
-                    let kinds = std::iter::once(entry.species).chain(
-                        content.species[entry.species].companions.iter().flatten().map(|c| c.0),
-                    );
-                    for species in kinds {
-                        let model = &content.species[species].model;
-                        bodies
-                            .0
-                            .entry(species)
-                            .or_insert_with(|| server.load(crate::content::paths::monster(model)));
-                    }
-                }
-                for (_, mut generator, _) in &mut generators {
-                    if definition.encounters.tables[generator.table].name.eq_ignore_ascii_case(from)
+                bodies.request_all(
+                    super::super::world::population::table_species(other, &content.species),
+                    &content.species,
+                    &server,
+                );
+                for (mut generator, owner) in &mut generators {
+                    if owner.0 == *root
+                        && generator.table(&definition.encounters).name.eq_ignore_ascii_case(from)
                     {
-                        generator.table = to;
+                        generator.draw_from(&definition.encounters, to);
                     }
                 }
             }
         }
         DeviceAct::Generator(name, on) => {
-            for (named, mut generator, _) in &mut generators {
-                if named.as_str().eq_ignore_ascii_case(name) {
-                    generator.enabled = *on;
+            if let Some((root, ..)) = played.as_deref()
+                && let Some(level) = spots.definition()
+            {
+                for (mut generator, owner) in &mut generators {
+                    if owner.0 == *root
+                        && generator.authored(&level.encounters).name.eq_ignore_ascii_case(name)
+                    {
+                        generator.enabled = *on;
+                    }
                 }
             }
         }
         // Every group of a species still to be born is (retail
         // `GiveBirthToMonster` on each).
         DeviceAct::Births(species) => {
-            if let Some((_, unborn, _)) = played.as_deref() {
-                let of_species = unborn.0.iter().filter(|(_, one)| one.monster.species == *species);
-                let groups: std::collections::BTreeSet<i32> =
-                    of_species.map(|(group, _)| *group).collect();
-                births.write_batch(groups.into_iter().map(Birth));
-            }
+            births.write(Birth(*species));
         }
         DeviceAct::Hurt(count, sides, base) => {
             let dice = Dice { count: *count, sides: *sides, base: *base };
@@ -271,7 +242,9 @@ pub(super) fn befalls_at_a_device(
             let single =
                 matches!(spell.targeting, Targeting::Caster | Targeting::Ally | Targeting::Enemy);
             if single && !living.is_empty() {
-                living = vec![living[rng.below(living.len() as u32) as usize]];
+                let victim = rng.below(living.len() as u32) as usize;
+                living.swap(0, victim);
+                living.truncate(1);
             }
             let strength = power::strength(0, *power, 0, spell);
             let strike = Strike::new(Rows::Spell(id), strength, None);
@@ -284,7 +257,7 @@ pub(super) fn befalls_at_a_device(
         }
         DeviceAct::HandItem(item) => {
             let definition = &content.items[ItemId(*item)];
-            let amount = roll_amount(definition, &mut rng, true);
+            let amount = definition.full_quantity();
             let item = make(&mut commands, definition, amount, true);
             commands.trigger(Put { item, at: Place::Hand });
         }
@@ -305,22 +278,19 @@ const MISSILE_REACH: f32 = 30.0;
 pub(super) fn shoots(
     In((from, dice)): In<(Vec<String>, (i32, i32, i32))>,
     mut magic: ParamSet<(Laid, Laying)>,
-    level: Single<&Level, With<InPlay>>,
-    definitions: Res<Assets<LevelDefinition>>,
+    spots: crate::game::world::level::PlayedLevel,
     party: Single<(&Position, &PartyRoster)>,
     mut members: Query<(&mut Vitals, &Armour, &HitPlaces, &Against)>,
     obstacles: WorldObstacles,
     mut rng: ResMut<GameRng>,
     (mut effects, mut damage): (MessageWriter<TriggerEffect>, MessageWriter<Damaged>),
 ) {
-    let Some(definition) = definitions.get(&level.definition) else { return };
+    let Some(definition) = spots.definition() else { return };
     let (at, roster) = *party;
     let dice = Dice { count: dice.0, sides: dice.1, base: dice.2 };
     for launcher in from {
-        let (Some(start), Some(aim)) = (definition.spot(&launcher), definition.aim(&launcher))
-        else {
-            continue;
-        };
+        let Some(spot) = definition.oriented_spot(&launcher) else { continue };
+        let (start, aim) = (spot.position, spot.aim);
         let path = "data/sound/combat/blow_gun_attack_01.wav".to_owned();
         effects.write(TriggerEffect::Sound { path, volume: 1.0, at: Some(start) });
         // The nearest the missile comes to the party's middle.
@@ -353,7 +323,13 @@ pub(super) fn shoots(
         }
         let rolled = rng.roll(dice);
         if rolled > 0 {
-            damage_member(struck, &mut vitals, rolled, &mut magic.p1(), &mut damage);
+            crate::game::hits::hurt(
+                struck,
+                &mut vitals,
+                rolled,
+                None,
+                (&mut magic.p1(), &mut damage),
+            );
         }
     }
 }
@@ -404,7 +380,7 @@ pub(super) fn crush(
             commands.entity(entity).despawn();
             continue;
         };
-        let moving = motions.get(low).is_ok_and(|motion| motion.frame != motion.target);
+        let moving = motions.get(low).is_ok_and(|motion| motion.is_moving());
         if !moving {
             if crushing.moved {
                 commands.entity(entity).despawn();
@@ -443,43 +419,6 @@ pub(super) fn crush(
     }
 }
 
-/// Something the story does once a named device of the level has stopped
-/// moving (retail's watches on a prop's animation).
-#[derive(Component, Debug)]
-pub struct Stilled {
-    device: String,
-    rows: super::story::Rows,
-    /// It has been seen moving, or waited a moment for it to start.
-    moved: bool,
-}
-
-pub(super) fn still(
-    mut waits: Query<(Entity, &mut Stilled)>,
-    names: Single<&DeviceNames, Without<SetAside>>,
-    motions: Query<&PropMotion>,
-    mut commands: Commands,
-) {
-    for (wait, mut stilled) in &mut waits {
-        let motion = names.named(&stilled.device).and_then(|device| motions.get(device).ok());
-        if motion.is_some_and(|motion| motion.frame != motion.target) {
-            stilled.moved = true;
-        } else if stilled.moved {
-            commands.spawn(Due::now(std::mem::take(&mut stilled.rows)));
-            commands.entity(wait).despawn();
-        } else {
-            // What sets it moving befalls in this same tick.
-            stilled.moved = true;
-        }
-    }
-}
-
-/// A watch on a device begins.
-impl Stilled {
-    pub(super) fn new(device: String, rows: super::story::Rows) -> Self {
-        Self { device, rows, moved: false }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::story::Consequence;
@@ -498,12 +437,6 @@ mod tests {
                     LevelAct::SpawnItem(_, spot)
                     | LevelAct::LookAtSpot(spot)
                     | LevelAct::GroupMoved(_, spot) => spots.push(spot),
-                    LevelAct::Trigger(name)
-                    | LevelAct::TriggerOnce(name)
-                    | LevelAct::TriggerOff(name)
-                    | LevelAct::TriggerOn(name)
-                    | LevelAct::TriggerEnabled(name)
-                    | LevelAct::Unlock(name) => devices.push(name),
                     LevelAct::Later(_, rows) => named(rows, spots, devices),
                     LevelAct::OneOf(choices) => {
                         for rows in choices {
@@ -512,6 +445,14 @@ mod tests {
                     }
                     _ => {}
                 },
+                Consequence::Bid(
+                    triggers::Bid::Run(name)
+                    | triggers::Bid::RunOnce(name)
+                    | triggers::Bid::SwitchOff(name)
+                    | triggers::Bid::SwitchOn(name)
+                    | triggers::Bid::Enable(name)
+                    | triggers::Bid::Unlock(name),
+                ) => devices.push(name.as_str()),
                 Consequence::Person(PersonAct::Moved(_, spot)) => spots.push(spot),
                 Consequence::Device(DeviceAct::Shoots { from, .. }) => {
                     spots.extend(from.iter().map(String::as_str))

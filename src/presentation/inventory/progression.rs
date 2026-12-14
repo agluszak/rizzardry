@@ -6,9 +6,8 @@ use crate::content::characters::{Attribute, Profession, Skill};
 use crate::content::spells::SpellId;
 use crate::game::actors::{Abilities, UsableSkills};
 use crate::game::characters::draft::{
-    Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Forced, Learning,
-    Pick, Picked, Points, Study, attributes_left, may_follow, may_raise_attribute, may_raise_skill,
-    skills_left, unfinished,
+    Accept, Advance, Advancement, Allot, Allotment, Allotted, Becoming, Follow, Learning, Pick,
+    Picked, Study, may_follow, unfinished,
 };
 use crate::game::characters::{Birth, Calling, Identity, Training};
 use crate::game::data::Catalogs;
@@ -55,7 +54,7 @@ struct Cancel;
 enum Action {
     Profession,
     Page(Page),
-    Allocate(Allotment, bool),
+    Allocate(bool),
     Spell(SpellId),
     Accept,
     Cancel,
@@ -65,11 +64,13 @@ enum Caption {
     Header,
     Remaining,
     Message,
-    Allocation(Allotment),
-    Spell(SpellId),
+    Allocation,
+    Spell,
 }
 #[derive(Component)]
 struct PagePanel(Page);
+#[derive(Component)]
+struct AllocationRow(Allotment);
 
 fn label(
     commands: &mut Commands,
@@ -111,7 +112,10 @@ fn button(
         ))
         .observe(press)
         .id();
-    label(commands, id, &art.font, text);
+    let text = label(commands, id, &art.font, text);
+    if matches!(action, Action::Spell(_)) {
+        commands.entity(text).insert(Caption::Spell);
+    }
     id
 }
 /// Put the offer in the review header, with live eligibility rather than a
@@ -140,7 +144,6 @@ pub(super) fn build(commands: &mut Commands, root: Entity, art: &InventoryArt) {
         ))
         .observe(open);
 }
-#[allow(clippy::type_complexity)]
 fn offer(
     mut commands: Commands,
     screen: Option<Single<&InventoryScreen>>,
@@ -160,7 +163,7 @@ fn offer(
     }
 }
 fn open(
-    _: On<Activate>,
+    event: On<Activate>,
     mut commands: Commands,
     screen: Single<(Entity, &InventoryScreen)>,
     editors: Query<(), With<Editor>>,
@@ -175,6 +178,7 @@ fn open(
     let member = screen.member;
     commands.trigger(Advance { member });
     let spells = &content.spells;
+    let previous_focus = Some(event.entity);
     let root = commands.spawn_scene(bsn! {
         Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), justify_content: JustifyContent::Center, align_items: AlignItems::Center }
         GlobalZIndex(20) BackgroundColor(Color::srgba(0.,0.,0.,0.95))
@@ -189,6 +193,7 @@ fn open(
     }).insert((
         Editor { member, message: String::new(), page: Page::Attributes, again: false },
         ChildOf(parent),
+        crate::presentation::retail_controls::RestoreFocus(previous_focus),
     )).id();
     let panel = commands
         .spawn((
@@ -247,6 +252,7 @@ fn open(
                 for what in entries {
                     let row = commands
                         .spawn((
+                            AllocationRow(what),
                             Node {
                                 align_items: AlignItems::Center,
                                 column_gap: px(8),
@@ -259,9 +265,9 @@ fn open(
                     let cell =
                         commands.spawn((Node { width: px(330), ..default() }, ChildOf(row))).id();
                     let text = label(&mut commands, cell, &art.font, "");
-                    commands.entity(text).insert(Caption::Allocation(what));
+                    commands.entity(text).insert(Caption::Allocation);
                     for (up, sign) in [(false, "-"), (true, "+")] {
-                        button(&mut commands, row, &art, sign, Action::Allocate(what, up));
+                        button(&mut commands, row, &art, sign, Action::Allocate(up));
                     }
                 }
             }
@@ -274,8 +280,6 @@ fn open(
                     let id =
                         button(&mut commands, list, &art, &spell.name, Action::Spell(spell.id));
                     commands.entity(id).insert(Name::new(spell.name.clone()));
-                    let text = label(&mut commands, id, &art.font, "");
-                    commands.entity(text).insert(Caption::Spell(spell.id));
                 }
             }
         }
@@ -292,12 +296,7 @@ fn cancel(
     mut commands: Commands,
     editors: Query<&Editor>,
     drafts: Query<&Becoming>,
-    mut focus: ResMut<InputFocus>,
-    offer: Option<Single<Entity, With<Open>>>,
 ) {
-    if let Some(button) = offer.map(Single::into_inner) {
-        focus.set(button, bevy::input_focus::FocusCause::Navigated);
-    }
     if let Ok(editor) = editors.get(event.context)
         && let Ok(draft) = drafts.get(editor.member).map(Becoming::draft)
     {
@@ -305,31 +304,22 @@ fn cancel(
     }
     commands.entity(event.context).despawn();
 }
-#[allow(clippy::type_complexity)]
 fn press(
     event: On<Activate>,
     mut commands: Commands,
-    actions: Query<&Action>,
+    actions: Query<(&Action, &ChildOf)>,
+    rows: Query<&AllocationRow>,
     editor: Single<(Entity, &mut Editor)>,
     drafts: Query<&Becoming>,
-    sheets: Query<(
-        (&Points, &Forced, &Allotted),
-        (&Abilities, &Training, &UsableSkills),
-        &Calling,
-    )>,
+    sheets: Query<(&Allotted, (&Abilities, &Training, &UsableSkills), &Calling)>,
     members: Query<(&Birth, &Abilities, &Calling)>,
-    mut focus: ResMut<InputFocus>,
-    offer: Option<Single<Entity, With<Open>>>,
 ) -> Result {
-    let action = actions.get(event.entity)?;
+    let (action, parent) = actions.get(event.entity)?;
     let (id, mut editor) = editor.into_inner();
     editor.message.clear();
     let Ok(draft) = drafts.get(editor.member).map(Becoming::draft) else { return Ok(()) };
     match *action {
         Action::Cancel => {
-            if let Some(button) = offer.map(Single::into_inner) {
-                focus.set(button, bevy::input_focus::FocusCause::Navigated);
-            }
             commands.entity(draft).despawn();
             commands.entity(id).despawn();
         }
@@ -356,7 +346,10 @@ fn press(
                 commands.trigger(Follow { draft, profession });
             }
         }
-        Action::Allocate(what, up) => commands.trigger(Allot { draft, what, up }),
+        Action::Allocate(up) => {
+            let &AllocationRow(what) = rows.get(parent.parent())?;
+            commands.trigger(Allot { draft, what, up });
+        }
         Action::Spell(spell) => commands.trigger(Pick { draft, spell }),
     }
     Ok(())
@@ -365,14 +358,11 @@ fn press(
 /// go because the member changed meanwhile), the member's next level opens
 /// if one was accepted and they are ready for another; otherwise the screen
 /// closes.
-#[allow(clippy::type_complexity)]
 fn follow_draft(
     mut commands: Commands,
     mut editors: Query<(Entity, &mut Editor)>,
     drafts: Query<&Becoming>,
     advancement: Advancement,
-    mut focus: ResMut<InputFocus>,
-    offer: Option<Single<Entity, With<Open>>>,
 ) {
     for (id, mut editor) in &mut editors {
         if drafts.contains(editor.member) {
@@ -382,9 +372,6 @@ fn follow_draft(
         if std::mem::take(&mut editor.again) && advancement.ready(member) {
             commands.trigger(Advance { member });
             continue;
-        }
-        if let Some(button) = offer.as_deref() {
-            focus.set(*button, bevy::input_focus::FocusCause::Navigated);
         }
         commands.entity(id).despawn();
     }
@@ -406,36 +393,29 @@ fn scroll_to_focus(
 /// Show the draft, read off its components and figures. It is redrawn only
 /// when the screen, the draft, the content or the strings change or its
 /// controls are new.
-#[allow(clippy::type_complexity)]
 fn refresh(
     mut commands: Commands,
     editor: Single<Ref<Editor>>,
     planning: Query<&Becoming>,
-    drafts: Query<(
-        Learning,
-        Ref<Points>,
-        Ref<Forced>,
-        Ref<Picked>,
-        Ref<Abilities>,
-        Ref<UsableSkills>,
-        Ref<Identity>,
-    )>,
+    drafts: Query<(Learning, Ref<Picked>, Ref<Abilities>, Ref<UsableSkills>)>,
+    identities: Query<Ref<Identity>>,
     study: Study,
     content: If<Res<Catalogs>>,
     strings: crate::presentation::screen_art::GameStrings,
-    mut captions: Query<(&Caption, &mut BitmapText)>,
+    mut captions: Query<(&Caption, &ChildOf, &mut BitmapText)>,
     mut pages: Query<(&PagePanel, &mut Node, &mut Visibility)>,
-    mut actions: Query<(Entity, &Action, Has<InteractionDisabled>, &mut BackgroundColor)>,
+    mut actions: Query<(Entity, &Action, &ChildOf, Has<InteractionDisabled>, &mut BackgroundColor)>,
+    rows: Query<&AllocationRow>,
+    ancestry: Query<&ChildOf>,
     added: Query<(), Or<(Added<Caption>, Added<Action>, Added<PagePanel>)>>,
 ) {
-    let Ok((plan, points, forced, picked, abilities, usable, identity)) =
+    let Ok((plan, picked, abilities, usable)) =
         planning.get(editor.member).and_then(|draft| drafts.get(draft.draft()))
     else {
         return;
     };
+    let Ok(identity) = identities.get(editor.member) else { return };
     let changed = plan.changed()
-        || points.is_changed()
-        || forced.is_changed()
         || picked.is_changed()
         || abilities.is_changed()
         || usable.is_changed()
@@ -453,7 +433,7 @@ fn refresh(
     let name = |index, fallback: String| {
         strings.table().and_then(|t| t.get(index)).map_or(fallback, str::to_owned)
     };
-    for (caption, mut text) in &mut captions {
+    for (caption, parent, mut text) in &mut captions {
         let value = match *caption {
             Caption::Header => format!(
                 "{} - level {} {} (profession level {})",
@@ -467,26 +447,32 @@ fn refresh(
             ),
             Caption::Remaining => format!(
                 "Remaining: {} attributes, {} skills, {} spell picks",
-                attributes_left(&points, &forced, allotted),
-                skills_left(&points, allotted),
+                allotted.attributes_left(),
+                allotted.skills_left(),
                 picks
             ),
             Caption::Message => editor.message.clone(),
-            Caption::Allocation(Allotment::Attribute(a)) => {
-                format!("{a:?}: {} (+{})", abilities.0[a], forced.0[a] + allotted.attributes[a])
-            }
-            Caption::Allocation(Allotment::Skill(s)) => format!(
-                "{}: {} (+{})",
-                name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
-                training.0[s],
-                allotted.skills[s]
-            ),
-            Caption::Spell(s) => {
-                if picked.contains(s) {
-                    "  Selected".into()
-                } else {
-                    String::new()
+            Caption::Allocation => {
+                let Ok(row) = ancestry.get(parent.parent()) else { continue };
+                match rows.get(row.parent()).map(|row| row.0) {
+                    Ok(Allotment::Attribute(a)) => format!(
+                        "{a:?}: {} (+{})",
+                        abilities.0[a],
+                        allotted.forced[a] + allotted.attributes[a]
+                    ),
+                    Ok(Allotment::Skill(s)) => format!(
+                        "{}: {} (+{})",
+                        name(crate::content::ui::SKILL_NAMES + s as usize, format!("{s:?}")),
+                        training.0[s],
+                        allotted.skills[s]
+                    ),
+                    Err(_) => continue,
                 }
+            }
+            Caption::Spell => {
+                let Ok((_, Action::Spell(id), ..)) = actions.get(parent.parent()) else { continue };
+                let name = &content.spells[*id].name;
+                if picked.contains(*id) { format!("{name}  Selected") } else { name.clone() }
             }
         };
         if text.value != value {
@@ -498,16 +484,11 @@ fn refresh(
         crate::presentation::screen_art::display_if(&mut node, shown);
         visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
     }
-    for (id, action, disabled, mut color) in &mut actions {
+    for (id, action, parent, disabled, mut color) in &mut actions {
         let enabled = match *action {
-            Action::Allocate(Allotment::Attribute(a), true) => {
-                may_raise_attribute((&points, &forced, allotted), &abilities, a)
-            }
-            Action::Allocate(Allotment::Attribute(a), false) => allotted.attributes[a] > 0,
-            Action::Allocate(Allotment::Skill(s), true) => {
-                may_raise_skill((&points, allotted), (training, &usable), s)
-            }
-            Action::Allocate(Allotment::Skill(s), false) => allotted.skills[s] > 0,
+            Action::Allocate(up) => rows
+                .get(parent.parent())
+                .is_ok_and(|row| row.0.allowed(up, allotted, (&abilities, training, &usable))),
             Action::Spell(s) => {
                 picked.contains(s)
                     || budget.as_ref().is_some_and(|budget| study.may_pick(&plan, budget, s))

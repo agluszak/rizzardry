@@ -87,9 +87,12 @@ pub(super) fn read_generators(data: &[u8]) -> Result<Encounters, DecodeError> {
 pub fn assign_tables(encounters: &mut Encounters, tables: std::sync::Arc<[EncounterTable]>) {
     for generator in &mut encounters.generators {
         generator.table = generator.table.filter(|&index| index < tables.len());
-        generator.harasses |= generator
-            .table
-            .is_some_and(|index| tables[index].name.to_ascii_uppercase().starts_with("HARASSMENT"));
+        generator.harasses |= generator.table.is_some_and(|index| {
+            tables[index]
+                .name
+                .get(.."HARASSMENT".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("HARASSMENT"))
+        });
     }
     encounters.tables = tables;
 }

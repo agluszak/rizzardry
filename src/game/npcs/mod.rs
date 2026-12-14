@@ -73,10 +73,6 @@ pub enum Whereabouts {
     Killed,
 }
 
-/// The species a person's body is of.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shape(pub u32);
-
 /// A person whose body dies is dead for good; one summoned was never
 /// theirs.
 fn body_killed(
@@ -167,10 +163,7 @@ pub struct NpcAssets {
 /// The name the story has given someone in place of their own; their lines
 /// and voice are that name's.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct Alias {
-    pub name: &'static str,
-    pub script: Handle<DialogueScript>,
-}
+pub struct Alias(pub &'static str);
 /// The NPCs with names of their own have been made, as the first level is
 /// entered.
 #[derive(Resource)]
@@ -186,7 +179,6 @@ impl Plugin for NpcPlugin {
                 Update,
                 (
                     population::initialize.before(crate::game::GameplaySet::LevelActivation),
-                    devices::bind_devices.after(crate::game::GameplaySet::LevelActivation),
                     devices::enter.after(crate::game::GameplaySet::LevelActivation),
                     population::station
                         .after(crate::game::GameplaySet::LevelActivation)
@@ -212,7 +204,6 @@ impl Plugin for NpcPlugin {
                 FixedUpdate,
                 (
                     scenes::pine.run_if(not(resource_exists::<crate::game::combat::Battle>)),
-                    devices::still,
                     devices::crush,
                 )
                     .run_if(crate::game::world::level::level_active),

@@ -7,7 +7,7 @@ use bevy_landmass::prelude::AgentTarget3d;
 use super::bidden::Orders;
 use super::facing;
 use super::hostility::Stance;
-use super::identify::{GroupMembers, Leader, Leads, MonsterGroup};
+use super::identify::{GroupMembers, Leader, MonsterGroup};
 use super::population::Monster;
 use super::pursuit::Charging;
 use super::search::Search;
@@ -55,9 +55,13 @@ pub struct Investigating;
 /// mind is passed over (retail `AlertMonsterGroupsToNoise`).
 pub(super) fn hear(
     noise: On<Noise>,
-    groups: Query<Option<&Heard>, With<MonsterGroup>>,
+    sides: super::hostility::Sides,
+    groups: Query<(Entity, &Leader, Option<&Heard>), With<MonsterGroup>>,
     leaders: Query<(
-        (&Leads, &Monster, &Position, &crate::game::world::hostility::Side),
+        &Monster,
+        &Position,
+        crate::game::world::hostility::Allegiances,
+        &crate::game::actors::Nature,
         Option<&Orders>,
         Has<Combatant>,
     )>,
@@ -65,14 +69,18 @@ pub(super) fn hear(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) {
-    for ((&Leads(group), monster, at, side), orders, fighting) in &leaders {
-        let Ok(heard) = groups.get(group) else { continue };
-        let deaf = orders.is_some_and(|Orders(orders)| orders.deaf);
+    for (group, leader, heard) in &groups {
+        let Ok((monster, at, side, nature, orders, fighting)) = leaders.get(leader.member()) else {
+            continue;
+        };
+        if orders.is_some_and(|orders| orders.authored.deaf) {
+            continue;
+        }
         let passes = match noise.to {
-            Hearers::Hostile => side.own() != Stance::Hostile,
+            Hearers::Hostile => sides.own(&side) != Stance::Hostile,
             Hearers::All => fighting,
         };
-        if deaf || passes {
+        if passes {
             continue;
         }
         let far = at.0.distance(noise.at);
@@ -80,13 +88,14 @@ pub(super) fn hear(
         // A fight is heard only by those who could walk to it in two of
         // their moves (retail compares the way there with the move's range
         // in thousands of units).
-        let kind = &content.species[monster.species];
-        if noise.to == Hearers::All && far > (kind.combat_move_range * 20.0).floor() * 2.0 {
+        if noise.to == Hearers::All && far > nature.stride.unwrap_or(0.0).floor() * 2.0 {
             continue;
         }
-        let senses = f32::from(kind.attributes.senses);
-        if left <= 0.0
-            || rng.below(100) as f32 >= left / 2.0 + senses
+        if left <= 0.0 {
+            continue;
+        }
+        let senses = f32::from(content.species[monster.species].attributes.senses);
+        if rng.below(100) as f32 >= left / 2.0 + senses
             || heard.is_some_and(|heard| left <= heard.margin)
         {
             continue;
@@ -101,8 +110,7 @@ pub(super) fn hear(
 const DOOR_COST: f32 = 50.0;
 
 /// Whether the straight step from one point to another passes through a box.
-fn crosses(from: Vec3, to: Vec3, min: Vec3, max: Vec3) -> bool {
-    let way = to - from;
+fn crosses(from: Vec3, way: Vec3, min: Vec3, max: Vec3) -> bool {
     let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
     for axis in 0..3 {
         if way[axis] == 0.0 {
@@ -135,7 +143,7 @@ const FARTHEST: f32 = 250.0;
 pub(super) fn investigate(
     mut groups: Query<(Entity, &GroupMembers, &Leader, Option<&mut Heard>), With<MonsterGroup>>,
     mut walkers: Query<
-        (&Position, &mut AgentTarget3d, Has<Investigating>),
+        (&Position, Option<&Rotation>, &mut AgentTarget3d, Has<Investigating>),
         (With<Monster>, Without<Combatant>, Without<Charging>),
     >,
     (navigation, archipelagos): (
@@ -154,10 +162,16 @@ pub(super) fn investigate(
         let leader = leader.member();
         // Whether the way to it is walked, decided once, by the leader.
         let mut heard = heard;
+        let leader_at = heard.as_ref().and_then(|_| walkers.get(leader).ok().map(|(at, ..)| at.0));
+        let been = heard
+            .as_ref()
+            .zip(leader_at)
+            .is_some_and(|(heard, at)| at.distance(heard.at) < AT_THE_NOISE);
         if let Some(heard) = heard.as_deref_mut()
+            && !been
             && heard.walks.is_none()
         {
-            let from = walkers.get(leader).map(|(at, ..)| at.0).unwrap_or(heard.at);
+            let from = leader_at.unwrap_or(heard.at);
             let archipelago = bodies.get(leader).ok().zip(navigation.as_deref()).and_then(
                 |(body, navigation)| {
                     archipelagos.get(navigation.archipelago_for(body.body.radius)).ok()
@@ -179,8 +193,9 @@ pub(super) fn investigate(
                         .collect::<Vec<_>>()
                 });
                 super::navigation::walk_segments(archipelago, from, heard.at, |from, to| {
+                    let way = to - from;
                     crossings +=
-                        closed.iter().any(|&(min, max)| crosses(from, to, min, max)) as u32;
+                        closed.iter().any(|&(min, max)| crosses(from, way, min, max)) as u32;
                 })
             });
             let looked = (heard.reach * 1.5).min(FARTHEST);
@@ -189,32 +204,32 @@ pub(super) fn investigate(
             }));
         }
         let heard = heard.as_deref().copied();
-        let leader_at = walkers.get(leader).ok();
-        let been = heard
-            .zip(leader_at)
-            .is_some_and(|(heard, (at, ..))| at.0.distance(heard.at) < AT_THE_NOISE);
+
         if been {
             commands.entity(group).remove::<Heard>();
         }
         let heard = heard.filter(|_| !been);
         let walks = heard.is_some_and(|heard| heard.walks == Some(true));
         for member in members.iter() {
-            let Ok((at, mut target, investigating)) = walkers.get_mut(member) else { continue };
-            let fit = fit.contains(member);
-            match heard.filter(|_| fit) {
+            let Ok((at, rotation, mut target, investigating)) = walkers.get_mut(member) else {
+                continue;
+            };
+            match heard.filter(|_| fit.contains(member)) {
                 Some(heard) if walks => {
-                    *target = AgentTarget3d::Point(heard.at);
+                    target.set_if_neq(AgentTarget3d::Point(heard.at));
                     if !investigating {
                         commands.entity(member).insert(Investigating);
                     }
                 }
                 Some(heard) => {
-                    if let Some(turned) = facing(at.0, heard.at) {
+                    if let Some(turned) = facing(at.0, heard.at)
+                        && rotation.is_none_or(|rotation| rotation.0 != turned)
+                    {
                         commands.entity(member).insert(Rotation(turned));
                     }
                 }
                 None if investigating => {
-                    *target = AgentTarget3d::None;
+                    target.set_if_neq(AgentTarget3d::None);
                     commands.entity(member).remove::<Investigating>();
                 }
                 None => {}
@@ -248,7 +263,11 @@ pub(super) fn footsteps(
         commands.entity(*body).insert(Footfalls::default());
         return;
     };
-    walked.0 += velocity.0.with_y(0.0).length() * time.delta_secs();
+    let distance = velocity.0.with_y(0.0).length() * time.delta_secs();
+    if distance == 0.0 {
+        return;
+    }
+    walked.0 += distance;
     if walked.0 > A_STEP {
         walked.0 = 0.0;
         let loud = movement.running || search.on(false);

@@ -53,27 +53,22 @@ pub fn trimesh(
 /// closed shape (each part at its first pose), for walkers' links while it
 /// is open.
 pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, door: bool) {
-    let frame = 0.0;
-    let doorway = door
-        .then(|| {
-            DoorLink::around(prop.parts.iter().flat_map(|part| {
-                let closed = part.keys.first().copied().unwrap_or(part.transform);
-                part.collision.vertices.iter().map(move |&v| closed.transform_point(v))
-            }))
-        })
-        .flatten();
     entity.insert((
         Name::new(prop.name.clone()),
         Prop { definition: index },
-        PropMotion::default(),
+        PropMotion { last: prop.last_frame() as f32, ..default() },
         Transform::default(),
     ));
-    if let Some(doorway) = doorway {
-        entity.insert(doorway);
-    }
+    let mut bounds: Option<(Vec3, Vec3)> = None;
     entity.with_children(|parts| {
         for (part_index, part) in prop.parts.iter().enumerate() {
-            let at = if part.keys.is_empty() { part.transform } else { pose(&part.keys, frame) };
+            let at = part.keys.first().copied().unwrap_or(part.transform);
+            if door {
+                for &vertex in &part.collision.vertices {
+                    let p = at.transform_point(vertex);
+                    bounds = Some(bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))));
+                }
+            }
             let mut part_entity = parts.spawn((PropPart { part: part_index }, at));
             // Only a camera-facing walk-through sprite has no fixed shape.
             if prop.face_camera && !prop.collidable {
@@ -101,6 +96,9 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
             }
         }
     });
+    if let Some((min, max)) = bounds {
+        entity.insert(DoorLink::from_bounds(min, max));
+    }
 }
 
 /// Where a prop is along its path and where it is heading.
@@ -108,12 +106,17 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
 pub struct PropMotion {
     pub frame: f32,
     pub target: f32,
+    pub last: f32,
 }
 
 impl PropMotion {
+    pub fn is_moving(&self) -> bool {
+        self.frame != self.target
+    }
+
     pub fn activate(mut motion: Mut<Self>, prop: &PropModel, animation: Animation) {
-        let playing = motion.frame != motion.target;
-        let last = prop.last_frame() as f32;
+        let playing = motion.is_moving();
+        let last = motion.last;
         match animation {
             Animation::Toggle if playing => motion.target = motion.frame,
             Animation::Toggle | Animation::Start if !playing => {
@@ -134,9 +137,10 @@ impl PropMotion {
 pub fn pose(keys: &[Transform], frame: f32) -> Transform {
     let last = keys.len() - 1;
     let frame = frame.clamp(0.0, last as f32);
-    let (index, t) = (frame.floor() as usize, frame.fract());
-    if index >= last {
-        return keys[last];
+    let index = frame as usize;
+    let t = frame - index as f32;
+    if index >= last || t == 0.0 {
+        return keys[index.min(last)];
     }
     let (a, b) = (keys[index], keys[index + 1]);
     Transform {
@@ -154,22 +158,29 @@ pub(super) fn animate_props(
     definitions: super::level::PlayedLevel,
     mut parts: Query<(&PropPart, &mut Transform)>,
 ) {
+    let seconds = time.delta_secs();
+    if seconds == 0.0 {
+        return;
+    }
     for (prop, owner, mut motion, children) in &mut props {
-        if motion.frame == motion.target {
+        if !motion.is_moving() {
             continue;
         }
         let Some(model) = prop.model(owner, &definitions) else { continue };
-        let step = model.frames_per_second * time.delta_secs();
-        motion.frame = if motion.target > motion.frame {
+        let step = model.frames_per_second * seconds;
+        let frame = if motion.target > motion.frame {
             (motion.frame + step).min(motion.target)
         } else {
             (motion.frame - step).max(motion.target)
         };
+        if frame != motion.frame {
+            motion.frame = frame;
+        }
         for child in children {
             if let Ok((part, mut transform)) = parts.get_mut(*child) {
                 let keys = &model.parts[part.part].keys;
                 if !keys.is_empty() {
-                    *transform = pose(keys, motion.frame);
+                    transform.set_if_neq(pose(keys, frame));
                 }
             }
         }

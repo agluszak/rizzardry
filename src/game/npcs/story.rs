@@ -8,9 +8,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use super::conversation::{Begin, Continue, Conversation, PartyRemark, Script as TalkScript};
+use super::conversation::{Begin, Conversation, PartyRemark, Script as TalkScript, carry_on};
 use super::population::GreetsOnArrival;
-use super::trade::Delivery;
+use super::trade::{Deliveries, Delivery};
 use super::{ActorId, Alias, CompanionOf, Embodied, Npc, NpcAssets, People, Whereabouts};
 use crate::content::characters::{Attribute, Profession, Race, Skill};
 use crate::content::factions::Faction;
@@ -20,7 +20,7 @@ use crate::game::actors::Places;
 use crate::game::characters::{Birth, Calling, Condition, Lasting, Training, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::factions::{FactionNews, Factions};
-use crate::game::items::{Items, Place, Put, make, roll_amount};
+use crate::game::items::{Items, Place, Put, make};
 use crate::game::party::body::{LookAt, PartyBody};
 use crate::game::party::roster::{Party, PartyMember, PartyRoster};
 use crate::game::rng::GameRng;
@@ -44,7 +44,7 @@ pub struct StoryFacts {
     /// The facts that, once seen to be so, are from then on what was last
     /// set.
     seen: BTreeSet<FactId>,
-    pub topics: Vec<(TopicCategory, String)>,
+    pub topics: Vec<NotebookTopic>,
     pub journal: Vec<JournalEntry>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,20 +59,33 @@ impl JournalEntry {
         if self.was_true { &d.alternate_description } else { &d.description }
     }
 }
+/// A remembered keyword, with the conversation in which the NPC taught it.
+#[derive(Debug)]
+pub struct NotebookTopic {
+    pub category: TopicCategory,
+    pub text: String,
+    pub taught_in: Option<Entity>,
+}
+
 impl StoryFacts {
-    pub fn remember_topic(&mut self, category: TopicCategory, text: &str) -> bool {
+    pub fn remember_topic(
+        &mut self,
+        category: TopicCategory,
+        text: &str,
+        taught_in: Option<Entity>,
+    ) {
         let text = text.trim();
-        if text.is_empty() || self.topics.iter().any(|(_, s)| s.eq_ignore_ascii_case(text)) {
-            return false;
+        if !text.is_empty()
+            && !self.topics.iter().any(|topic| topic.text.eq_ignore_ascii_case(text))
+        {
+            self.topics.push(NotebookTopic { category, text: text.to_owned(), taught_in });
         }
-        self.topics.push((category, text.to_owned()));
-        true
     }
-    pub fn forget_topic(&mut self, text: &str) -> bool {
-        let before = self.topics.len();
-        self.topics.retain(|(_, s)| !s.eq_ignore_ascii_case(text.trim()));
-        self.topics.len() != before
+
+    pub fn forget_topic(&mut self, text: &str) {
+        self.topics.retain(|topic| !topic.text.eq_ignore_ascii_case(text.trim()));
     }
+
     /// What a fact was last set to; one never set is as the game begins.
     pub fn stored(&self, fact: &FactDefinition) -> u8 {
         let begins = || u8::from(FACTS.begins.contains(&fact.symbol));
@@ -134,7 +147,7 @@ pub enum Reading {
     /// At least so many of these hold.
     AtLeast(usize, Vec<Reading>),
     /// A variable of the level was never made.
-    Unset(String),
+    Unset(crate::content::level::VariableName),
     /// The party stands on a named device of the level: within its
     /// bounds, seen from above.
     On(String),
@@ -155,11 +168,11 @@ pub enum Reading {
     /// The party is in a level, by its number.
     Level(u8),
     /// A variable of the level the party is in holds a number.
-    LevelVar(String, i32),
+    LevelVar(crate::content::level::VariableName, i32),
 }
 
 /// Authored consequences are immutable, even when held by a running scene.
-pub(super) type Rows = std::sync::Arc<[Consequence]>;
+pub(crate) type Rows = std::sync::Arc<[Consequence]>;
 
 /// Something that setting a fact sets off (retail `HandleFactChange`): a
 /// row of `assets/tables/facts.ron`, where each kind is described. A row is
@@ -172,6 +185,7 @@ pub enum Consequence {
     Body(BodyAct),
     Story(StoryAct),
     Level(LevelAct),
+    Bid(Bid),
     Person(PersonAct),
     Party(PartyAct),
     Fit(FitAct),
@@ -216,19 +230,12 @@ pub enum StoryAct {
 #[derive(Clone, Debug, Deserialize)]
 pub enum LevelAct {
     Group(u32, Stance),
-    TriggerEnabled(String),
     FactionGone(Faction),
     GroupDrops(u32, u16),
-    LevelVarStep(String, i32),
     Travel(String),
     OneOf(Vec<Rows>),
     SpawnItemAt(u16, (f32, f32, f32)),
     ParticleOff(String),
-    Trigger(String),
-    TriggerOnce(String),
-    TriggerOff(String),
-    LevelVar(String, i32),
-    LevelVarOr(String, i32),
     SpawnItem(u16, String),
     SpawnMonster {
         species: u32,
@@ -248,8 +255,6 @@ pub enum LevelAct {
     GroupScript(u32, String),
     GroupGone(u32),
     GroupMoved(u32, String),
-    Unlock(String),
-    TriggerOn(String),
     GroupShows(u32, String),
     GroupShowsThen(u32, String, Rows),
     GroupDies(u32),
@@ -277,8 +282,6 @@ pub enum PersonAct {
     Stands(u16, u8, String),
     Script(u16, String),
     LeavesParty(u16),
-    /// The person of an id stands at a spot of a level, by its path.
-    StandsHere(u16, String, String),
     Greets(u16),
     EndTalk,
     SelfGone,
@@ -418,6 +421,7 @@ impl Consequence {
             }
             Self::Story(row) => commands.run_system_cached_with(befalls_the_story, row),
             Self::Level(row) => commands.run_system_cached_with(befalls_the_level, row),
+            Self::Bid(bid) => commands.trigger(bid),
             Self::Person(row) => commands.run_system_cached_with(befalls_someone, row),
             Self::Party(row) => commands.run_system_cached_with(scenes::befalls_the_party, row),
             Self::Fit(row) => commands.run_system_cached_with(scenes::befalls_the_fit, row),
@@ -430,7 +434,7 @@ impl Consequence {
                     commands.spawn(devices::Crushing::new(low, high, spared, prize));
                 }
                 DeviceAct::WhenStill(device, rows) => {
-                    commands.spawn(devices::Stilled::new(device, rows));
+                    commands.spawn(Due { when: When::Still { device, watched: false }, rows });
                 }
                 row => commands.run_system_cached_with(devices::befalls_at_a_device, row),
             },
@@ -464,39 +468,35 @@ pub(super) fn follow(
             Follows::Always(rows) => Some(rows),
             _ => None,
         });
-    unfold(rows.flat_map(|rows| rows.iter()), Some(fact), &readings, &story, &factions, |row| {
-        row.clone().apply(&mut commands)
-    });
+    unfold(
+        rows.flat_map(|rows| rows.iter()),
+        Some(fact),
+        (&readings, &story, &factions),
+        &mut commands,
+    );
 }
 
-/// Visit consequences using the same view of the world throughout.
+/// Run matching branches against one view of the world. Return whether
+/// a branch asked a departing person to stay.
 fn unfold<'a>(
     rows: impl IntoIterator<Item = &'a Consequence>,
     fact: Option<&FactDefinition>,
-    readings: &Readings,
-    story: &StoryFacts,
-    factions: &Factions,
-    mut visit: impl FnMut(&'a Consequence),
-) {
-    fn open<'a>(
-        row: &'a Consequence,
-        passes: &impl Fn(&Reading) -> bool,
-        visit: &mut impl FnMut(&'a Consequence),
-    ) {
+    (readings, story, factions): (&Readings, &StoryFacts, &Factions),
+    commands: &mut Commands,
+) -> bool {
+    let mut stays = false;
+    for row in rows {
         match row {
-            Consequence::Flow(Flow::If(reading, rows)) if passes(reading) => {
-                for row in rows.iter() {
-                    open(row, passes, visit);
+            Consequence::Flow(Flow::If(reading, rows)) => {
+                if readings.answer(reading, fact, story, factions) != 0 {
+                    stays |= unfold(rows.iter(), fact, (readings, story, factions), commands);
                 }
             }
-            Consequence::Flow(Flow::If(..)) => {}
-            row => visit(row),
+            Consequence::Flow(Flow::Stays) => stays = true,
+            row => row.clone().apply(commands),
         }
     }
-    let passes = |r: &Reading| readings.answer(r, fact, story, factions) != 0;
-    for row in rows {
-        open(row, &passes, &mut visit);
-    }
+    stays
 }
 
 /// What befalls one body: it leaves, follows a script, falls asleep,
@@ -506,7 +506,7 @@ fn unfold<'a>(
 pub(super) struct Bodies<'w, 's> {
     conditions: Query<'w, 's, &'static mut crate::game::characters::Conditions, With<Monster>>,
     places: Places<'w, 's>,
-    party: Single<'w, 's, Entity, With<PartyBody>>,
+    party: Option<Single<'w, 's, Entity, With<PartyBody>>>,
     monsters: Query<'w, 's, (Entity, &'static Monster)>,
     commands: Commands<'w, 's>,
 }
@@ -525,7 +525,9 @@ impl Bodies<'_, '_> {
                 }
                 Consequence::Body(BodyAct::BodyFacesParty) => {
                     let from = self.places.of(body).feet;
-                    if let Some(turned) = facing(from, self.places.of(*self.party).feet) {
+                    if let Some(party) = &self.party
+                        && let Some(turned) = facing(from, self.places.of(**party).feet)
+                    {
                         self.commands.entity(body).insert(Rotation(turned));
                     }
                 }
@@ -583,28 +585,17 @@ fn befalls_if(
     mut commands: Commands,
 ) {
     if readings.answer(&reading, None, &story, &factions) != 0 {
-        unfold(rows.iter(), None, &readings, &story, &factions, |row| {
-            row.clone().apply(&mut commands)
-        });
+        unfold(rows.iter(), None, (&readings, &story, &factions), &mut commands);
     }
 }
 
-/// What is to follow an animation a body plays, once it has been played
-/// out.
-#[derive(Component, Clone, Debug)]
-pub struct After(Rows);
-
-/// An animation has been played out: what was to follow it does.
-pub(super) fn follows_cycle(
-    played: On<Played>,
-    after: Query<Option<&After>>,
-    mut bodies: Bodies,
-) -> Result {
-    if let Some(After(rows)) = after.get(played.body)? {
-        bodies.commands.entity(played.body).try_remove::<After>();
+/// Complete the animation and carry out its own continuation.
+pub(super) fn follows_cycle(played: On<Played>, cycles: Query<&Cycle>, mut bodies: Bodies) {
+    let Ok(cycle) = cycles.get(played.body) else { return };
+    bodies.commands.entity(played.body).try_remove::<Cycle>();
+    if let Some(rows) = &cycle.then {
         bodies.befall(played.body, rows);
     }
-    Ok(())
 }
 
 /// The story has something to say of a death (retail `MonsterKilled`,
@@ -619,7 +610,7 @@ pub(super) fn slain(
     // The story speaks only of monsters' deaths.
     let Some(monster) = monsters.get(died.entity)? else { return Ok(()) };
     let rows = FACTS.slain.get(&monster.species).into_iter().flat_map(|rows| rows.iter());
-    unfold(rows, None, &readings, &story, &factions, |row| row.clone().apply(&mut commands));
+    unfold(rows, None, (&readings, &story, &factions), &mut commands);
     Ok(())
 }
 
@@ -632,44 +623,44 @@ pub(super) fn taken_up(
     mut commands: Commands,
 ) {
     let rows = FACTS.taken.get(&taken.0.0).into_iter().flat_map(|rows| rows.iter());
-    unfold(rows, None, &readings, &story, &factions, |row| row.clone().apply(&mut commands));
+    unfold(rows, None, (&readings, &story, &factions), &mut commands);
 }
 
 /// Every hostile monster of the level dies, as anything killed does.
 fn hostiles_die(
+    sides: crate::game::world::hostility::Sides,
     mut monsters: Query<
-        (&mut Vitals, &crate::game::world::hostility::Side),
+        (&mut Vitals, crate::game::world::hostility::Allegiances),
         (With<Monster>, Without<crate::game::characters::Dead>),
     >,
 ) {
     for (mut vitals, side) in &mut monsters {
-        if side.own() == Stance::Hostile {
+        if sides.own(&side) == Stance::Hostile {
             vitals.slay(None);
         }
     }
 }
 
 #[derive(Debug)]
-enum When {
+pub(super) enum When {
     Next,
     At(u64),
     After(Timer),
-    Scene(super::scenes::Gate),
+    AfterBattle { reading: Reading, begun: bool },
+    AfterTalk { begun: bool },
+    Repeat { timer: Timer, reading: Reading },
+    Still { device: String, watched: bool },
 }
 
 #[derive(Component, Debug)]
 pub(super) struct Due {
-    when: When,
-    rows: Rows,
+    pub(super) when: When,
+    pub(super) rows: Rows,
 }
 
 impl Due {
     pub(super) fn now(rows: Rows) -> Self {
         Self { when: When::Next, rows }
-    }
-
-    pub(super) fn gated(gate: super::scenes::Gate, rows: Rows) -> Self {
-        Self { when: When::Scene(gate), rows }
     }
 }
 
@@ -681,33 +672,54 @@ pub(super) fn come_due(
     talks: Query<(), With<Conversation>>,
     readings: Readings,
     (story, factions): (Res<StoryFacts>, Res<Factions>),
+    motions: Query<&crate::game::world::props::PropMotion>,
+    names: Option<Single<&crate::game::world::triggers::DeviceNames, With<InPlay>>>,
     mut commands: Commands,
 ) {
     let holds = |reading: &Reading| readings.answer(reading, None, &story, &factions) != 0;
     for game_clock in [true, false] {
         for (entity, mut due) in &mut due {
-            let (ready, done) = match &mut due.when {
-                When::At(ms) => {
-                    let ready = game_clock && clock.ms >= *ms;
-                    (ready, ready)
-                }
+            let ready = match &mut due.when {
+                When::At(ms) => game_clock && clock.ms >= *ms,
                 _ if game_clock => continue,
-                When::Next => (true, true),
-                When::After(timer) => {
-                    let ready = timer.tick(time.delta()).is_finished();
-                    (ready, ready)
+                When::Next => true,
+                When::After(timer) => timer.tick(time.delta()).is_finished(),
+                When::AfterBattle { reading, begun } => {
+                    let fighting = battle.is_some();
+                    *begun |= fighting;
+                    *begun && !fighting && holds(reading)
                 }
-                When::Scene(gate) => {
-                    gate.ready(!talks.is_empty(), battle.is_some(), time.delta(), holds)
+                When::AfterTalk { begun } => {
+                    let talking = !talks.is_empty();
+                    *begun |= talking;
+                    *begun && !talking
+                }
+                When::Repeat { timer, reading } => {
+                    if !timer.tick(time.delta()).just_finished() {
+                        continue;
+                    }
+                    if !holds(reading) {
+                        commands.entity(entity).despawn();
+                        continue;
+                    }
+                    true
+                }
+                When::Still { device, watched } => {
+                    let Some(names) = &names else { continue };
+                    std::mem::replace(watched, true)
+                        && !names
+                            .named(device)
+                            .and_then(|id| motions.get(id).ok())
+                            .is_some_and(|motion| motion.is_moving())
                 }
             };
             if ready {
                 for row in due.rows.iter() {
                     row.clone().apply(&mut commands);
                 }
-            }
-            if done {
-                commands.entity(entity).despawn();
+                if !matches!(due.when, When::Repeat { .. }) {
+                    commands.entity(entity).despawn();
+                }
             }
         }
     }
@@ -795,6 +807,29 @@ pub(super) fn befalls_the_story(
     Ok(())
 }
 
+/// A story row puts an item on the ground, to be found like any other.
+fn leave_item(
+    commands: &mut Commands,
+    spots: &PlayedLevel,
+    content: &Catalogs,
+    item: u16,
+    at: Option<Vec3>,
+    identified: bool,
+) {
+    if let (Some(level), Some(at)) = (spots.entity(), at) {
+        let definition = &content.items[ItemId(item)];
+        let item = make(commands, definition, definition.full_quantity(), identified);
+        commands.trigger(Put { item, at: Place::Ground { level, at } });
+    }
+}
+
+/// The body plays one cycle; a scripted continuation is attached to it.
+fn show(commands: &mut Commands, body: Option<Entity>, cycle: String, then: Option<Rows>) {
+    if let Some(body) = body {
+        commands.entity(body).insert(Cycle { name: cycle, then });
+    }
+}
+
 /// What befalls the level the party is in: a device run, switched or
 /// unlocked, a variable set, and what happens to the first group of a
 /// species there: it turns, follows a script, or its leader is moved,
@@ -803,7 +838,8 @@ pub(super) fn befalls_the_story(
 pub(super) fn befalls_the_level(
     In(row): In<LevelAct>,
     monsters: Query<(Entity, &Monster, &GroupMember)>,
-    leading: Query<(), With<crate::game::world::identify::Leads>>,
+    people: Query<Person>,
+    leaders: Query<&crate::game::world::identify::Leader>,
     positions: Query<&Position>,
     spots: PlayedLevel,
     (content, mut rng): (Res<Catalogs>, ResMut<GameRng>),
@@ -812,35 +848,26 @@ pub(super) fn befalls_the_level(
     mut commands: Commands,
 ) {
     // The leader of the first group of a species.
-    let first = |species: &u32| {
-        let of_kind = || monsters.iter().filter(|(_, monster, _)| monster.species == *species);
-        of_kind().find(|&(body, ..)| leading.contains(body)).or_else(|| of_kind().next())
+    let first = |species: u32| {
+        let mut matching = monsters.iter().filter(|(_, monster, _)| monster.species == species);
+        let first = matching.next()?;
+        std::iter::once(first)
+            .chain(matching)
+            .find(|&(body, _, group)| {
+                leaders.get(group.0).is_ok_and(|leader| leader.member() == body)
+            })
+            .or(Some(first))
     };
-    match &row {
+    match row {
         LevelAct::HostilesDie => commands.run_system_cached(hostiles_die),
-        LevelAct::Trigger(name) => commands.trigger(Bid::Run(name.clone())),
-        LevelAct::TriggerOnce(name) => commands.trigger(Bid::RunOnce(name.clone())),
-        LevelAct::TriggerOff(name) => commands.trigger(Bid::SwitchOff(name.clone())),
-        LevelAct::TriggerOn(name) => commands.trigger(Bid::SwitchOn(name.clone())),
-        LevelAct::TriggerEnabled(name) => commands.trigger(Bid::Enable(name.clone())),
-        LevelAct::LevelVarStep(name, count) => {
-            commands.trigger(Bid::Step(name.as_str().into(), *count));
-        }
-        LevelAct::Unlock(name) => commands.trigger(Bid::Unlock(name.clone())),
-        LevelAct::LevelVar(name, value) => {
-            commands.trigger(Bid::Set(name.as_str().into(), *value));
-        }
-        LevelAct::LevelVarOr(name, bits) => {
-            commands.trigger(Bid::SetBits(name.as_str().into(), *bits));
-        }
         LevelAct::Group(species, stance) => {
             if let Some((_, _, member)) = first(species) {
-                commands.trigger(Stand { group: member.0, stance: Some(*stance) });
+                commands.trigger(Stand { group: member.0, stance: Some(stance) });
             }
         }
         LevelAct::GroupScript(species, script) => {
             if let Some((leader, ..)) = first(species) {
-                commands.entity(leader).insert(Script(script.clone()));
+                commands.entity(leader).insert(Script(script));
             }
         }
         LevelAct::GroupGone(species) => {
@@ -852,36 +879,27 @@ pub(super) fn befalls_the_level(
         // is.
         LevelAct::GroupDrops(species, item) => {
             let at = first(species).and_then(|(leader, ..)| positions.get(leader).ok());
-            if let (Some(at), Some(level)) = (at, spots.entity()) {
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, false);
-                commands.trigger(Put { item, at: Place::Ground { level, at: at.0 } });
-            }
+            leave_item(&mut commands, &spots, &content, item, at.map(|at| at.0), false);
         }
         // Every group of a faction's kind leaves the level.
         LevelAct::FactionGone(faction) => {
             for (body, monster, member) in &monsters {
-                if content.species[monster.species].faction == *faction as i32 {
+                if content.species[monster.species].faction == faction as i32 {
                     commands.entity(body).try_despawn();
                     commands.entity(member.0).try_despawn();
                 }
             }
         }
         LevelAct::GroupMoved(species, spot) => {
-            if let (Some((leader, ..)), Some(at)) = (first(species), spots.spot(spot)) {
+            if let (Some((leader, ..)), Some(at)) = (first(species), spots.spot(&spot)) {
                 commands.entity(leader).insert(Position(at));
             }
         }
         LevelAct::GroupShows(species, cycle) => {
-            if let Some((body, ..)) = first(species) {
-                commands.entity(body).insert(Cycle(cycle.clone()));
-            }
+            show(&mut commands, first(species).map(|(body, ..)| body), cycle, None);
         }
         LevelAct::GroupShowsThen(species, cycle, rows) => {
-            if let Some((body, ..)) = first(species) {
-                commands.entity(body).insert((Cycle(cycle.clone()), After(rows.clone())));
-            }
+            show(&mut commands, first(species).map(|(body, ..)| body), cycle, Some(rows));
         }
         // Its leader dies, as anything killed does.
         LevelAct::GroupDies(species) => {
@@ -896,42 +914,38 @@ pub(super) fn befalls_the_level(
             effects.write(TriggerEffect::Sound { path, volume: 1.0, at: None });
         }
         LevelAct::Shake(seconds, intensity) => {
-            effects.write(TriggerEffect::Shake {
-                seconds: *seconds,
-                intensity: *intensity,
-                fade_out: false,
-            });
+            effects.write(TriggerEffect::Shake { seconds, intensity, fade_out: false });
         }
         // A named particle system of the level starts over.
-        LevelAct::ParticleOff(name) | LevelAct::Particle(name) => {
-            let named = spots.definition().and_then(|definition| {
-                definition.particles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
-            });
-            for mut emitter in &mut emitters {
-                if Some(emitter.definition()) == named {
-                    emitter.set_active(matches!(&row, LevelAct::Particle(_)));
+        LevelAct::ParticleOff(ref name) | LevelAct::Particle(ref name) => {
+            if let Some(named) = spots.definition().and_then(|level| {
+                level.particles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
+            }) {
+                let active = matches!(&row, LevelAct::Particle(_));
+                for mut emitter in &mut emitters {
+                    if emitter.definition() == named {
+                        emitter.set_active(active);
+                    }
                 }
             }
         }
         // The party is flown along a named camera path of the level.
         LevelAct::CameraPath(name) => {
             let path = spots.definition().and_then(|definition| {
-                definition.camera_paths.iter().position(|p| p.name.eq_ignore_ascii_case(name))
+                definition.camera_paths.iter().position(|p| p.name.eq_ignore_ascii_case(&name))
             });
             if let (Some(path), Some(level)) = (path, spots.entity()) {
                 commands.entity(level).insert(PartyMove::Fly(path));
             }
         }
         LevelAct::Fade(dark, seconds, rows) => {
-            commands.spawn(Fading { dark: *dark, seconds: *seconds, then: rows.clone() });
+            commands.spawn(Fading { dark, seconds, then: rows });
         }
         // The party goes in by an entrance, of this level or another.
         LevelAct::Travel(entrance) => {
-            commands.queue({
-                let entrance = entrance.clone();
-                move |world: &mut World| {
-                    world.write_message(crate::game::world::level::Travel { entrance });
-                }
+            commands.queue(move |world: &mut World| {
+                world
+                    .write_message(crate::game::world::level::Travel { entrance: entrance.into() });
             });
         }
         // One of these, each as likely as another.
@@ -944,40 +958,33 @@ pub(super) fn befalls_the_level(
             }
         }
         LevelAct::Later(seconds, rows) => {
-            let timer = Timer::from_seconds(*seconds, TimerMode::Once);
-            commands.spawn(Due { when: When::After(timer), rows: rows.clone() });
+            let timer = Timer::from_seconds(seconds, TimerMode::Once);
+            commands.spawn(Due { when: When::After(timer), rows });
         }
         LevelAct::LookAtSpot(spot) => {
-            if let Some(at) = spots.spot(spot) {
+            if let Some(at) = spots.spot(&spot) {
                 commands.trigger(LookAt { at });
             }
         }
         // The point is given in the original's units.
         LevelAct::LookAt(x, y, z) => {
-            let at = Vec3::new(*x, *y, -*z) / crate::content::UNITS_PER_METRE;
+            let at = Vec3::new(x, y, -z) / crate::content::UNITS_PER_METRE;
             commands.trigger(LookAt { at });
         }
         // One of a species that is a person is that person, stood there.
         LevelAct::SpawnMonster { species, at: spot, stance, count, faces, script, shift } => {
             let shift = Vec3::new(shift.0, shift.1, -shift.2) / crate::content::UNITS_PER_METRE;
-            let person = content.species.kind(*species).and_then(|kind| kind.npc);
+            let person = content.species.kind(species).and_then(|kind| kind.npc);
             match (person, spots.path()) {
                 (Some(id), Some(map)) => {
-                    Consequence::Person(PersonAct::StandsHere(id.0, map.to_owned(), spot.clone()))
-                        .apply(&mut commands);
+                    if let Some(person) = people.iter().find(|person| person.id.0 == id) {
+                        repost(&mut commands, &people, person.entity, map.to_owned(), spot);
+                    }
                 }
                 (None, _) => {
                     if let Some(level) = spots.entity() {
                         commands.spawn((
-                            Coming {
-                                species: *species,
-                                spot: spot.clone(),
-                                stance: *stance,
-                                count: *count,
-                                faces: faces.clone(),
-                                script: script.clone(),
-                                shift,
-                            },
+                            Coming { species, spot, stance, count, faces, script, shift },
                             LevelOwned(level),
                         ));
                     }
@@ -985,22 +992,12 @@ pub(super) fn befalls_the_level(
                 (Some(_), None) => {}
             }
         }
-        LevelAct::SpawnItemAt(item, _) | LevelAct::SpawnItem(item, _) => {
-            let at = match &row {
-                LevelAct::SpawnItemAt(_, position) => {
-                    Some(crate::retail::space::retail_position([
-                        position.0, position.1, position.2,
-                    ]))
-                }
-                LevelAct::SpawnItem(_, spot) => spots.spot(spot),
-                _ => unreachable!(),
-            };
-            if let (Some(at), Some(level)) = (at, spots.entity()) {
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, true);
-                commands.trigger(Put { item, at: Place::Ground { level, at } });
-            }
+        LevelAct::SpawnItemAt(item, (x, y, z)) => {
+            let at = Some(crate::retail::space::retail_position([x, y, z]));
+            leave_item(&mut commands, &spots, &content, item, at, true);
+        }
+        LevelAct::SpawnItem(item, spot) => {
+            leave_item(&mut commands, &spots, &content, item, spots.spot(&spot), true);
         }
     }
 }
@@ -1013,8 +1010,8 @@ pub(super) fn befalls_someone(
     (people, who): (Query<Person>, People),
     conversations: Query<(Entity, &Conversation)>,
     (spots, places): (PlayedLevel, Places),
-    (content, clock, mut rng): (Res<Catalogs>, Res<GameClock>, ResMut<GameRng>),
-    (assets, deliveries): (Res<NpcAssets>, Query<(Entity, &Delivery)>),
+    (content, clock): (Res<Catalogs>, Res<GameClock>),
+    (assets, deliveries, pending): (Res<NpcAssets>, Query<&Delivery>, Query<&Deliveries>),
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
 ) -> Result {
@@ -1051,12 +1048,7 @@ pub(super) fn befalls_someone(
         PersonAct::Drops(kind, item, spot) => {
             let body = of_kind(kind, &people).and_then(|(_, body)| body);
             let at = body.map(|body| places.of(body).feet).or_else(|| spots.spot(spot));
-            if let (Some(at), Some(level)) = (at, spots.entity()) {
-                let definition = &content.items[ItemId(*item)];
-                let amount = roll_amount(definition, &mut rng, true);
-                let item = make(&mut commands, definition, amount, true);
-                commands.trigger(Put { item, at: Place::Ground { level, at } });
-            }
+            leave_item(&mut commands, &spots, &content, *item, at, true);
         }
         PersonAct::SelfGone => {
             if let Ok((_, talk)) = conversations.single() {
@@ -1113,15 +1105,14 @@ pub(super) fn befalls_someone(
                 });
             }
         }
-        PersonAct::Shows(kind, cycle) => {
-            if let Some((_, Some(body))) = of_kind(kind, &people) {
-                commands.entity(body).insert(Cycle(cycle.clone()));
-            }
-        }
-        PersonAct::ShowsThen(kind, cycle, rows) => {
-            if let Some((_, Some(body))) = of_kind(kind, &people) {
-                commands.entity(body).insert((Cycle(cycle.clone()), After(rows.clone())));
-            }
+        PersonAct::Shows(kind, cycle) | PersonAct::ShowsThen(kind, cycle, _) => {
+            let after = if let PersonAct::ShowsThen(_, _, rows) = &row { Some(rows) } else { None };
+            show(
+                &mut commands,
+                of_kind(kind, &people).and_then(|(_, body)| body),
+                cycle.clone(),
+                after.cloned(),
+            );
         }
         PersonAct::Mark(kind) => {
             if let Some((actor, _)) = of_kind(kind, &people) {
@@ -1133,9 +1124,9 @@ pub(super) fn befalls_someone(
         PersonAct::Renamed(kind) => {
             if let Some((actor, _)) = of_kind(kind, &people)
                 && let Some(name) = alias_of(i32::from(*kind))
-                && let Some(script) = assets.renamed.get(&people.get(actor)?.id.0)
+                && assets.renamed.contains_key(&people.get(actor)?.id.0)
             {
-                commands.entity(actor).insert(Alias { name, script: script.clone() });
+                commands.entity(actor).insert(Alias(name));
             }
         }
         // Whatever the one spoken with was saying, they say this instead.
@@ -1147,7 +1138,7 @@ pub(super) fn befalls_someone(
                         script.restart(quote);
                     },
                 );
-                commands.trigger(Continue { conversation });
+                commands.run_system_cached_with(carry_on, conversation);
             }
         }
         PersonAct::MemberRemarks(kind, event) => {
@@ -1156,24 +1147,12 @@ pub(super) fn befalls_someone(
                 remarks.write(PartyRemark { event: *event, after: 0.0, speaker: Some(member) });
             }
         }
-        PersonAct::StandsHere(id, map, spot) => {
-            let found = people.iter().find(|person| person.id.0.0 == *id).map(|p| p.entity);
-            if let Some(actor) = found {
-                leave(actor, &people, &mut commands);
-                commands
-                    .entity(actor)
-                    .insert(Whereabouts::Posted { map: map.clone(), spot: spot.clone() });
-            }
-        }
         // They leave wherever they stood and stand there instead, when
         // the party is next in that level.
         PersonAct::Stands(kind, level, spot) => {
             let map = crate::content::levels::LEVELS.get(usize::from(*level));
             if let (Some((actor, _)), Some(map)) = (of_kind(kind, &people), map) {
-                leave(actor, &people, &mut commands);
-                commands
-                    .entity(actor)
-                    .insert(Whereabouts::Posted { map: map.path(), spot: spot.clone() });
+                repost(&mut commands, &people, actor, map.path(), spot.clone());
             }
         }
         // The original counts the wait in seconds.
@@ -1186,11 +1165,10 @@ pub(super) fn befalls_someone(
         // What they were yet to get, they do not.
         PersonAct::Unstock(kind, item) => {
             if let Some((merchant, _)) = of_kind(kind, &people) {
-                let due = deliveries.iter().filter(|(_, delivery)| {
-                    delivery.merchant == merchant && delivery.item == ItemId(*item)
-                });
-                for (delivery, _) in due {
-                    commands.entity(delivery).despawn();
+                for delivery in pending.get(merchant).into_iter().flat_map(Deliveries::iter) {
+                    if deliveries.get(delivery).is_ok_and(|due| due.item == ItemId(*item)) {
+                        commands.entity(delivery).despawn();
+                    }
                 }
             }
         }
@@ -1210,11 +1188,8 @@ fn depart(
 ) {
     let kind = content.npcs[people.get(actor).expect("a marked person").id.0].kind;
     let rows = u16::try_from(kind).ok().and_then(|kind| FACTS.marked.get(&kind));
-    let mut stays = false;
-    unfold(rows.into_iter().flat_map(|rows| rows.iter()), None, readings, story, factions, |row| {
-        stays |= matches!(row, Consequence::Flow(Flow::Stays));
-        row.clone().apply(commands);
-    });
+    let stays =
+        rows.is_some_and(|rows| unfold(rows.iter(), None, (readings, story, factions), commands));
     if !stays {
         leave(actor, people, commands);
     }
@@ -1292,6 +1267,17 @@ pub(super) fn one_of_kind(
     found.map(|person| (person.entity, person.body.map(|body| body.0)))
 }
 
+fn repost(
+    commands: &mut Commands,
+    people: &Query<Person>,
+    actor: Entity,
+    map: String,
+    spot: String,
+) {
+    leave(actor, people, commands);
+    commands.entity(actor).insert(Whereabouts::Posted { map, spot });
+}
+
 /// Someone leaves where they stood, for good.
 fn leave(actor: Entity, people: &Query<Person>, commands: &mut Commands) {
     let person = people.get(actor).expect("one who leaves is a person");
@@ -1335,36 +1321,42 @@ impl Readings<'_, '_> {
     /// One the game's records do not name was never set, and reads as
     /// unset.
     pub fn read(&self, id: FactId, story: &StoryFacts, factions: &Factions) -> u8 {
-        let facts = &self.content.facts;
-        let Some(fact) = facts.get(id) else { return 0 };
-        match FACTS.derived.get(&fact.symbol) {
-            Some(reading) => self.answer(reading, Some(fact), story, factions),
-            None => story.stored(fact),
-        }
+        let Some(fact) = self.content.facts.get(id) else { return 0 };
+        self.value(fact, FACTS.derived.get(&fact.symbol), story, factions)
+    }
+
+    fn value(
+        &self,
+        fact: &FactDefinition,
+        reading: Option<&Reading>,
+        story: &StoryFacts,
+        factions: &Factions,
+    ) -> u8 {
+        reading.map_or_else(
+            || story.stored(fact),
+            |reading| self.answer(reading, Some(fact), story, factions),
+        )
     }
 
     /// Read a fact, noting one that stays once seen (retail's latch on the
     /// covert training).
     pub fn read_noting(&self, id: FactId, story: &mut StoryFacts, factions: &Factions) -> u8 {
-        let value = self.read(id, story, factions);
-        let once =
-            self.content.facts.get(id).is_some_and(|fact| {
-                matches!(FACTS.derived.get(&fact.symbol), Some(Reading::Once(_)))
-            });
-        if once && value != 0 {
+        let Some(fact) = self.content.facts.get(id) else { return 0 };
+        let reading = FACTS.derived.get(&fact.symbol);
+        let value = self.value(fact, reading, story, factions);
+        if matches!(reading, Some(Reading::Once(_))) && value != 0 {
             story.seen.insert(id);
         }
         value
     }
 
-    fn held_items(&self, item: u16) -> impl Iterator<Item = Entity> + '_ {
+    fn held_items(&self) -> impl Iterator<Item = Entity> + '_ {
         let (party, roster) = *self.party;
         roster
             .iter()
-            .flat_map(|member| self.held.carried(member))
+            .flat_map(|member| self.held.possessions(member))
             .chain(self.held.pool(party).iter().copied())
             .chain(self.held.held(party))
-            .filter(move |&held| self.held.id(held) == Some(ItemId(item)))
     }
 
     pub(super) fn answer(
@@ -1380,16 +1372,24 @@ impl Readings<'_, '_> {
         u8::from(match reading {
             Reading::Is(name) => {
                 let other = self.content.facts.0.iter().find(|d| &d.symbol == name);
-                return other.map_or(0, |other| self.read(other.id, story, factions));
+                return other.map_or(0, |other| {
+                    self.value(other, FACTS.derived.get(name), story, factions)
+                });
             }
-            Reading::Has(item) => self.held_items(*item).next().is_some(),
+            Reading::Has(item) => {
+                self.held_items().any(|held| self.held.id(held) == Some(ItemId(*item)))
+            }
             Reading::Held { of, at_least, at_most } => {
-                let held =
-                    of.iter().filter(|&&item| self.held_items(item).next().is_some()).count();
+                let found: std::collections::HashSet<_> = self
+                    .held_items()
+                    .filter_map(|held| self.held.id(held))
+                    .filter(|id| of.contains(&id.0))
+                    .collect();
+                let held = of.iter().filter(|&&id| found.contains(&ItemId(id))).count();
                 (*at_least..=*at_most).contains(&held)
             }
             Reading::EveryoneHas(item) => self.party.1.iter().all(|member| {
-                self.held.carried(member).any(|held| self.held.id(held) == Some(ItemId(*item)))
+                self.held.possessions(member).any(|held| self.held.id(held) == Some(ItemId(*item)))
             }),
             Reading::Friendly(faction) => factions.band(*faction as i32) == Stance::Friendly,
             Reading::Joined(npc) => {
@@ -1428,12 +1428,10 @@ impl Readings<'_, '_> {
             }
             Reading::Neutral(faction) => factions.band(*faction as i32) == Stance::Neutral,
             Reading::AtLeast(count, readings) => {
-                readings.iter().filter(|reading| so(reading)).count() >= *count
+                *count == 0
+                    || readings.iter().filter(|reading| so(reading)).nth(*count - 1).is_some()
             }
-            Reading::Unset(name) => {
-                let name = name.as_str().into();
-                !self.levels.iter().any(|(_, state)| state.made(&name))
-            }
+            Reading::Unset(name) => !self.levels.iter().any(|(_, state)| state.made(name)),
             Reading::Holding(item) => {
                 let held = self.held.held(self.party.0);
                 held.and_then(|held| self.held.id(held)) == Some(ItemId(*item))
@@ -1444,7 +1442,15 @@ impl Readings<'_, '_> {
                 self.standing.iter().any(|id| self.content.npcs[id.0].kind == i32::from(*kind))
             }
             Reading::Units(item, count) => {
-                self.held_items(*item).map(|held| self.held.units(held)).sum::<u32>() >= *count
+                let mut left = *count;
+                left == 0
+                    || self
+                        .held_items()
+                        .filter_map(|held| self.held.units_of(held, ItemId(*item)))
+                        .any(|units| {
+                            left = left.saturating_sub(units);
+                            left == 0
+                        })
             }
             Reading::Once(reading) => match fact {
                 Some(fact) if story.seen.contains(&fact.id) => return story.stored(fact),
@@ -1452,16 +1458,15 @@ impl Readings<'_, '_> {
             },
             Reading::OwnAwake(count) => {
                 let own = members().filter(|(_, can_fight, id)| id.is_none() && *can_fight);
-                own.count() >= *count
+                *count == 0 || own.into_iter().nth(*count - 1).is_some()
             }
             Reading::Level(number) => {
-                let asked = crate::content::levels::LEVELS.get(usize::from(*number));
-                let asked = asked.map(|level| level.path());
-                self.levels.iter().any(|(level, _)| Some(&level.path) == asked.as_ref())
+                crate::content::levels::LEVELS.get(usize::from(*number)).is_some_and(|asked| {
+                    self.levels.iter().any(|(level, _)| level.info == Some(asked))
+                })
             }
             Reading::LevelVar(name, value) => {
-                let name = name.as_str().into();
-                self.levels.iter().any(|(_, state)| state.value(&name) == *value)
+                self.levels.iter().any(|(_, state)| state.value(name) == *value)
             }
             Reading::Killed(kind) => self.whereabouts.iter().any(|(id, whereabouts)| {
                 *whereabouts == Whereabouts::Killed

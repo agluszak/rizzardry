@@ -34,21 +34,43 @@ impl Source {
     }
 }
 
+pub(crate) type CastingItem<'a> = (
+    &'a crate::content::items::ItemDefinition,
+    crate::game::items::Known,
+    Option<u16>,
+    Option<u16>,
+);
+
 #[derive(SystemParam)]
 pub struct SpellSources<'w, 's> {
-    items: Query<'w, 's, &'static crate::game::items::Item>,
+    items: crate::game::items::Items<'w, 's>,
     content: Option<Res<'w, Catalogs>>,
 }
 
 impl SpellSources<'_, '_> {
     pub fn spell(&self, source: Source) -> Option<&SpellDefinition> {
-        let content = self.content.as_ref()?;
-        let id = match source {
-            Source::Learned(id) | Source::Monster(id) => id,
-            Source::Item(item) => content.items.get(self.items.get(item).ok()?.0)?.spell?.spell,
-        };
-        content.spells.get(id)
+        self.resolve(source).map(|(spell, _)| spell)
     }
+
+    pub(crate) fn resolve(
+        &self,
+        source: Source,
+    ) -> Option<(&SpellDefinition, Option<CastingItem<'_>>)> {
+        let content = self.content.as_ref()?;
+        let (id, item) = match source {
+            Source::Learned(id) | Source::Monster(id) => (id, None),
+            Source::Item(item) => {
+                let item = self.items.details(item)?;
+                (item.0.spell?.spell, Some(item))
+            }
+        };
+        Some((content.spells.get(id)?, item))
+    }
+}
+
+pub(crate) fn keeps_alchemy(kind: crate::content::species::MonsterKind) -> bool {
+    use crate::content::species::MonsterKind::*;
+    matches!(kind, Ranger | Alchemist | Ninja)
 }
 
 pub fn silenced(spell: &SpellDefinition, conditions: &Conditions, keeps_alchemy: bool) -> bool {
@@ -69,9 +91,17 @@ pub struct LearnedCaster {
 
 impl LearnedCasterItem<'_, '_> {
     pub fn failure(&self, spell: &SpellDefinition, power: u32) -> u32 {
+        self.failure_for(spell, self.level(spell))(power)
+    }
+
+    pub(crate) fn failure_for<'a>(
+        &self,
+        spell: &'a SpellDefinition,
+        level: i32,
+    ) -> impl Fn(u32) -> u32 + use<'a> {
         let book = self.skills[super::best_book((self.calling, self.training), spell)];
         let realm = spell.realm.map_or(0, |realm| self.skills[realm.skill()]);
-        roll::learned((book, realm), self.level(spell), spell, power)
+        move |power| roll::learned((book, realm), level, spell, power)
     }
 
     pub fn level(&self, spell: &SpellDefinition) -> i32 {
@@ -83,39 +113,52 @@ impl LearnedCasterItem<'_, '_> {
     }
 }
 
-/// How many spells an actor knows in each realm, and the dearest of them at
-/// power 1: what the skills it may use and its spell points follow.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Repertoire(pub EnumMap<Realm, Known>);
-
-/// The spells known in a realm.
+/// A local summary, computed from the actual learned spells and any draft's picks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Known {
+pub(crate) struct Known {
     pub count: u32,
     pub dearest: u32,
 }
 
-/// Count learned spells for actors, and include pending picks in draft previews.
-pub fn repertoire(
-    mut actors: Query<(&mut Repertoire, Option<&Becomes>, Option<&Picked>)>,
-    owned: Query<&Learned>,
-    changed: Query<Entity, Or<(Changed<Learned>, Changed<Picked>)>>,
-    content: Option<Res<Catalogs>>,
-) {
-    for actor in &changed {
-        let Ok((mut written, draft, picked)) = actors.get_mut(actor) else { continue };
-        let caster = draft.map_or(actor, |draft| draft.0);
-        let learned = owned.get(caster).into_iter().flat_map(|owned| owned.0.iter().copied());
-        let pending = picked.into_iter().flat_map(Picked::spells);
-        let mut known = Repertoire::default();
-        for spell in learned.chain(pending).filter_map(|id| content.as_ref()?.spells.get(id)) {
+#[derive(bevy::ecs::query::QueryData)]
+pub(crate) struct SpellbookInputs {
+    draft: Option<Ref<'static, Becomes>>,
+    picks: Option<Ref<'static, Picked>>,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct Spellbooks<'w, 's> {
+    learned: Query<'w, 's, Ref<'static, Learned>>,
+    content: Option<Res<'w, Catalogs>>,
+}
+
+impl Spellbooks<'_, '_> {
+    /// A level-up preview reads its member's spells, not the empty list on the draft.
+    pub(crate) fn summarize(
+        &self,
+        actor: Entity,
+        input: SpellbookInputsItem<'_, '_>,
+        other_changes: bool,
+    ) -> Option<EnumMap<Realm, Known>> {
+        let learned = self.learned.get(input.draft.as_ref().map_or(actor, |draft| draft.0)).ok();
+        if !other_changes
+            && !learned.as_ref().is_some_and(|known| known.is_changed())
+            && !input.draft.as_ref().is_some_and(|draft| draft.is_changed())
+            && !input.picks.as_ref().is_some_and(|picks| picks.is_changed())
+            && !self.content.as_ref().is_some_and(|content| content.is_changed())
+        {
+            return None;
+        }
+        let known = learned.as_deref().into_iter().flat_map(|owned| owned.0.iter().copied());
+        let picks = input.picks.as_deref().into_iter().flat_map(Picked::spells);
+        let mut realms = EnumMap::<Realm, Known>::default();
+        for spell in known.chain(picks).filter_map(|id| self.content.as_ref()?.spells.get(id)) {
             if let Some(realm) = spell.realm {
-                let realm = &mut known.0[realm];
-                realm.count += 1;
-                realm.dearest = realm.dearest.max(spell.cost);
+                realms[realm].count += 1;
+                realms[realm].dearest = realms[realm].dearest.max(spell.cost);
             }
         }
-        written.set_if_neq(known);
+        Some(realms)
     }
 }
 

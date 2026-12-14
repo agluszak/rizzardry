@@ -11,12 +11,9 @@
 
 use bevy::prelude::*;
 
-use super::fitness::Present;
 use super::{Abilities, Attributes, Drained, Laying, Level, Traits};
 use crate::content::characters::{Attribute, Trait};
-use crate::game::characters::{
-    Calling, Condition, Conditions, Dead, Lasting, Recovering, Sickness, Vitals,
-};
+use crate::game::characters::{Calling, Condition, Conditions, Dead, Lasting, Vitals};
 use crate::game::combat::Combatant;
 use crate::game::hits::Damaged;
 use crate::game::magic::SpellPoints;
@@ -66,10 +63,8 @@ impl Pace {
 
 /// Game time has passed, at the party's pace: so many stamina ticks and
 /// aging ticks. Whatever time wears on reacts to it: every actor, step by
-/// step ([`pass`]), and a stance set on a group; the spells laid wear
-/// separately ([`Aged`]).
-///
-/// [`Aged`]: crate::game::actors::spells::Aged
+/// step ([`pass`]), and a stance set on a group. In combat, clouds
+/// pulse before their remaining duration is reduced.
 #[derive(Event, Clone, Copy, Debug)]
 pub struct Elapsed {
     pub ticks: Ticks,
@@ -86,9 +81,6 @@ pub struct Mending {
     pub health: i32,
     pub stamina: i32,
     pub magic: i32,
-    /// Its stamina comes back by the breath, every 1.4 seconds (retail
-    /// `UpdatePartyStamina`), not by the minute.
-    pub breathes: bool,
     /// One who heals fast (Health Regeneration): what its mending is
     /// multiplied by, and it mends at half of that at a pace that gives
     /// none.
@@ -103,15 +95,7 @@ pub struct Mending {
 
 impl Default for Mending {
     fn default() -> Self {
-        Self {
-            health: 0,
-            stamina: 0,
-            magic: 0,
-            breathes: false,
-            hale: None,
-            tireless: None,
-            magic_rate: 1.0,
-        }
+        Self { health: 0, stamina: 0, magic: 0, hale: None, tireless: None, magic_rate: 1.0 }
     }
 }
 
@@ -159,42 +143,9 @@ pub(super) fn let_go(
     }
 }
 
-/// A party one of whom tends the camp, alive and with nothing ailing them:
-/// everything recovers half again as fast in it (retail
-/// `RebuildPartyEffectBlock`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct Tended;
-
 const TENDED: f32 = 1.5;
 /// Disease leaves a quarter of a body's recovery.
 const DISEASED: f32 = 0.25;
-
-/// The party is tended exactly while one of it is up to tending it.
-#[allow(clippy::type_complexity)]
-pub(super) fn tend(
-    changed: Query<
-        (),
-        (
-            With<PartyMember>,
-            Or<(Changed<Conditions>, Changed<Vitals>, Changed<Traits>, Changed<PartyMember>)>,
-        ),
-    >,
-    mut left: RemovedComponents<PartyMember>,
-    party: Single<(Entity, &PartyRoster, Has<Tended>), With<Party>>,
-    members: Query<(&Traits, &Conditions, &Vitals)>,
-    mut commands: Commands,
-) {
-    if changed.is_empty() && left.read().count() == 0 {
-        return;
-    }
-    let (party, roster, tended) = *party;
-    let tends = roster.iter().any(|member| {
-        members.get(member).is_ok_and(|(traits, conditions, vitals)| {
-            traits.has(Trait::CampRecovery) && conditions.is_empty() && !vitals.is_dead()
-        })
-    });
-    super::fitness::mark::<Tended>(&mut commands.entity(party), tended, tends);
-}
 
 /// A stretch of time to go through: its ticks, the party's pace, and, for
 /// time a level is owed, the level whose actors it passes for.
@@ -207,10 +158,14 @@ struct Span {
 
 fn go_through(span: Span, commands: &mut Commands) {
     commands.queue(move |world: &mut World| -> Result {
-        world.run_system_cached_with(bite, span)?;
+        if span.ticks.aging != 0 {
+            world.run_system_cached_with(bite, span)?;
+        }
         world.run_system_cached_with(sicken, span)?;
         world.run_system_cached_with(mend, span)?;
-        world.run_system_cached_with(run_course, span)?;
+        if span.ticks.aging != 0 {
+            world.run_system_cached_with(run_course, span)?;
+        }
         Ok(())
     });
 }
@@ -225,7 +180,7 @@ fn pass(elapsed: On<Elapsed>, mut commands: Commands) {
 /// spent at rest (retail `AgeMonsterSight` at full recovery, as the level is
 /// entered again).
 fn owe(woke: On<Woke>, mut commands: Commands) {
-    let aging = (woke.away_ms / crate::game::time::AGING_TICK_MS) as u32;
+    let aging = woke.aging_ticks();
     if aging > 0 {
         let ticks = Ticks { stamina: 0, aging };
         go_through(Span { ticks, pace: Pace::Camping, level: Some(woke.level) }, &mut commands);
@@ -238,7 +193,6 @@ fn owe(woke: On<Woke>, mut commands: Commands) {
 #[derive(bevy::ecs::query::QueryFilter)]
 struct InTime {
     alive: Without<Dead>,
-    here: Or<(With<Present>, With<Swallowed>)>,
     placed: super::fitness::Placed,
 }
 
@@ -248,13 +202,17 @@ struct Timed {
     member: Option<&'static PartyMember>,
     fights: Has<Combatant>,
     owner: Option<&'static LevelOwned>,
+    swallowed: Has<Swallowed>,
 }
 
 impl TimedItem<'_, '_> {
     /// The pace the span passes at for this actor, if it passes for it at
     /// all: the party's for a member; one not of the party keeps still,
     /// unless it camps with the party or is in the fight.
-    fn pace(&self, span: &Span) -> Option<Pace> {
+    fn pace(&self, span: &Span, vitals: &Vitals, conditions: &Conditions) -> Option<Pace> {
+        if vitals.is_dead() || (!self.swallowed && conditions.has(Condition::Missing)) {
+            return None;
+        }
         if span.level.is_some_and(|level| self.owner.map(|owner| owner.0) != Some(level)) {
             return None;
         }
@@ -283,7 +241,7 @@ fn bite(
 ) {
     let minutes = span.ticks.aging;
     for (entity, mut vitals, conditions, mending, swallowed, timed) in &mut actors {
-        let Some(pace) = timed.pace(&span) else { continue };
+        let Some(pace) = timed.pace(&span, &vitals, conditions) else { continue };
         let digested = swallowed.map_or(0, |&Swallowed(by)| {
             levels.get(by).map_or(SWALLOWER_GONE, |level| 1 + level.0 / 2)
         });
@@ -292,17 +250,13 @@ fn bite(
         if amount == 0 {
             continue;
         }
-        let lost = vitals.hurt(laying.absorb(entity, amount), None);
-        if lost > 0 {
-            damaged.write(Damaged { body: entity, amount: lost, died: vitals.is_dead() });
-        }
+        crate::game::hits::hurt(entity, &mut vitals, amount, None, (&mut laying, &mut damaged));
     }
 }
 
 /// Disease wears one who trained down ([`Vitals::sicken`]): a lasting
 /// condition, a point of an ability for good, or some of the most health or
 /// stamina. A slowing without end ends Haste.
-#[allow(clippy::type_complexity)]
 fn sicken(
     In(span): In<Span>,
     mut trained: Query<
@@ -315,11 +269,18 @@ fn sicken(
     for (entity, mut vitals, mut conditions, mut abilities, mut drained, attributes, timed) in
         &mut trained
     {
-        if timed.pace(&span).is_none() || !conditions.has(Condition::Diseased) {
+        if !conditions.has(Condition::Diseased) || timed.pace(&span, &vitals, &conditions).is_none()
+        {
             continue;
         }
         let vitality = attributes[Attribute::Vitality];
         let minutes = span.ticks.aging;
+        if minutes == 0 {
+            // Keep the disease roll's place in the seeded sequence even
+            // when this stamina-only tick cannot make the disease worse.
+            rng.below(vitality * 10);
+            continue;
+        }
         // Worked on copies, so that a roll that takes nothing marks
         // nothing changed.
         let (mut base, mut lost) = (*abilities, *drained);
@@ -327,7 +288,7 @@ fn sicken(
             vitals.sicken(&mut conditions, (&mut base, &mut lost), vitality, minutes, &mut rng);
         abilities.set_if_neq(base);
         drained.set_if_neq(lost);
-        if struck == Some(Sickness::Condition(Condition::Slowed)) {
+        if struck == Some(Condition::Slowed) {
             laying.slow(entity, Lasting::Indefinite);
         }
     }
@@ -340,23 +301,46 @@ fn sicken(
 fn mend(
     In(span): In<Span>,
     mut bodies: Query<
-        (&mut Vitals, &mut Recovering, &Conditions, &Mending, Timed, Option<&mut SpellPoints>),
+        (
+            &mut Vitals,
+            &Conditions,
+            Option<&super::Nature>,
+            &Mending,
+            Timed,
+            Option<&mut SpellPoints>,
+        ),
         InTime,
     >,
-    tended: Query<(), With<Tended>>,
+    roster: Option<Single<&PartyRoster, With<Party>>>,
+    tenders: Query<(&Traits, &Conditions)>,
 ) {
     let Ticks { stamina: breaths, aging: minutes } = span.ticks;
-    for (mut vitals, mut parts, conditions, mending, timed, pool) in &mut bodies {
-        let Some(pace) = timed.pace(&span) else { continue };
-        let whole = vitals.health.current >= vitals.health.max
-            && vitals.stamina.current >= vitals.stamina.max
-            && *parts == Recovering::default();
-        let boost =
-            if timed.member.is_some_and(|member| tended.contains(member.0)) { TENDED } else { 1.0 };
-        let ill = if conditions.has(Condition::Diseased) { DISEASED } else { 1.0 };
-        if !whole || mending.stamina < 0 {
+    let tended = roster.is_some_and(|roster| {
+        roster.iter().any(|member| {
+            let awake = bodies.get(member).is_ok_and(|(vitals, ..)| !vitals.is_dead());
+            awake
+                && tenders.get(member).is_ok_and(|(traits, conditions)| {
+                    traits.has(Trait::CampRecovery) && conditions.is_empty()
+                })
+        })
+    });
+    for (mut vitals, conditions, nature, mending, timed, pool) in &mut bodies {
+        let Some(pace) = timed.pace(&span, &vitals, conditions) else { continue };
+        let whole = !vitals.health.recovering() && !vitals.stamina.recovering();
+        let boost = if timed.member.is_some() && tended { TENDED } else { 1.0 };
+        let restores_mana = minutes > 0
+            && pool.as_ref().is_some_and(|pool| mending.magic != 0 || pool.needs_recovery());
+        let heals = !whole || mending.stamina < 0;
+        let ill = if (heals || restores_mana) && conditions.has(Condition::Diseased) {
+            DISEASED
+        } else {
+            1.0
+        };
+        let share = pace.mending() * ill;
+        if heals {
+            let breathes = nature.is_some_and(|nature| nature.breathes);
             let fighting = pace == Pace::Fighting;
-            let beats = if mending.breathes && !fighting { breaths + minutes } else { minutes };
+            let beats = if breathes && !fighting { breaths + minutes } else { minutes };
             if mending.health > 0 {
                 vitals.heal(mending.health as u32 * minutes);
             }
@@ -367,33 +351,29 @@ fn mend(
             }
             let (winds, wind) = if fighting {
                 (minutes, mending.tireless.unwrap_or(0.0))
-            } else if mending.breathes {
+            } else if breathes {
                 let quick = if mending.tireless.is_some() { 1.5 } else { 1.0 };
                 (breaths, pace.wind() * ill * quick)
             } else {
-                (minutes, pace.mending() * ill)
+                (minutes, share)
             };
             if winds > 0 {
-                vitals.recover_stamina(&mut parts, winds, wind * boost);
+                vitals.stamina.recover(winds, wind * boost, 0.9);
             }
             if minutes > 0 {
-                let share = pace.mending() * ill;
                 let share = match mending.hale {
                     Some(hale) => hale * if share == 0.0 { 0.5 } else { share },
                     None => share,
                 };
-                vitals.recover_health(&mut parts, minutes, share * boost);
+                vitals.health.recover(minutes, share * boost, 0.4);
             }
         }
         // Spell recovery follows health's share of the pace, never below a half.
-        if minutes > 0
-            && let Some(mut pool) = pool
-            && (mending.magic != 0 || pool.needs_recovery())
-        {
+        if restores_mana && let Some(mut pool) = pool {
             if mending.magic != 0 {
                 pool.adjust(mending.magic * minutes as i32);
             }
-            let share = (pace.mending() * ill).max(0.5) * mending.magic_rate * boost;
+            let share = crate::game::magic::recovery_scale(share) * mending.magic_rate * boost;
             pool.recover(minutes, share);
         }
     }
@@ -402,11 +382,11 @@ fn mend(
 /// What ails runs its course by the minutes.
 fn run_course(
     In(span): In<Span>,
-    mut ailing: Query<(&mut Conditions, Timed), InTime>,
+    mut ailing: Query<(&Vitals, &mut Conditions, Timed), InTime>,
     mut rng: ResMut<GameRng>,
 ) {
-    for (mut conditions, timed) in &mut ailing {
-        if span.ticks.aging > 0 && timed.pace(&span).is_some() && conditions.any_timed() {
+    for (vitals, mut conditions, timed) in &mut ailing {
+        if conditions.any_timed() && timed.pace(&span, vitals, &conditions).is_some() {
             conditions.age(span.ticks.aging, &mut rng);
         }
     }
@@ -439,9 +419,9 @@ mod tests {
 
     fn hurt(world: &mut World, body: Entity) {
         let mut vitals = world.get_mut::<Vitals>(body).unwrap();
-        vitals.health.current = 1;
-        vitals.stamina.current = 10;
-        world.entity_mut(body).insert(Recovering::default());
+        // Each case starts newly hurt, without the previous case's fractional recovery.
+        vitals.health = crate::game::characters::Pool::new(1, vitals.health.max);
+        vitals.stamina = crate::game::characters::Pool::new(10, vitals.stamina.max);
     }
 
     fn left(world: &World, body: Entity) -> (u32, u32) {
@@ -459,6 +439,7 @@ mod tests {
         let resting = world
             .spawn((
                 Vitals::full(100, 100),
+                super::super::Nature { breathes: false, ..default() },
                 crate::game::actors::Frame { health: 100, stamina: 100 },
                 level,
             ))
@@ -467,6 +448,7 @@ mod tests {
         let fighting = world
             .spawn((
                 Vitals::full(100, 100),
+                super::super::Nature { breathes: false, ..default() },
                 crate::game::actors::Frame { health: 100, stamina: 100 },
                 Combatant(fight),
                 level,
@@ -476,6 +458,7 @@ mod tests {
         let regenerating = world
             .spawn((
                 Vitals::full(100, 100),
+                super::super::Nature { breathes: false, ..default() },
                 crate::game::actors::Frame { health: 100, stamina: 100 },
                 troll,
                 Combatant(fight),
@@ -509,14 +492,13 @@ mod tests {
         let mut world = world();
         let party = world.spawn(Party).id();
         let member = |world: &mut World, profession| {
-            let body = (Vitals::full(100, 100), Mending { breathes: true, ..default() });
+            let body = (Vitals::full(100, 100), Mending::default());
             let sheet = born("M", Race::Human, Gender::Male, profession);
             world.spawn(sheet).insert((body, PartyMember(party))).id()
         };
         let fighter = member(&mut world, Profession::Fighter);
         let rest = |world: &mut World, pace| {
             world.run_system_cached(crate::game::actors::figures::follow_calling).unwrap();
-            world.run_system_cached(tend).unwrap();
             hurt(world, fighter);
             pass_time(world, Elapsed { ticks: Ticks { stamina: 100, aging: 10 }, pace });
             left(world, fighter)
@@ -541,7 +523,7 @@ mod tests {
         let mut world = world();
         let party = world.spawn_empty().id();
         let sheet = || born("M", Race::Human, Gender::Male, Profession::Fighter);
-        let ring = Mending { health: 2, stamina: -1, breathes: true, ..default() };
+        let ring = Mending { health: 2, stamina: -1, ..default() };
         let wearer =
             world.spawn(sheet()).insert((Vitals::full(100, 100), ring, PartyMember(party))).id();
         hurt(&mut world, wearer);
@@ -549,7 +531,7 @@ mod tests {
         let ticks = Ticks { stamina: 20, aging: 5 };
         pass_time(&mut world, Elapsed { ticks, pace: Pace::Running });
         assert_eq!(left(&world, wearer), (11, 75));
-        let tireless = Mending { breathes: true, tireless: Some(3.3), ..default() };
+        let tireless = Mending { tireless: Some(3.3), ..default() };
         let fighter = world
             .spawn(sheet())
             .insert((Vitals::full(100, 100), tireless, PartyMember(party)))
@@ -570,13 +552,12 @@ mod tests {
         let mut world = world();
         let party = world.spawn_empty().id();
         let missing = |world: &mut World| {
-            let body = (Vitals::full(100, 100), Mending { breathes: true, ..default() });
+            let body = (Vitals::full(100, 100), Mending::default());
             let sheet = born("M", Race::Human, Gender::Male, Profession::Fighter);
             let member = world.spawn(sheet).insert((body, PartyMember(party))).id();
             let mut conditions = world.get_mut::<Conditions>(member).unwrap();
             conditions.afflict(Condition::Missing, Lasting::Indefinite);
             conditions.poison(Lasting::Indefinite, 3);
-            world.entity_mut(member).remove::<Present>();
             member
         };
         let worm = world

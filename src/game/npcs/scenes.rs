@@ -106,7 +106,7 @@ pub(super) fn picked(
     } else if table
         .wears
         .iter()
-        .all(|&item| held.carried(member).any(|carried| held.id(carried) == Some(ItemId(item))))
+        .all(|&item| held.possessions(member).any(|carried| held.id(carried) == Some(ItemId(item))))
     {
         for earlier in &chosen {
             commands.entity(earlier).remove::<(Chosen, Pining)>();
@@ -134,54 +134,17 @@ pub(super) fn pine(
     let table = &FACTS.chosen;
     let spared =
         matches!(story::one_of_kind(table.spared_by, &people, &content), Some((_, Some(_))));
+    let away = !table.spared_in.iter().any(|path| level.path.starts_with(path.as_str()));
     for (member, character, mut conditions) in &mut pining {
         if spared {
             commands.entity(member).remove::<Pining>();
-        } else if !table.spared_in.iter().any(|path| level.path.starts_with(path.as_str())) {
+        } else if away {
             commands.entity(member).remove::<Pining>();
             conditions.afflict(Condition::Infatuated, Lasting::Indefinite);
             if character.gender == Gender::Male {
                 remarks.write(PartyRemark { event: SMITTEN, after: 0.0, speaker: Some(member) });
             }
             Consequence::Story(StoryAct::Fact(table.smitten.clone(), 1)).apply(&mut commands);
-        }
-    }
-}
-
-/// Story continuations wait on simulation time, a fight or a conversation.
-#[derive(Debug)]
-pub(super) enum Gate {
-    Battle { reading: Reading, begun: bool },
-    Talk { begun: bool },
-    Repeat { timer: Timer, reading: Reading },
-}
-
-impl Gate {
-    pub(super) fn ready(
-        &mut self,
-        talking: bool,
-        fighting: bool,
-        delta: std::time::Duration,
-        holds: impl Fn(&Reading) -> bool,
-    ) -> (bool, bool) {
-        match self {
-            Self::Battle { reading, begun } => {
-                *begun |= fighting;
-                let done = *begun && !fighting && holds(reading);
-                (done, done)
-            }
-            Self::Talk { begun } => {
-                *begun |= talking;
-                let done = *begun && !talking;
-                (done, done)
-            }
-            Self::Repeat { timer, reading } => {
-                if !timer.tick(delta).just_finished() {
-                    return (false, false);
-                }
-                let keep = holds(reading);
-                (keep, !keep)
-            }
         }
     }
 }
@@ -258,12 +221,16 @@ pub(super) fn befalls_the_fit(
             }
         }
         FitAct::AnotherRemarks { but, event } => {
-            let able = || roster.iter().filter(|&member| fit.contains(member));
-            let other = |&member: &Entity| {
-                !people.id(member).is_some_and(|id| content.npcs[id].kind == i32::from(*but))
-            };
-            let others: Vec<Entity> = able().filter(other).collect();
-            if able().nth(2).is_some() && !others.is_empty() {
+            let mut able = 0;
+            let others: Vec<_> = roster
+                .iter()
+                .filter(|&member| fit.contains(member))
+                .filter(|&member| {
+                    able += 1;
+                    !people.id(member).is_some_and(|id| content.npcs[id].kind == i32::from(*but))
+                })
+                .collect();
+            if able >= 3 && !others.is_empty() {
                 says(*event, others[rng.below(others.len() as u32) as usize]);
             }
         }
@@ -286,7 +253,7 @@ pub(super) fn befalls_the_party(
     mut remarks: MessageWriter<PartyRemark>,
     mut commands: Commands,
 ) {
-    match &row {
+    match row {
         PartyAct::PickMember => {
             commands.spawn(MemberPick);
         }
@@ -310,7 +277,7 @@ pub(super) fn befalls_the_party(
         PartyAct::ChosenRemarks(event) => {
             let chosen = roster.iter().find(|&m| members.get(m).expect("a member").2);
             if let Some(speaker) = chosen {
-                remarks.write(PartyRemark { event: *event, after: 0.0, speaker: Some(speaker) });
+                remarks.write(PartyRemark { event, after: 0.0, speaker: Some(speaker) });
             }
         }
         PartyAct::Returns => {
@@ -329,7 +296,7 @@ pub(super) fn befalls_the_party(
             };
             let mut least = Vec::new();
             let mut lowest = u32::MAX;
-            for member in roster.iter().skip(*spares) {
+            for member in roster.iter().skip(spares) {
                 let score = score(member);
                 if score < lowest {
                     lowest = score;
@@ -346,13 +313,13 @@ pub(super) fn befalls_the_party(
             }
         }
         PartyAct::Every(seconds, reading, rows) => {
-            commands.spawn(story::Due::gated(
-                Gate::Repeat {
-                    timer: Timer::from_seconds(*seconds, TimerMode::Repeating),
-                    reading: reading.clone(),
+            commands.spawn(story::Due {
+                when: story::When::Repeat {
+                    timer: Timer::from_seconds(seconds, TimerMode::Repeating),
+                    reading,
                 },
-                rows.clone(),
-            ));
+                rows,
+            });
         }
         // One living member at random, for so many rounds and up to so
         // many more.
@@ -363,9 +330,9 @@ pub(super) fn befalls_the_party(
                 .collect();
             if !living.is_empty() {
                 let one = living[rng.below(living.len() as u32) as usize];
-                let lasts = Lasting::Rounds(*rounds + rng.below(*spread));
+                let lasts = Lasting::Rounds(rounds + rng.below(spread));
                 let (_, (_, mut conditions), _) = members.get_mut(one).expect("a member");
-                conditions.afflict(*condition, lasts);
+                conditions.afflict(condition, lasts);
             }
         }
         // Every living member's spell points, in full (retail
@@ -382,20 +349,20 @@ pub(super) fn befalls_the_party(
             for member in roster.iter() {
                 let Ok((_, (mut vitals, _), _)) = members.get_mut(member) else { continue };
                 if matches!(row, PartyAct::Heal(_)) {
-                    vitals.heal(*amount);
+                    vitals.heal(amount);
                 } else {
-                    vitals.rest(*amount);
+                    vitals.rest(amount);
                 }
             }
         }
         PartyAct::AfterTalk(rows) => {
-            commands.spawn(story::Due::gated(Gate::Talk { begun: false }, rows.clone()));
+            commands.spawn(story::Due { when: story::When::AfterTalk { begun: false }, rows });
         }
         PartyAct::AfterBattle(reading, rows) => {
-            commands.spawn(story::Due::gated(
-                Gate::Battle { reading: reading.clone(), begun: false },
-                rows.clone(),
-            ));
+            commands.spawn(story::Due {
+                when: story::When::AfterBattle { reading, begun: false },
+                rows,
+            });
         }
     }
 }

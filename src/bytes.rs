@@ -66,6 +66,14 @@ impl<'a> Bytes<'a> {
         Ok(self.take(N)?.try_into().unwrap())
     }
 
+    pub fn peek(&self) -> Result<u8, Truncated> {
+        self.data.get(self.offset).copied().ok_or(Truncated {
+            offset: self.offset,
+            needed: 1,
+            available: 0,
+        })
+    }
+
     pub fn u8(&mut self) -> Result<u8, Truncated> {
         Ok(self.array::<1>()?[0])
     }
@@ -151,19 +159,22 @@ pub fn f32_at(data: &[u8], at: usize) -> Result<f32, Truncated> {
 }
 
 /// A UTF-16LE field's code units up to its first NUL (or its whole length).
-pub fn utf16_units(field: &[u8]) -> Vec<u16> {
-    field
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&pair| u16::from_le_bytes(pair))
-        .take_while(|&u| u != 0)
-        .collect()
+pub fn utf16_units(field: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    utf16le(field).take_while(|&unit| unit != 0)
+}
+
+/// Interpret bytes as little-endian UTF-16 code units.
+pub(crate) fn utf16le(field: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    field.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes)
 }
 
 /// A UTF-16LE text field up to its first NUL, invalid units replaced.
 pub fn utf16_string(field: &[u8]) -> String {
-    String::from_utf16_lossy(&utf16_units(field))
+    utf16_lossy(utf16_units(field))
+}
+
+pub(crate) fn utf16_lossy(units: impl IntoIterator<Item = u16>) -> String {
+    char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
 }
 
 /// A fixed-size text field up to its first NUL (or its whole length).

@@ -2,16 +2,15 @@
 
 use bevy::prelude::*;
 
-use super::effort::{Effort, Exerted};
+use super::effort::{self, Effort};
 use super::monster::close;
 use super::monster::conduct::Conduct;
-use super::swings::strikes;
+use super::swings::strike_with;
 use super::turn::{
     Berserk, Fleeing, Guarding, Interceptions, MadeSpecial, Moved, Ordered, SpecialCooldown, Waited,
 };
 use super::{Battle, CombatNews, Combatants, Round, summon};
 use crate::content::characters::{Attribute, Trait};
-use crate::content::species::SpecialAttackKind;
 use crate::content::spells::SpellId;
 use crate::game::actors::arm::Arms;
 use crate::game::actors::{Attributes, Laid, Nature, Places, Traits};
@@ -20,7 +19,6 @@ use crate::game::data::Catalogs;
 use crate::game::hits::definitions::Rows;
 use crate::game::hits::effects;
 use crate::game::inventory::WeaponSlot;
-use crate::game::magic::Strength;
 use crate::game::magic::casting::{Cast, MagicChoice, Refused, reaches as spell_reaches};
 use crate::game::magic::pointcasts::{Lure, LureInfluence};
 use crate::game::magic::reach::in_cone;
@@ -30,14 +28,7 @@ use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
 use crate::game::world::navigation::Walker;
 use crate::game::world::obstacles::WorldObstacles;
-use crate::game::world::population::Temper;
-
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Acts {
-    #[event_target]
-    pub actor: Entity,
-    pub action: Attempt,
-}
+use crate::game::world::population::Monster;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Attempt {
@@ -45,24 +36,14 @@ pub enum Attempt {
     Retreat(Conduct),
     Hold,
     Guard(Entity),
-    Breathe(Breathes),
-    Cast { choice: MagicChoice, at_foes: bool },
+    Breathe(Entity),
+    Cast(MagicChoice),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fights {
     pub waits: bool,
     pub berserk: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Breathes {
-    pub special: Option<SpecialAttackKind>,
-    pub summons: Option<u32>,
-    pub strength: Strength,
-    pub toward: Vec3,
-    pub cost: u32,
-    pub cooldown: u8,
 }
 
 /// What an actor's conditions did to its action as it began; its number is
@@ -111,110 +92,111 @@ impl Interrupt {
 
 /// Ailments can replace or cancel an action before its effects begin.
 /// Each roll is made only if the corresponding condition applies.
-#[allow(clippy::type_complexity)]
-fn interrupt(
-    acts: On<Acts>,
+pub(super) fn act(
+    In((actor, action)): In<(Entity, Attempt)>,
     mut commands: Commands,
     mut actors: Query<(
         &mut Conditions,
         &Attributes,
         &Traits,
         Has<Berserk>,
-        Has<Temper>,
+        Has<Monster>,
         Has<PartyMember>,
         Option<&LureInfluence>,
     )>,
     arms: Query<&Arms>,
+    spells: crate::game::magic::castable::SpellSources,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let Acts { actor, action } = *acts;
     let (mut conditions, attributes, traits, berserk, monster, member, lure) =
         actors.get_mut(actor)?;
     let mut tell = |interrupt| {
         news.write(CombatNews::Interrupted { actor, interrupt });
     };
     let stopped = if conditions.has(Condition::Nauseated) && rng.below(100) < 25 {
-        Interrupt::Nauseated
+        Some(Interrupt::Nauseated)
     } else if conditions.has(Condition::Webbed) {
         if rng.below(100) < attributes[Attribute::Strength] / 3 {
             conditions.lift(Condition::Webbed);
-            Interrupt::Freed
+            Some(Interrupt::Freed)
         } else {
-            Interrupt::Webbed
+            Some(Interrupt::Webbed)
         }
     } else if conditions.has(Condition::Blind)
         && !traits.has(Trait::EffectiveWhileBlind)
         && rng.below(100) < 20
     {
-        Interrupt::Blinded
+        Some(Interrupt::Blinded)
     } else if conditions.has(Condition::Insane) && rng.below(100) < 80 {
         if !berserk && rng.below(100) < 40 {
             commands.run_system_cached_with(turn_on_friends, actor);
             return Ok(());
         }
-        Interrupt::Insane { fit: rng.below(3) as u8 }
+        Some(Interrupt::Insane { fit: rng.below(3) as u8 })
     } else if conditions.has(Condition::Afraid)
         && !matches!(action, Attempt::Retreat(Conduct::Flee))
         && rng.below(100) < 25
     {
-        Interrupt::Afraid
+        Some(Interrupt::Afraid)
     } else {
-        if monster && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
-            commands.entity(actor).insert(Fleeing);
-            commands.trigger(Retreat { actor, conduct: Conduct::Flee, quiet: true });
-        } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
-            tell(Interrupt::Lured);
-            commands.run_system_cached_with(follow_lure, actor);
-        } else if conditions.has(Condition::Turncoat) && member {
-            commands
-                .run_system_cached_with(strikes, (actor, Fights { waits: false, berserk: false }));
-        } else {
-            let at_foes = matches!(
-                action,
-                Attempt::Strike(_) | Attempt::Breathe(_) | Attempt::Cast { at_foes: true, .. }
-            );
-            if conditions.has(Condition::Turncoat) && at_foes {
-                tell(Interrupt::Turncoat);
-            }
-            match action {
-                Attempt::Strike(fights) => {
-                    commands.run_system_cached_with(strikes, (actor, fights))
-                }
-                Attempt::Retreat(conduct) => {
-                    commands.trigger(Retreat { actor, conduct, quiet: false });
-                }
-                Attempt::Hold => {
-                    commands.entity(actor).insert(Waited);
-                    super::turn::finish(&mut commands, actor);
-                    commands.trigger(Exerted { actor, effort: Effort::Wait });
-                }
-                Attempt::Guard(ward) => {
-                    let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
-                    super::turn::finish(&mut commands, actor);
-                    commands.run_system_cached(super::turn::pause);
-                    commands
-                        .entity(actor)
-                        .insert((Guarding(ward), Interceptions { taken: 0, allowed }));
-                }
-                Attempt::Breathe(attack) => {
-                    commands.run_system_cached_with(breathe, (actor, attack))
-                }
-                Attempt::Cast { choice, .. } => {
-                    super::turn::finish(&mut commands, actor);
-                    commands.run_system_cached(super::turn::pause);
-                    commands.trigger(Cast { caster: actor, choice, again: false });
-                }
-            }
-        }
-        return Ok(());
+        None
     };
-    tell(stopped);
-    if berserk && monster {
-        commands.run_system_cached_with(strikes, (actor, Fights { waits: false, berserk: false }));
+    let default_strike = Fights { waits: false, berserk: false };
+    let turned = conditions.has(Condition::Turncoat);
+    let action = if let Some(interrupt) = stopped {
+        tell(interrupt);
+        if !(berserk && monster) {
+            super::turn::finish_and_pause(&mut commands, actor);
+            return Ok(());
+        }
+        Attempt::Strike(default_strike)
+    } else if monster && conditions.has(Condition::Afraid) && rng.below(100) < 40 {
+        commands.entity(actor).insert(Fleeing);
+        commands.run_system_cached_with(retreat, (actor, Conduct::Flee, true));
+        return Ok(());
+    } else if lure.is_some_and(|hold| hold.response == Response::Controlled) {
+        tell(Interrupt::Lured);
+        commands.run_system_cached_with(follow_lure, actor);
+        return Ok(());
+    } else if turned && member {
+        Attempt::Strike(default_strike)
     } else {
-        super::turn::finish(&mut commands, actor);
-        commands.run_system_cached(super::turn::pause);
+        if turned
+            && match action {
+                Attempt::Strike(_) | Attempt::Breathe(_) => true,
+                Attempt::Cast(choice) => {
+                    spells.spell(choice.castable).is_some_and(|spell| spell.aimed_at_enemies())
+                }
+                _ => false,
+            }
+        {
+            tell(Interrupt::Turncoat);
+        }
+        action
+    };
+    match action {
+        Attempt::Strike(fights) => {
+            commands.run_system_cached_with(strike_with, (actor, fights, false))
+        }
+        Attempt::Retreat(conduct) => {
+            commands.run_system_cached_with(retreat, (actor, conduct, false));
+        }
+        Attempt::Hold => {
+            commands.entity(actor).insert(Waited);
+            super::turn::finish(&mut commands, actor);
+            effort::exert(&mut commands, actor, Effort::Wait);
+        }
+        Attempt::Guard(ward) => {
+            let allowed = arms.get(actor)?.tempo().attacks[WeaponSlot::Primary];
+            super::turn::finish_and_pause(&mut commands, actor);
+            commands.entity(actor).insert((Guarding(ward), Interceptions(allowed)));
+        }
+        Attempt::Breathe(attack) => commands.run_system_cached_with(breathe, (actor, attack)),
+        Attempt::Cast(choice) => {
+            super::turn::finish_and_pause(&mut commands, actor);
+            commands.trigger(Cast { caster: actor, choice, again: false });
+        }
     }
     Ok(())
 }
@@ -225,7 +207,6 @@ fn interrupt(
 /// rest of the round, told, and strikes; finding nobody it loses the action
 /// in a fit, or, its eye missing one it could have struck, berserk all the
 /// same with nobody to strike.
-#[allow(clippy::type_complexity)]
 fn turn_on_friends(
     In(actor): In<Entity>,
     mut commands: Commands,
@@ -292,33 +273,20 @@ fn follow_lure(
         commands.entity(actor).insert((
             Moved,
             super::approach::CombatMove {
-                budget: nature.stride.unwrap_or(0.0) * 0.5,
-                moved: 0.0,
+                remaining: nature.stride.unwrap_or(0.0) * 0.5,
                 goal: super::approach::MoveGoal::Retreat(lure.translation),
             },
         ));
     }
-    commands.trigger(Exerted { actor, effort: Effort::Wait });
-    super::turn::finish(&mut commands, actor);
-    commands.run_system_cached(super::turn::pause);
+    effort::exert(&mut commands, actor, Effort::Wait);
+    super::turn::finish_and_pause(&mut commands, actor);
     Ok(())
 }
 
 /// An actor runs or withdraws ([`retreat`]): as it decided, or as panic
 /// sends it.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Retreat {
-    #[event_target]
-    pub actor: Entity,
-    pub conduct: Conduct,
-    pub quiet: bool,
-}
-
-/// Run or withdraw, the action holding the fight for its pause: a monster
-/// that cannot walk, or has moved this round, waits instead (retail falls
-/// back on `WAIT` when the move fails).
-pub(super) fn retreat(
-    retreat: On<Retreat>,
+fn retreat(
+    In((actor, conduct, quiet)): In<(Entity, Conduct, bool)>,
     laid: Laid,
     mut commands: Commands,
     actors: Query<(Option<&Walker>, Has<Moved>, &Nature, &Conditions)>,
@@ -326,17 +294,15 @@ pub(super) fn retreat(
     party: Single<Entity, With<Party>>,
     mut news: MessageWriter<CombatNews>,
 ) -> Result {
-    let Retreat { actor, conduct, quiet } = *retreat;
     let (walker, moved, nature, conditions) = actors.get(actor)?;
-    super::turn::finish(&mut commands, actor);
-    commands.run_system_cached(super::turn::pause);
+    super::turn::finish_and_pause(&mut commands, actor);
     if !walker.is_some_and(|w| w.speed > 0.0) || moved {
         commands.entity(actor).insert(Waited);
-        commands.trigger(Exerted { actor, effort: Effort::Wait });
+        effort::exert(&mut commands, actor, Effort::Wait);
         return Ok(());
     }
     let effort = if conduct == Conduct::Flee { Effort::Run } else { Effort::Return };
-    commands.trigger(Exerted { actor, effort });
+    effort::exert(&mut commands, actor, effort);
     // A flight never charges.
     let metres = close::distance(
         nature.stride.unwrap_or(0.0),
@@ -349,8 +315,7 @@ pub(super) fn retreat(
     commands.entity(actor).insert((
         Moved,
         super::approach::CombatMove {
-            budget: metres,
-            moved: 0.0,
+            remaining: metres,
             goal: super::approach::MoveGoal::Retreat(away),
         },
     ));
@@ -367,11 +332,12 @@ pub(super) fn retreat(
 /// special-attack entry 30): a deed reaching whoever stands in its cone,
 /// whatever their side, or a summoning calling its group up; it costs its
 /// stamina, and a monster's cooldown starts.
-#[allow(clippy::type_complexity)]
 fn breathe(
-    In((actor, breathes)): In<(Entity, Breathes)>,
+    In((actor, target)): In<(Entity, Entity)>,
     mut commands: Commands,
     mut vitals: Query<&mut Vitals>,
+    level: Query<&crate::game::actors::Level>,
+    monsters: Query<&Monster>,
     fight: Single<(&mut Round, Option<&Combatants>), With<Battle>>,
     places: Places,
     obstacles: WorldObstacles,
@@ -380,26 +346,31 @@ fn breathe(
 ) -> Result {
     let (mut round, combatants) = fight.into_inner();
     let combatants = combatants.map_or(&[][..], Combatants::entities);
-    super::turn::finish(&mut commands, actor);
-    commands.run_system_cached(super::turn::pause);
+    let special = monsters.get(actor).ok().map(|body| &content.species[body.species].special);
+    let kind = special.and_then(|attack| attack.kind);
+    let mut body = vitals.get_mut(actor)?;
+    let strength = crate::game::hits::specials::strength(level.get(actor)?.0 as u8, body.stamina);
+    let cost = body.stamina.max / if kind.is_some() { 10 } else { 5 };
+    body.tire(cost);
+    super::turn::finish_and_pause(&mut commands, actor);
     commands.entity(actor).insert(MadeSpecial);
     round.attacked(true);
-    news.write(match breathes.special {
+    news.write(match kind {
         Some(kind) => CombatNews::Special { monster: actor, kind },
         None => CombatNews::Breathed { actor },
     });
-    vitals.get_mut(actor)?.tire(breathes.cost);
-    if breathes.special.is_some() {
-        commands.entity(actor).insert(SpecialCooldown(breathes.cooldown));
+    if let Some(attack) = special {
+        commands.entity(actor).insert(SpecialCooldown(attack.cooldown));
     }
-    let from = places.of(actor);
-    if let Some(species) = breathes.summons {
+    use crate::game::hits::specials::{BREATH, special as special_attack};
+    if let Some(species) = kind.and_then(|kind| special_attack(kind).summons) {
         commands.trigger(summon::Summon { summoner: actor, species });
         return Ok(());
     }
-    let rows = Rows::Special(breathes.special.unwrap_or(crate::game::hits::specials::BREATH));
+    let from = places.of(actor);
+    let rows = Rows::Special(kind.unwrap_or(BREATH));
     let cone = content.spells[SpellId::SPECIAL_ATTACK_CONE].reach.metres();
-    let toward = breathes.toward - from.eye;
+    let toward = places.of(target).feet - from.eye;
     let mut victims = Vec::new();
     for &other in combatants.iter().filter(|&&other| other != actor) {
         let there = places.of(other);
@@ -410,7 +381,7 @@ fn breathe(
             victims.push(other);
         }
     }
-    let strike = effects::Strike::new(rows, breathes.strength, Some(actor));
+    let strike = effects::Strike::new(rows, strength, Some(actor));
     commands.queue(move |world: &mut World| -> Result {
         let effects = crate::game::hits::resolve(world, strike, victims)?;
         if !effects.is_empty() {
@@ -429,13 +400,13 @@ pub(super) fn defend_instead(
     mut orders: Query<Option<&mut Ordered>>,
 ) -> Result {
     if let Some(mut ordered) = orders.get_mut(refused.caster)?
-        && matches!(ordered.0, crate::game::party::Order::Magic(_))
+        && matches!(ordered.action, crate::game::party::Order::Magic(_))
     {
-        ordered.0 = crate::game::party::Order::Defend;
+        ordered.action = crate::game::party::Order::Defend;
     }
     Ok(())
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(interrupt).add_observer(retreat).add_observer(defend_instead);
+    app.add_observer(defend_instead);
 }

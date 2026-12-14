@@ -16,7 +16,8 @@ use crate::game::time::GameClock;
 use crate::game::world::level::level_active;
 
 /// How long a requested rest lasts, in game milliseconds.
-const REST_MS: u64 = 8 * crate::game::time::HOUR_MS;
+const REST_MS: u64 = REST_HOURS * crate::game::time::HOUR_MS;
+pub const REST_HOURS: u64 = 8;
 /// Faster than this, in metres a second, the party may not camp.
 const STILL_BELOW: f32 = 0.05;
 
@@ -108,7 +109,8 @@ pub(crate) fn advance_camp(
     able: Query<(), With<crate::game::actors::CanAct>>,
     mut news: MessageWriter<CampNews>,
 ) {
-    let anyone_able = roster.iter().any(|member| able.contains(member));
+    let anyone_able =
+        matches!(**camp, Camp::UntilAble) && roster.iter().any(|member| able.contains(member));
     if let Some(outcome) = camp.outcome(clock.ms, anyone_able) {
         news.write(outcome);
         commands.remove_resource::<Camp>();
@@ -128,7 +130,8 @@ pub fn request_camp(
     party: Option<Single<&LinearVelocity, With<PartyBody>>>,
     mut news: MessageWriter<CampNews>,
 ) {
-    let asked = button.read().count() > 0;
+    let asked = !button.is_empty();
+    button.clear();
     if !asked || !freedom.free() {
         return;
     }
@@ -151,8 +154,15 @@ pub fn force_camp(
     members: Query<(&Vitals, Has<crate::game::actors::CanAct>)>,
     mut news: MessageWriter<CampNews>,
 ) {
-    let members = || roster.iter().map(|m| members.get(m).unwrap());
-    if members().all(|(vitals, _)| vitals.is_dead()) || members().any(|(_, can_act)| can_act) {
+    let mut living = false;
+    for member in roster.iter() {
+        let (vitals, can_act) = members.get(member).expect("a member");
+        if can_act {
+            return;
+        }
+        living |= !vitals.is_dead();
+    }
+    if !living {
         return;
     }
     commands.insert_resource(Camp::UntilAble);

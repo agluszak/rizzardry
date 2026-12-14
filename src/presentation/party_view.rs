@@ -44,25 +44,16 @@ pub fn aim_camera(
         >,
     >,
     people: crate::game::npcs::People,
-    actors: Query<
-        (
-            crate::game::world::ActorPose,
-            &crate::game::world::population::Monster,
-            Option<&crate::game::world::navigation::Walker>,
-        ),
-        Without<PartyCamera>,
-    >,
+    places: crate::game::actors::Places,
     mut camera: Single<&mut Transform, With<PartyCamera>>,
 ) {
     let (body, pose) = party.into_inner();
     let ordinary = Quat::from_rotation_y(body.yaw) * Quat::from_rotation_x(body.pitch);
     let rotation = conversation
         .and_then(|c| people.body(c.actor))
-        .and_then(|body| actors.get(body).ok())
-        .map_or(ordinary, |(target, monster, walker)| {
-            let direction = monster
-                .eye(crate::game::world::navigation::feet(target.translation(), walker))
-                - (pose.translation() + camera.translation);
+        .and_then(|body| places.find(body))
+        .map_or(ordinary, |target| {
+            let direction = target.eye - (pose.translation() + camera.translation);
             if direction.length_squared() < 0.0001 {
                 ordinary
             } else {
@@ -82,14 +73,8 @@ pub fn track_fights(
     mut news: MessageReader<crate::game::combat::CombatNews>,
     preferences: Res<crate::settings::Preferences>,
     party: Single<&avian3d::prelude::Position, With<PartyBody>>,
-    monsters: Query<
-        (
-            crate::game::world::ActorPose,
-            &crate::game::world::population::Monster,
-            Option<&crate::game::world::navigation::Walker>,
-        ),
-        With<crate::presentation::monsters::MonsterVisual>,
-    >,
+    places: crate::game::actors::Places,
+    shown: Query<(), With<crate::presentation::monsters::MonsterVisual>>,
     mut turns: MessageWriter<TurnParty>,
 ) {
     for notice in news.read() {
@@ -99,9 +84,10 @@ pub fn track_fights(
         if preferences.view_tracking != crate::settings::ViewTracking::AllTargets {
             continue;
         }
-        let Ok((pose, monster, walker)) = monsters.get(nearest) else { continue };
-        let aim = monster.eye(crate::game::world::navigation::feet(pose.translation(), walker));
-        let toward = aim - PartyBody::eye(*party);
+        let Some(target) = places.find(nearest).filter(|_| shown.contains(nearest)) else {
+            continue;
+        };
+        let toward = target.eye - PartyBody::eye(*party);
         turns.write(TurnParty {
             to: Vec2::new(
                 crate::game::party::body::yaw_toward(toward),

@@ -2,7 +2,7 @@
 use super::{InventoryArt, InventoryScreen, RetailLabel, absolute, format_gold, info};
 use crate::content::characters::Attribute;
 use crate::game::characters::Load;
-use crate::presentation::screen_art::{BitmapText, Picture, PictureCrop};
+use crate::presentation::screen_art::{BitmapText, Picture, PictureCrop, format_text, set_text};
 use bevy::prelude::*;
 use enumset::EnumSet;
 
@@ -135,53 +135,76 @@ pub(super) fn refresh(
         &crate::game::actors::Attributes,
         &crate::game::items::Burden,
         &crate::game::actors::Nature,
-        &crate::game::actors::Armour,
+        (&crate::game::actors::Armour, &crate::game::actors::HitPlaces),
     )>,
     art: Res<InventoryArt>,
     mut values: Query<(&Value, &mut BitmapText)>,
     mut bars: Query<&mut PictureCrop, With<ExperienceBar>>,
+    mut scratch: Local<String>,
 ) {
-    let ((calling, experience), vitals, attributes, burden, nature, armour) =
+    let ((calling, experience), vitals, attributes, burden, nature, (armour, places)) =
         members.get(screen.member).unwrap();
     let load = burden.load;
 
     let weight = burden.weight;
+    let goal = calling.experience_goal(experience);
     for (kind, mut text) in &mut values {
-        let (value, palette) = match *kind {
-            Value::Experience => (format_gold(experience.earned), None),
-            Value::Goal => (format_gold(calling.experience_goal(experience)), None),
-            Value::HitPoints => (format!("{}/{}", vitals.health.current, vitals.health.max), None),
-            Value::Stamina => (format!("{}/{}", vitals.stamina.current, vitals.stamina.max), None),
+        let mut palette = None;
+        match *kind {
+            Value::Experience | Value::Goal => {
+                let gold = if matches!(kind, Value::Experience) { experience.earned } else { goal };
+                scratch.clear();
+                format_gold(&mut scratch, gold);
+                set_text(&mut text, &scratch);
+            }
+            Value::HitPoints => {
+                format_text(
+                    &mut text,
+                    &mut scratch,
+                    format_args!("{}/{}", vitals.health.current, vitals.health.max),
+                );
+            }
+            Value::Stamina => {
+                format_text(
+                    &mut text,
+                    &mut scratch,
+                    format_args!("{}/{}", vitals.stamina.current, vitals.stamina.max),
+                );
+            }
             Value::Load => {
-                let palette = match load {
+                palette = match load {
                     Load::None => None,
-                    Load::Light => Some(art.blue.clone()),
-                    Load::Medium => Some(art.green.clone()),
-                    Load::Heavy => Some(art.yellow.clone()),
-                    Load::Extreme => Some(art.red.clone()),
+                    Load::Light => Some(&art.blue),
+                    Load::Medium => Some(&art.green),
+                    Load::Heavy => Some(&art.yellow),
+                    Load::Extreme => Some(&art.red),
                 };
-                (
-                    format!(
+                format_text(
+                    &mut text,
+                    &mut scratch,
+                    format_args!(
                         "{}/{}",
                         weight / 10,
                         crate::game::characters::capacity(attributes, nature.carry_factor) / 10
                     ),
-                    palette,
-                )
+                );
             }
-            Value::BaseArmour => (armour.total.to_string(), None),
-            Value::AverageArmour => (armour.average.to_string(), None),
-            Value::Attribute(attribute) => (attributes[attribute].to_string(), None),
-        };
-        if text.value != value {
-            text.value = value;
+            Value::BaseArmour => {
+                format_text(&mut text, &mut scratch, format_args!("{}", armour.total))
+            }
+            Value::AverageArmour => {
+                format_text(&mut text, &mut scratch, format_args!("{}", armour.average(places)))
+            }
+            Value::Attribute(attribute) => {
+                format_text(&mut text, &mut scratch, format_args!("{}", attributes[attribute]))
+            }
         }
-        if text.palette != palette {
-            text.palette = palette;
+        if text.palette.as_ref() != palette {
+            text.palette = palette.cloned();
         }
     }
     let progress = (experience.earned.max(experience.last_goal) - experience.last_goal) as f32
-        / (calling.experience_goal(experience) - experience.last_goal).max(1) as f32;
+        / (goal - experience.last_goal).max(1) as f32;
     for mut bar in &mut bars {
         bar.set_if_neq(PictureCrop::horizontal(0.0, (103.0 * progress.clamp(0.0, 1.0)).floor()));
     }

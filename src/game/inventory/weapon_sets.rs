@@ -56,7 +56,6 @@ pub struct SwapsWeaponSets {
 /// with the stored off hand while the stored main hand is empty stays (and
 /// likewise the off hand with the stored main hand), so the set in use
 /// still holds together.
-#[allow(clippy::type_complexity)]
 fn swap(
     swaps: On<SwapsWeaponSets>,
     members: Query<(&Identity, &Vitals)>,
@@ -132,54 +131,42 @@ pub struct SwapAllWeapons;
 
 /// The player's swap (retail `BindCharacterItems`, `BindEveryPartyItem`,
 /// `PC Item.cpp:4175`, `:2578`): in a fight only while a round is played or
-/// the party moves, else refused (string `0x1f6`); and not by a member in
-/// the middle of an attack (`0x1f7`). A member's swap says how it went;
+/// the party moves, else refused (string `0x1f6`). Attacks finish on the
+/// fixed step, so no player input can interrupt a swing. A member's swap says how it went;
 /// everyone's swaps each quietly and says it once (`0x1ed`). What the
 /// fight's own swap left in use is the player's choice from then on.
-#[allow(clippy::too_many_arguments)]
 fn swap_as_asked(
     mut one: MessageReader<SwapWeapons>,
     mut all: MessageReader<SwapAllWeapons>,
-    fight: Option<Single<(&crate::game::combat::Round, &crate::game::combat::PartyMove)>>,
+    fight: Option<Single<&crate::game::combat::Round, With<crate::game::combat::Battle>>>,
     roster: Single<&PartyRoster, With<Party>>,
-    members: Query<(&Identity, Has<crate::game::combat::swings::Attacking>)>,
     mut news: MessageWriter<ItemNews>,
     mut commands: Commands,
-) -> Result {
+) {
     let mut asked = one.read().map(|&SwapWeapons(member)| member).peekable();
     let everyone = all.read().count() > 0;
     if asked.peek().is_none() && !everyone {
-        return Ok(());
+        return;
     }
-    let between_rounds = fight.is_some_and(|fight| {
-        let (round, party_move) = *fight;
-        !round.executing() && !matches!(party_move, crate::game::combat::PartyMove::Moving { .. })
-    });
+    let between_rounds = fight.is_some_and(|round| !round.executing());
     if between_rounds {
         asked.for_each(drop);
         news.write(ItemNews::SwapsBlocked);
-        return Ok(());
+        return;
     }
-    let mut swap = |member: Entity, told: bool| -> Result {
-        let (identity, attacking) = members.get(member)?;
-        if attacking {
-            news.write(ItemNews::SwapWhileAttacking { member: identity.name.clone() });
-            return Ok(());
-        }
+    let mut swap = |member: Entity, told: bool| {
         commands.entity(member).remove::<crate::game::combat::other_set::SwappedForFight>();
         commands.trigger(SwapsWeaponSets { member, told });
-        Ok(())
     };
     for member in asked.filter(|member| roster.contains(member)) {
-        swap(member, true)?;
+        swap(member, true);
     }
     if everyone {
         for member in roster.iter() {
-            swap(member, false)?;
+            swap(member, false);
         }
         news.write(ItemNews::AllSwapped);
     }
-    Ok(())
 }
 
 pub fn plugin(app: &mut App) {

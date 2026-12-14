@@ -1,7 +1,6 @@
 //! Retail portrait, personality and name page.
 use super::{
     Action, Creation, NameInput, NicknameInput, Page, absolute, creator_stats, finish_name,
-    update_name,
 };
 use crate::content::characters::{Personality, Voice};
 use crate::content::ui::SpriteSheet;
@@ -74,7 +73,7 @@ fn input(commands: &mut Commands, parent: Entity, font: Handle<Font>, y: f32, ni
     } else {
         entity.insert(NameInput);
     }
-    entity.observe(update_name).observe(finish_name);
+    entity.observe(finish_name);
 }
 
 fn choice_group(commands: &mut Commands, root: Entity, assets: &AssetServer, personality: bool) {
@@ -137,17 +136,15 @@ fn select(
     event: On<ValueChange<Entity>>,
     choices: Query<&Choice>,
     session: Single<&Creation>,
-    drafts: Query<&Identity>,
-    mut commands: Commands,
+    mut drafts: Query<&mut Identity, With<crate::game::characters::draft::Drafted>>,
 ) -> Result {
     let choice = choices.get(event.value)?;
     let Some(draft) = session.mode.draft() else { return Ok(()) };
-    let mut identity = drafts.get(draft)?.clone();
+    let mut identity = drafts.get_mut(draft)?;
     match choice {
         Choice::Personality(value) => identity.personality = *value,
         Choice::Voice(value) => identity.voice = *value,
     }
-    commands.trigger(crate::game::characters::draft::Introduce { draft, identity });
     Ok(())
 }
 
@@ -208,18 +205,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
         (295., 146., 10, Action::Portrait(-1)),
         (519., 146., 15, Action::Portrait(1)),
     ] {
-        // These controls use five frames with their pressed and hover order reversed.
-        commands.spawn((
-            bevy::ui_widgets::Button,
-            TabIndex(0),
-            FocusHighlight,
-            creator_stats::StatsControl,
-            action,
-            ControlSkin::new(frame, frame + 1, frame + 2, frame + 2, frame + 3),
-            Picture { sheet: buttons.clone(), frame, at: Vec2::new(x, y), bounds: Some(frame) },
-            Pickable::default(),
-            ChildOf(root),
-        ));
+        creator_stats::button(commands, root, buttons.clone(), Vec2::new(x, y), frame, action);
     }
     let input_font = assets.load("retail://data/fonts/wiz_text_font.sti#font");
     input(commands, root, input_font.clone(), 214., false);
@@ -242,17 +228,7 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
             ChildOf(root),
         ))
         .observe(open_summary);
-    creator_stats::button(commands, root, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    spawn_picture(commands, root, bottom.clone(), 23, Vec2::new(508., 450.));
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(552., 450.),
-        12,
-        Action::Page(Page::Skills),
-    );
-    creator_stats::button(commands, root, bottom, Vec2::new(596., 450.), 16, Action::Finish);
+    creator_stats::navigation(commands, root, bottom, None, Some(Page::Skills), Action::Finish);
 }
 
 pub(super) fn refresh(

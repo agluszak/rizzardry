@@ -4,18 +4,17 @@ use std::collections::HashMap;
 
 use crate::content::surface::{Playback, Surface, TextureFrames};
 
-use bevy::asset::{AssetLoader, AssetPath, LoadContext, RenderAssetUsages, io::Reader};
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::{AssetLoader, AssetPath, LoadContext, io::Reader};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
 use super::LoadError;
-use super::links::{level_entrances, level_links, teleport_arrival};
+use super::links::{level_entrances, level_links};
 use super::oct::read_collision;
 use super::population::{LockKind, LockRecord, Population, read_state};
 use super::prop::{PROP_COLLIDABLE, Prop};
 use super::prop_loader::{
-    PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
+    LitMesh, PropLighting, key_transform, level_lighting, parts as prop_parts, record_collision,
     record_meshes,
 };
 use super::pvl::{CompiledMesh, MaterialRecord, compiled_level_end, read_compiled_level};
@@ -32,7 +31,7 @@ use crate::content::level::{
     AmbientSoundModel, Animation, CameraPathModel, DoorLock, Fountain, LevelDefinition,
     LevelEnvironment, LevelGeometry, LevelPart, Lock, PropModel, PropModelPart, PropVisual,
     PropVisualPart, Restores, Spot, StateChange, TriggerAction, TriggerDefinition, TriggerSound,
-    TriggerUse, VertexLighting,
+    TriggerUse,
 };
 
 /// Time-of-day phase used for baked lighting until the game clock exists:
@@ -76,14 +75,23 @@ pub(super) fn sibling(
     context.path().resolve_embed_str(&format!("{directory}/{file}")).ok()
 }
 
+async fn optional_file(
+    context: &mut LoadContext<'_>,
+    path: AssetPath<'static>,
+) -> Result<Option<Vec<u8>>, LoadError> {
+    match context.read_asset_bytes(path).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(bevy::asset::ReadAssetBytesError::AssetReaderError(
+            bevy::asset::io::AssetReaderError::NotFound(_),
+        )) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The frame files an `.ifl` lists. Retail stops at the first line of two
 /// characters or fewer, so trailing blank lines end the list.
-fn ifl_frames(list: &str) -> Vec<String> {
-    list.lines()
-        .map(str::trim_end)
-        .take_while(|line| line.len() > 2)
-        .map(str::to_lowercase)
-        .collect()
+fn ifl_frames(list: &str) -> impl Iterator<Item = &str> {
+    list.lines().map(str::trim_end).take_while(|line| line.len() > 2)
 }
 
 /// Textures this load has already looked at, by file name, with whether they
@@ -124,21 +132,32 @@ async fn load_frames(
     directory: &str,
     name: &str,
     textures: &mut LoadedTextures,
-) -> Vec<(Handle<Image>, bool)> {
+) -> (Vec<Handle<Image>>, bool) {
     let file = name.to_lowercase();
+    let mut handles = Vec::new();
+    let mut alpha = false;
     if !file.ends_with(".ifl") {
-        return load_image(context, directory, &file, textures).await.into_iter().collect();
+        if let Some((handle, frame_alpha)) = load_image(context, directory, &file, textures).await {
+            handles.push(handle);
+            alpha = frame_alpha;
+        }
+    } else {
+        let Some(path) = sibling(context, directory, &file) else { return (handles, alpha) };
+        let Ok(list) = context.read_asset_bytes(path).await else {
+            warn!("{}: missing frame list {file}", context.path());
+            return (handles, alpha);
+        };
+        for frame in ifl_frames(&String::from_utf8_lossy(&list)) {
+            let frame = frame.to_lowercase();
+            if let Some((handle, frame_alpha)) =
+                load_image(context, directory, &frame, textures).await
+            {
+                handles.push(handle);
+                alpha |= frame_alpha;
+            }
+        }
     }
-    let Some(path) = sibling(context, directory, &file) else { return vec![] };
-    let Ok(list) = context.read_asset_bytes(path).await else {
-        warn!("{}: missing frame list {file}", context.path());
-        return vec![];
-    };
-    let mut frames = Vec::new();
-    for frame in ifl_frames(&String::from_utf8_lossy(&list)) {
-        frames.extend(load_image(context, directory, &frame, textures).await);
-    }
-    frames
+    (handles, alpha)
 }
 
 pub(super) async fn load_material(
@@ -150,16 +169,13 @@ pub(super) async fn load_material(
     record: &MaterialRecord,
 ) -> Surface {
     let selected = if index == 0 { None } else { record.texture() };
-    let mut frames = Vec::new();
-    let mut alpha = false;
-    let mut slot = 0;
-    if let Some((texture_slot, name)) = selected {
-        slot = texture_slot;
+    let (slot, frames, alpha) = if let Some((slot, name)) = selected {
+        let (frames, alpha) = load_frames(context, directory, name, textures).await;
         // Retail: a texture found only in the fourth slot carries alpha.
-        alpha = slot == 3;
-        frames = load_frames(context, directory, name, textures).await;
-        alpha |= frames.iter().any(|(_, frame_alpha)| *frame_alpha);
-    }
+        (slot, frames, alpha || slot == 3)
+    } else {
+        (0, Vec::new(), false)
+    };
     // Retail's packed shaders: slots 0-1 blend by alpha, slots 2-3 add
     // colour times alpha (glows, flares, sparks, beams; black adds nothing).
     let blend = if record.opacity < 1.0 || alpha {
@@ -173,16 +189,13 @@ pub(super) async fn load_material(
         0.0 => 0.7,
         opacity => opacity.clamp(0.0, 1.0),
     };
+    let two_sided = record.two_sided();
     let material = StandardMaterial {
         base_color: Color::srgba(1.0, 1.0, 1.0, if blend == Blend::Opaque { 1.0 } else { opacity }),
-        base_color_texture: frames.first().map(|(handle, _)| handle.clone()),
+        base_color_texture: frames.first().cloned(),
         unlit: true,
-        double_sided: record.two_sided(),
-        cull_mode: if record.two_sided() {
-            None
-        } else {
-            Some(bevy::render::render_resource::Face::Back)
-        },
+        double_sided: two_sided,
+        cull_mode: if two_sided { None } else { Some(bevy::render::render_resource::Face::Back) },
         alpha_mode: match blend {
             Blend::Opaque => AlphaMode::Opaque,
             Blend::Translucent => AlphaMode::Blend,
@@ -192,7 +205,7 @@ pub(super) async fn load_material(
     };
     let handle = context.add_labeled_asset(label, material);
     let animation = TextureFrames {
-        frames: frames.into_iter().map(|(frame, _)| frame).collect(),
+        frames,
         playback: match record.animation_mode {
             1 => Playback::PingPong,
             2 => Playback::Once,
@@ -229,7 +242,7 @@ fn ambient_sound(name: &str, sound: &AmbientSound) -> AmbientSoundModel {
     let volume = |v: i32| or(v, 127).clamp(0, 127) as f32 / 127.0;
     let seconds = |ms: i32| ms.max(0) as f32 / 1000.0;
     AmbientSoundModel {
-        name: name.into(),
+        name: name.to_uppercase(),
         path: sound_path(&sound.wave),
         position: retail_position(sound.position),
         radius: sound.radius / UNITS_PER_METRE,
@@ -289,11 +302,12 @@ fn trigger_definition(
         StateMode::Clear => Some(StateChange::Clear),
         StateMode::Toggle => Some(StateChange::Toggle),
     };
-    let recipients: Vec<&str> = item.recipients().collect();
+    let mut recipients = item.recipients().peekable();
+    let first = recipients.peek().copied();
     // The message a commit shows is the data word of the use that ran.
     let shows_message = item.flags & flag::SHOW_MESSAGE != 0;
     let using = |code: u32, slot: usize| TriggerUse {
-        action: decode_action(code, sections, item, recipients.first().copied()),
+        action: decode_action(code, sections, item, first),
         message: (shows_message && item.data[slot] >= 0).then_some(item.data[slot]),
     };
     TriggerDefinition {
@@ -306,7 +320,6 @@ fn trigger_definition(
         fallback: (item.fallback_action != 0).then(|| using(item.fallback_action, 2)),
         alternate_toggles: item.alternate_toggles,
         recipients: recipients
-            .iter()
             .filter_map(|name| index.get(&name.to_uppercase()).copied())
             .collect(),
         sound,
@@ -436,7 +449,8 @@ fn decode_action(
         action::ENABLE_DEVICES => TriggerAction::SetDevices(StateChange::Set),
         action::DISABLE_DEVICES => TriggerAction::SetDevices(StateChange::Clear),
         action::TOGGLE_DEVICES => TriggerAction::SetDevices(StateChange::Toggle),
-        action::TELEPORT => teleport_arrival(sections, item)
+        action::TELEPORT => first_recipient
+            .and_then(|name| super::links::arrival(sections, name, first > 0))
             .map_or(TriggerAction::Unsupported(code), TriggerAction::Teleport),
         action::RANDOM_TELEPORT => super::links::random_arrivals(sections, item)
             .map_or(TriggerAction::Unsupported(code), TriggerAction::RandomTeleport),
@@ -486,46 +500,37 @@ fn decode_action(
 /// with retail's baked lighting: static vertex light, the environment
 /// offset and the material's emission, plus sky light scaled by the
 /// material's ambient reflectance and the vertex's sun exposure.
-fn build_part(
+fn build_parts(
     source: &CompiledMesh,
-    material: u32,
-    emission: f32,
-    reflectance: Vec3,
+    materials: &[Surface],
     offset: Vec3,
-    sky: Vec3,
-) -> Option<(Mesh, VertexLighting)> {
-    let mut corners: HashMap<(u32, u32), u32> = HashMap::new();
-    let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
-    let mut lighting = VertexLighting { reflectance, ..default() };
-    let mut indices = vec![];
-    for polygon in source.polygons.iter().filter(|p| p.material == material) {
-        // Mirroring Z also mirrors winding; emit corners reversed so retail
-        // front faces stay front faces.
+) -> impl Iterator<Item = (u32, LitMesh)> {
+    let mut parts = std::collections::BTreeMap::<_, (LitMesh, HashMap<(u32, u32), u32>)>::new();
+    for polygon in &source.polygons {
+        let loaded = &materials[polygon.material as usize];
+        let (part, corners) = parts.entry(polygon.material).or_insert_with(|| {
+            let mut part = LitMesh::default();
+            part.light.reflectance = loaded.ambient;
+            (part, HashMap::new())
+        });
+        // Mirroring Z reverses winding.
         for corner in [0, 2, 1] {
             let (vertex, uv) = (polygon.vertices[corner], polygon.uvs[corner]);
-            let index = *corners.entry((vertex, uv)).or_insert_with(|| {
+            part.indices.push(*corners.entry((vertex, uv)).or_insert_with(|| {
                 let v = vertex as usize;
-                positions.push(retail_position(source.positions[v]).to_array());
-                normals.push(retail_direction(source.normals[v]).to_array());
-                uvs.push(source.uvs[uv as usize]);
-                lighting.sun.push(source.sunlight.as_ref().map_or(1.0, |sun| sun[v]));
-                lighting.fixed.push(Vec3::from(source.vertex_light[v]) + offset + emission);
-                positions.len() as u32 - 1
-            });
-            indices.push(index);
+                let index = part.positions.len() as u32;
+                part.positions.push(retail_position(source.positions[v]).to_array());
+                part.normals.push(retail_direction(source.normals[v]).to_array());
+                part.uvs.push(source.uvs[uv as usize]);
+                part.light.sun.push(source.sunlight.as_ref().map_or(1.0, |sun| sun[v]));
+                part.light
+                    .fixed
+                    .push(Vec3::from(source.vertex_light[v]) + offset + loaded.emission);
+                index
+            }));
         }
     }
-    if indices.is_empty() {
-        return None;
-    }
-    // Kept in the main world too, so the colours can be redone.
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, lighting.colours(sky));
-    mesh.insert_indices(Indices::U32(indices));
-    Some((mesh, lighting))
+    parts.into_iter().map(|(material, (part, _))| (material, part))
 }
 
 /// A retail mesh record becomes one labeled mesh per used material.
@@ -537,20 +542,23 @@ pub(super) async fn record_parts(
     lighting: Option<&PropLighting>,
     playback: Option<Playback>,
 ) -> Vec<LevelPart> {
-    let mut surfaces = Vec::new();
+    let mut surfaces = Vec::with_capacity(record.materials.len());
     for (index, material) in record.materials.iter().enumerate() {
         let label = format!("{prefix}material/{index}");
         let mut surface = load_material(context, label, "bitmaps", textures, index, material).await;
         if let Some(playback) = playback {
             surface.animation.playback = playback;
         }
-        surfaces.push(surface);
+        surfaces.push(Some(surface));
     }
-    record_meshes(record, lighting, |i| surfaces[i].emission)
+    let meshes = record_meshes(record, lighting, |i| {
+        surfaces[i].as_ref().expect("a material record").emission
+    });
+    meshes
         .into_iter()
         .map(|(material, mesh, lighting)| LevelPart {
             mesh: context.add_labeled_asset(format!("{prefix}mesh/{material}"), mesh),
-            surface: surfaces[material].clone(),
+            surface: surfaces[material].take().expect("one mesh per material"),
             lighting,
         })
         .collect()
@@ -608,18 +616,15 @@ impl AssetLoader for PvlLoader {
 
         let mut parts = Vec::new();
         for (mesh_index, mesh) in geometry.meshes.iter().enumerate() {
-            let mut used: Vec<u32> = mesh.polygons.iter().map(|p| p.material).collect();
-            used.sort_unstable();
-            used.dedup();
-            for material in used {
-                let loaded = &materials[material as usize];
-                if let Some((part, lighting)) =
-                    build_part(mesh, material, loaded.emission, loaded.ambient, offset, ambient)
-                {
-                    let handle =
-                        context.add_labeled_asset(format!("mesh/{mesh_index}/{material}"), part);
-                    parts.push(LevelPart { mesh: handle, surface: loaded.clone(), lighting });
-                }
+            for (material, part) in build_parts(mesh, &materials, offset) {
+                let (part, lighting) = part.finish(Some(ambient));
+                let handle =
+                    context.add_labeled_asset(format!("mesh/{mesh_index}/{material}"), part);
+                parts.push(LevelPart {
+                    mesh: handle,
+                    surface: materials[material as usize].clone(),
+                    lighting,
+                });
             }
         }
         let level_lighting = level_lighting(&sections.lights, sections.environment_offset);
@@ -684,20 +689,17 @@ impl AssetLoader for PvlDefinitionLoader {
         let sections = read_sections(&mut Bytes::new(&data[compiled_level_end(&data)?..]))?;
         let level_path = context.path().path().to_string_lossy();
         let level_index =
-            crate::content::levels::LEVELS.iter().position(|level| level.path() == level_path);
+            crate::content::levels::LevelInfo::at_path(&level_path).map(|(index, _)| index);
         let filter_path = AssetPath::from("retail://data/automap/mapfilters.txt");
         // Retail draws every layer when the filter file is missing
         // (`AutomapScreen.cpp`).
-        let filters = match context.read_asset_bytes(filter_path).await {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(bevy::asset::ReadAssetBytesError::AssetReaderError(
-                bevy::asset::io::AssetReaderError::NotFound(_),
-            )) => String::new(),
-            Err(error) => return Err(error.into()),
-        };
-        let map_layers =
-            super::automap::layer_heights(&sections.clip_planes, &filters, level_index)
-                .map_err(|e| LoadError::Invalid(format!("invalid automap layers: {e}")))?;
+        let filters = optional_file(context, filter_path).await?.unwrap_or_default();
+        let map_layers = super::automap::layer_heights(
+            &sections.clip_planes,
+            &String::from_utf8_lossy(&filters),
+            level_index,
+        )
+        .map_err(|e| LoadError::Invalid(format!("invalid automap layers: {e}")))?;
         // Collision comes from the level's octree file, not render polygons.
         let stem =
             context.path().path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -709,15 +711,10 @@ impl AssetLoader for PvlDefinitionLoader {
 
         // Who stands where and what lies about; levels without a state file
         // are empty, but one that cannot be read fails the level.
-        let state = match sibling(context, ".", &format!("{stem}.sts")) {
-            Some(path) => match context.read_asset_bytes(path).await {
-                Ok(state) => Some(state),
-                Err(bevy::asset::ReadAssetBytesError::AssetReaderError(
-                    bevy::asset::io::AssetReaderError::NotFound(_),
-                )) => None,
-                Err(error) => return Err(error.into()),
-            },
-            None => None,
+        let state = if let Some(path) = sibling(context, ".", &format!("{stem}.sts")) {
+            optional_file(context, path).await?
+        } else {
+            None
         };
         let Population { monsters, items, locks, mut encounters } = state
             .map(|state| read_state(&state, level_index.is_some()))
@@ -778,7 +775,7 @@ impl AssetLoader for PvlDefinitionLoader {
                     && let Some(path) = sibling(context, "bitmaps", file)
                     && let Ok(bytes) = context.read_asset_bytes(path).await
                 {
-                    ifl_frames(&String::from_utf8_lossy(&bytes)).len()
+                    ifl_frames(&String::from_utf8_lossy(&bytes)).count()
                 } else {
                     0
                 };
@@ -960,12 +957,12 @@ mod tests {
             unreachable!()
         };
         item.recipients = "same".into();
-        let ordinary = teleport_arrival(&sections, &item).unwrap();
+        let ordinary = super::super::links::teleport_arrival(&sections, &item).unwrap();
         assert!(matches!(ordinary, crate::content::level::Arrival::Here { eye, .. }
             if eye == retail_position([123.0, 456.0, 789.0])));
         assert_eq!(super::super::links::random_arrivals(&sections, &item), Some(vec![ordinary]));
         item.recipients = "not-a-destination".into();
-        assert!(teleport_arrival(&sections, &item).is_none());
+        assert!(super::super::links::teleport_arrival(&sections, &item).is_none());
         assert!(
             matches!(&sections.trigger("same").unwrap().kind, TriggerKind::Item(item) if item.initial_action == 2)
         );
@@ -974,7 +971,7 @@ mod tests {
     #[test]
     fn frame_lists_end_at_the_first_short_line() {
         let list = "Candle-0000.tga\r\nCandle-0001.tga\r\n\r\nignored.tga\r\n";
-        assert_eq!(ifl_frames(list), ["candle-0000.tga", "candle-0001.tga"]);
+        assert!(ifl_frames(list).eq(["Candle-0000.tga", "Candle-0001.tga"]));
     }
 
     /// Every retail container names an existing loot table but two, which

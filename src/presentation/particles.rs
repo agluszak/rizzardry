@@ -19,7 +19,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use rand::Rng;
-use std::time::Duration;
+use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
 
 /// An emitter's births so far this visit (retail `emission_count`,
 /// `last_emission_tick`).
@@ -54,8 +54,7 @@ pub(super) fn plugin(app: &mut App) {
             move_particles,
             // Settled before a departing level is set aside.
             emit_particles.before(crate::game::GameplaySet::LevelActivation),
-            attach_sprites,
-            animate_particles,
+            sync_sprites,
         )
             .chain(),
     );
@@ -77,14 +76,16 @@ fn emitter_pose(config: &ParticleConfig, eye: Option<Vec3>) -> Transform {
     transform
 }
 
-fn inside(bounds: &ParticleBounds, point: Vec3, transform: Transform) -> bool {
-    let local = transform.rotation.inverse() * (point - transform.translation);
+fn inside(bounds: &ParticleBounds, point: Vec3, pose: (Vec3, Quat)) -> bool {
+    let (origin, inverse) = pose;
+    let local = || inverse * (point - origin);
     match bounds {
         ParticleBounds::None => true,
         ParticleBounds::Box { minimum, maximum } => {
+            let local = local();
             local.cmpge(*minimum).all() && local.cmple(*maximum).all()
         }
-        ParticleBounds::Sphere { centre, radius } => local.distance(*centre) <= *radius,
+        ParticleBounds::Sphere { centre, radius } => local().distance(*centre) <= *radius,
     }
 }
 
@@ -107,23 +108,43 @@ fn move_particles(
     mut commands: Commands,
 ) {
     let eye = party.map(|party| PartyBody::eye(*party));
-    for (entity, emitter, mut particle, mut transform) in &mut particles {
-        let Ok((owner, emitter)) = emitters.get(emitter.parent()) else { continue };
-        let Some(config) = config(&definitions, owner, emitter) else {
+    let now = time.elapsed();
+    let mut resolved = bevy::ecs::entity::EntityHashMap::default();
+    for (entity, parent, mut particle, mut transform) in &mut particles {
+        let Some((definition, bounds_pose)) =
+            resolved.entry(parent.parent()).or_insert_with(|| {
+                let (owner, emitter) = emitters.get(parent.parent()).ok()?;
+                Some((config(&definitions, owner, emitter), None))
+            })
+        else {
+            continue;
+        };
+        let Some(config) = *definition else {
             commands.entity(entity).despawn();
             continue;
         };
-        let age = time.elapsed() - particle.born;
+        let age = now - particle.born;
         if expired(&config.lifetime, age) {
             commands.entity(entity).despawn();
             continue;
         }
-        let elapsed = (time.elapsed() - particle.integrated).as_secs_f32();
-        particle.integrated = time.elapsed();
-        particle.velocity += config.acceleration * elapsed;
+        let elapsed = (now - particle.integrated).as_secs_f32();
+        if elapsed != 0.0 {
+            particle.integrated = now;
+            particle.velocity += config.acceleration * elapsed;
+        }
         let next = transform.translation + particle.velocity * elapsed;
         let blocked = config.stops_at_scenery && !obstacles.clear(transform.translation, next);
-        if blocked || !inside(&config.bounds, next, emitter_pose(config, eye)) {
+        let unbounded = matches!(config.bounds, ParticleBounds::None);
+        if blocked
+            || (!unbounded && {
+                let pose = bounds_pose.get_or_insert_with(|| {
+                    let pose = emitter_pose(config, eye);
+                    (pose.translation, pose.rotation.inverse())
+                });
+                !inside(&config.bounds, next, *pose)
+            })
+        {
             commands.entity(entity).despawn();
         } else if transform.translation != next {
             transform.translation = next;
@@ -165,16 +186,12 @@ fn emit_particles(
         if elapsed.is_zero() || elapsed < config.interval {
             continue;
         }
-        let transform = emitter_pose(config, eye);
+        let mut pose = None;
         let due = match config.emission {
             ParticleEmission::Single => 1,
             _ => ((elapsed.as_nanos() - 1) / config.interval.as_nanos().max(1)) as u64,
         };
-        let mut existing: Vec<_> = produced
-            .into_iter()
-            .flat_map(|p| p.iter())
-            .filter_map(|e| particles.get(e).ok().map(|p| (p.born, e)))
-            .collect();
+        let mut occupied = None;
         for _ in 0..due {
             // A spent limit stops births (retail `ActivateParticle`).
             if spent(&emission) {
@@ -190,18 +207,27 @@ fn emit_particles(
                 emission.emitted += 1;
                 continue;
             }
-            if existing.len() >= config.capacity as usize {
-                if !config.replace_when_full || existing.is_empty() {
+            let (count, oldest) = occupied.get_or_insert_with(|| {
+                let existing =
+                    produced.into_iter().flat_map(|children| children.iter()).filter_map(
+                        |entity| particles.get(entity).ok().map(|p| Reverse((p.born, entity))),
+                    );
+                if config.replace_when_full {
+                    let oldest: BinaryHeap<_> = existing.collect();
+                    (oldest.len(), Some(oldest))
+                } else {
+                    (existing.count(), None)
+                }
+            });
+            if *count >= config.capacity as usize {
+                let Some(Reverse((_, victim))) = oldest.as_mut().and_then(BinaryHeap::pop) else {
                     emission.last = Some(now);
                     break;
-                }
-                let (index, _) = existing
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, (born, entity))| (*born, *entity))
-                    .unwrap();
-                commands.entity(existing.swap_remove(index).1).despawn();
+                };
+                commands.entity(victim).despawn();
+                *count -= 1;
             }
+            let transform = pose.get_or_insert_with(|| emitter_pose(config, eye));
             let rng = &mut rng.0;
             let mut velocity = match config.direction {
                 ParticleDirection::Stationary => Vec3::ZERO,
@@ -253,7 +279,10 @@ fn emit_particles(
                 ))
                 .id();
             emission.emitted += 1;
-            existing.push((born, particle));
+            *count += 1;
+            if let Some(oldest) = oldest {
+                oldest.push(Reverse((born, particle)));
+            }
         }
         // The final birth spends it in the same update (retail
         // `SubmitToRenderer` checks right after `Update`).
@@ -262,71 +291,43 @@ fn emit_particles(
         }
     }
 }
-fn attach_sprites(
-    levels: Query<&LevelAppearance>,
-    geometry: Res<Assets<LevelGeometry>>,
-    emitters: Query<(&LevelOwned, &Emitter)>,
-    particles: Query<(Entity, &ChildOf, Option<&Children>), With<Particle>>,
-    sprites: Query<(), With<ParticleSprite>>,
-    mesh: Res<ParticleMesh>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut commands: Commands,
-) {
-    for (entity, parent, children) in &particles {
-        if children.is_some_and(|children| children.iter().any(|child| sprites.contains(child))) {
-            continue;
-        }
-        let Ok((owner, emitter)) = emitters.get(parent.parent()) else { continue };
-        let Some(surface) = levels
-            .get(owner.0)
-            .ok()
-            .and_then(|level| geometry.get(&level.0))
-            .and_then(|level| level.particles.get(emitter.definition()))
-        else {
-            continue;
-        };
-        let Some(mut material) = materials.get(&surface.material).cloned() else { continue };
-        material.cull_mode = None;
-        if material.alpha_mode == AlphaMode::Opaque {
-            material.alpha_mode = AlphaMode::Blend;
-        }
-        let material = materials.add(material);
-        commands.spawn((
-            ParticleSprite,
-            FaceCamera,
-            Mesh3d(mesh.0.clone()),
-            MeshMaterial3d(material),
-            Transform::default(),
-            ChildOf(entity),
-        ));
-    }
-}
-fn animate_particles(
+/// A sprite is a particle's child because billboarding, flutter and size
+/// must not change its physical path. Use the same render asset for its
+/// initialization and all later updates, without a second hierarchy scan.
+fn sync_sprites(
     time: Res<Time<Virtual>>,
     geometry: Res<Assets<LevelGeometry>>,
     levels: Query<&LevelAppearance>,
     definitions: PlayedLevel,
     emitters: Query<(&LevelOwned, &Emitter)>,
-    particles: Query<(&ChildOf, &Particle)>,
-    mut sprites: Query<
-        (&ChildOf, &MeshMaterial3d<StandardMaterial>, &mut Transform),
-        With<ParticleSprite>,
-    >,
+    particles: Query<(Entity, &ChildOf, &Particle, Option<&Children>)>,
+    mut sprites: Query<(&MeshMaterial3d<StandardMaterial>, &mut Transform), With<ParticleSprite>>,
+    mesh: Res<ParticleMesh>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
 ) {
-    for (parent, material, mut transform) in &mut sprites {
-        let Ok((emitter, particle)) = particles.get(parent.parent()) else { continue };
-        let Ok((parent, emitter)) = emitters.get(emitter.parent()) else { continue };
-        let Some(visual) = levels
-            .get(parent.0)
-            .ok()
-            .and_then(|appearance| geometry.get(&appearance.0))
-            .and_then(|level| level.particles.get(emitter.definition()))
-        else {
-            continue;
-        };
-        let Some(config) = config(&definitions, parent, emitter) else { continue };
-        let age = time.elapsed() - particle.born;
+    let now = time.elapsed();
+    let mut emitters_visuals = bevy::ecs::entity::EntityHashMap::default();
+    for (entity, parent, particle, children) in &particles {
+        let inputs = emitters_visuals.entry(parent.parent()).or_insert_with(|| {
+            let (owner, emitter) = emitters.get(parent.parent()).ok()?;
+            let level = geometry.get(&levels.get(owner.0).ok()?.0)?;
+            let visual = level.particles.get(emitter.definition())?;
+            let config = config(&definitions, owner, emitter)?;
+            let alpha = materials.get(&visual.material).map_or(1.0, |base| base.base_color.alpha());
+            let flutter = config.flutter.and_then(|(amplitude, period)| {
+                if period.is_zero() {
+                    return None;
+                }
+                let period = period.as_secs_f32();
+                let phase = (now.as_secs_f32() % period) / period * std::f32::consts::TAU;
+                Some((amplitude, phase.sin()))
+            });
+            Some((visual, config, alpha, flutter, Vec3::splat(config.size)))
+        });
+        let Some((visual, config, alpha, flutter, scale)) = *inputs else { continue };
+        let sprite = children.into_iter().flatten().copied().find(|&child| sprites.contains(child));
+        let age = now - particle.born;
         let fade = if age.is_zero() {
             1.0
         } else {
@@ -339,33 +340,48 @@ fn animate_particles(
         };
         let frame = visual.animation.frame_at(age.as_secs_f32());
         let texture = visual.animation.frames.get(frame);
-        let alpha =
-            materials.get(&visual.material).map_or(1.0, |base| base.base_color.alpha()) * fade;
-        if let Some(current) = materials.get(&material.0)
-            && (current.base_color.alpha() != alpha
-                || texture.is_some_and(|t| current.base_color_texture.as_ref() != Some(t)))
-            && let Some(mut current) = materials.get_mut(&material.0)
-        {
-            current.base_color.set_alpha(alpha);
-            if let Some(texture) = texture {
-                current.base_color_texture = Some(texture.clone());
-            }
-        }
-        let mut flutter = Vec3::ZERO;
-        if let Some((amplitude, period)) = config.flutter
-            && !period.is_zero()
+        let alpha = alpha * fade;
+        let mut offset = Vec3::ZERO;
+        if let Some((amplitude, sin)) = flutter
             && particle.velocity.y < 0.0
         {
-            let phase = (time.elapsed().as_secs_f32() % period.as_secs_f32())
-                / period.as_secs_f32()
-                * std::f32::consts::TAU;
-            let amount = particle.velocity.y.max(-2.0) * -0.001 * amplitude * phase.sin();
-            flutter = Quat::from_rotation_y(particle.flutter_angle) * Vec3::new(amount, 0.0, 0.0);
+            let amount = particle.velocity.y.max(-2.0) * -0.001 * amplitude * sin;
+            offset = Quat::from_rotation_y(particle.flutter_angle) * Vec3::new(amount, 0.0, 0.0);
         }
-        let scale = Vec3::splat(config.size);
-        if transform.translation != flutter || transform.scale != scale {
-            transform.translation = flutter;
-            transform.scale = scale;
+        let paint = |material: &mut StandardMaterial| {
+            material.base_color.set_alpha(alpha);
+            if let Some(texture) = texture {
+                material.base_color_texture = Some(texture.clone());
+            }
+        };
+        if let Some(sprite) = sprite {
+            let Ok((material, mut transform)) = sprites.get_mut(sprite) else { continue };
+            if transform.translation != offset || transform.scale != scale {
+                transform.translation = offset;
+                transform.scale = scale;
+            }
+            if materials.get(&material.0).is_some_and(|current| {
+                current.base_color.alpha() != alpha
+                    || texture.is_some_and(|t| current.base_color_texture.as_ref() != Some(t))
+            }) && let Some(mut current) = materials.get_mut(&material.0)
+            {
+                paint(&mut current);
+            }
+        } else {
+            let Some(mut material) = materials.get(&visual.material).cloned() else { continue };
+            material.cull_mode = None;
+            if material.alpha_mode == AlphaMode::Opaque {
+                material.alpha_mode = AlphaMode::Blend;
+            }
+            paint(&mut material);
+            commands.spawn((
+                ParticleSprite,
+                FaceCamera,
+                Mesh3d(mesh.0.clone()),
+                MeshMaterial3d(materials.add(material)),
+                Transform::from_translation(offset).with_scale(scale),
+                ChildOf(entity),
+            ));
         }
     }
 }

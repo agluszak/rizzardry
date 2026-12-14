@@ -10,10 +10,10 @@
 use bevy::prelude::*;
 
 use super::means::Means;
-use super::{Cast, MagicNews, Practice, Recast, Refused};
+use super::{Cast, FollowUp, MagicNews, Refused};
 use crate::content::characters::Realm;
 use crate::content::items::UseType;
-use crate::content::spells::{Anchor, ComesFrom, PowerChoice, SpellId, Strays, Targeting};
+use crate::content::spells::{Anchor, ComesFrom, SpellId, Strays, Targeting};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::data::Catalogs;
 use crate::game::hits::Deed;
@@ -29,20 +29,20 @@ use crate::game::magic::reach::{Aim, blast_radius, flight};
 use crate::game::magic::{Outcome, power};
 use crate::game::party::roster::PartyMember;
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::{Allegiances, Provocation};
+use crate::game::world::hostility::{Provocation, Sides, StandingBody};
 use crate::game::world::level::InPlay;
 use crate::game::world::triggers::LevelState;
 
 /// A spell is cast, and what comes of it happens: it is refused and nothing
 /// is spent; or it is aimed, its power settled, the one it is against
 /// provoked, rolled, paid for, and, unless it fizzled, let go as a deed.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn cast(
     cast: On<Cast>,
     spells: SpellSources,
     means: Means,
     reaching: Reaching,
-    (standings, levels): (Query<Allegiances>, Query<CastingLevel>),
+    sides: Sides,
+    (standings, levels): (Query<StandingBody>, Query<CastingLevel>),
     casters: Query<(
         &Conditions,
         Has<PartyMember>,
@@ -56,7 +56,7 @@ pub fn cast(
     mut commands: Commands,
 ) {
     let Cast { caster, choice, again } = *cast;
-    let Some(spell) = spells.spell(choice.castable) else {
+    let Some((spell, item_def)) = spells.resolve(choice.castable) else {
         commands.trigger(Refused { caster, refusal: Refusal::NoItem });
         return;
     };
@@ -70,53 +70,66 @@ pub fn cast(
     let refuse = |commands: &mut Commands, refusal| commands.trigger(Refused { caster, refusal });
 
     // Section 2: whether it may be cast.
-    if let Some(refusal) = means.refusal(caster, choice, spell) {
-        return refuse(&mut commands, refusal);
-    }
+    let row = crate::game::hits::definitions::row(spell);
+    let context = means.context();
+    let maximum = match means.allowed(caster, choice, (spell, row.is_some()), context, item_def) {
+        Ok(maximum) => maximum,
+        Err(refusal) => return refuse(&mut commands, refusal),
+    };
     if let Some(working) = spell.facts.working {
         let id = spell.id;
         let reach = spell.reach.metres();
         commands.queue(move |world: &mut World| {
-            super::utility(world, caster, choice, id, reach, working)
+            super::utility(world, caster, choice, (id, working, reach), maximum)
         });
         return;
     }
     // In a fight a potion or food is taken by its user: it is at them.
-    let by_user = means.item(choice.castable).is_some_and(|casts| {
-        matches!(casts.use_type, UseType::Potion | UseType::Food)
-            && means.context() == UseContext::Combat
+    let item_def = item_def.map(|(definition, ..)| definition);
+    let by_user = item_def.is_some_and(|casts| {
+        matches!(casts.use_type, UseType::Potion | UseType::Food) && context == UseContext::Combat
     });
     let kind = if by_user { Targeting::Caster } else { spell.targeting };
     let aiming = kind.aiming();
-    let side = standings.get(caster).map(|standing| standing.stance()).ok();
-    let extent = |power| Extent { reach: spell.reach.metres(), radius: blast_radius(spell, power) };
-
-    // Section 5: what it is aimed about; none is no target.
+    let side = standings.get(caster).map(|standing| standing.stance(&sides)).ok();
     let reach = spell.reach.metres();
+    let here = reaching.place(caster);
+    let at_caster = About { body: Some(caster), spot: here.feet };
+    let against = Against::of(aiming.against, side);
+    let mut reached = None;
+    // Section 5: what it is aimed about; none is no target.
     let about = match aiming.anchor {
-        Anchor::Caster => Some(reaching.about(caster)),
-        Anchor::Friend => reaching.friend(caster, choice.aim, reach).map(|b| reaching.about(b)),
-        Anchor::Foe => reaching.foe(caster, choice.aim, reach).map(|b| reaching.about(b)),
+        Anchor::Caster => Some(at_caster),
+        Anchor::Friend => reaching.friend(caster, &here, choice.aim, reach),
+        Anchor::Foe => reaching.foe(caster, &here, choice.aim, reach),
         Anchor::AnyFoe => {
-            let reached = Area::Reached { reach };
-            let any = !reaching.takes(reached, Some(caster), Against::FoesOf).is_empty();
-            any.then(|| reaching.about(caster))
+            let targets = reaching.takes(Area::Reached { reach }, Some(caster), Against::FoesOf);
+            if targets.is_empty() {
+                None
+            } else {
+                if aiming.shape == crate::content::spells::Shape::Reached
+                    && against == Against::FoesOf
+                {
+                    reached = Some(targets);
+                }
+                Some(at_caster)
+            }
         }
         Anchor::Unaimed => return refuse(&mut commands, Refusal::Unsupported),
     };
     let Some(mut about) = about else { return refuse(&mut commands, Refusal::NoTarget) };
 
     // Section 3: its power.
-    let powered = match means.power(caster, choice, spell, &mut rng) {
+    let powered = match means.power(caster, choice, (spell, item_def), (maximum, row), &mut rng) {
         Ok(powered) => powered,
-        Err(bad) => return means.bad_performance(caster, choice, bad, &mut commands),
+        Err(bad) => return means.bad_performance(caster, bad, &mut commands),
     };
-    let power = powered.power;
-    let extent = extent(power);
+    let power = powered.strength.power;
+    let extent = Extent { reach, radius: blast_radius(spell, power) };
 
     // Section 5: whom its shape takes in about it, its power known.
-    let against = Against::of(aiming.against, side);
-    let mut victims = reaching.shaped(aiming.shape, about, caster, extent, against);
+    let mut victims =
+        reached.unwrap_or_else(|| reaching.shaped(aiming.shape, about, caster, extent, against));
 
     // Section 7: a member's spell against enemies provokes whom it reaches,
     // whatever the roll (retail `MakeTargetGroupHostile`); one going again
@@ -155,9 +168,7 @@ pub fn cast(
         _ if !strays => None,
         Strays::Nowhere => None,
         Strays::Body => reaching.another(caster, &mut rng).map(|body| reaching.about(body)),
-        Strays::Spot => {
-            Some(About::spot(reaching.scatter(&mut rng, reaching.place(caster).feet, reach)))
-        }
+        Strays::Spot => Some(About::spot(reaching.scatter(&mut rng, here.feet, reach))),
     };
     if let Some(astray) = astray {
         news.write(MagicNews::Astray { caster });
@@ -170,19 +181,18 @@ pub fn cast(
     let backfired = came == Outcome::Backfired;
     if backfired {
         let falls_on = Against::of(aiming.falls_on, side);
-        victims = reaching.shaped(aiming.falls, reaching.about(caster), caster, extent, falls_on);
+        victims = reaching.shaped(aiming.falls, at_caster, caster, extent, falls_on);
     }
-    let here = reaching.place(caster);
     let spot = about.spot;
 
     // Section 7: it is paid for, whatever the roll.
+    let learned = matches!(choice.castable, super::Source::Learned(_));
     news.write(MagicNews::Done(means.pay_and_report(
-        (caster, choice, spell),
+        (caster, choice.castable, item_def, spell),
         (power, came),
         &mut rng,
         &mut commands,
     )));
-    let learned = matches!(choice.castable, super::Source::Learned(_));
     let item = choice.castable.item();
     let spend = |commands: &mut Commands| {
         if let Some(item) = item {
@@ -206,7 +216,13 @@ pub fn cast(
         _ => caster,
     };
     let at_spot = matches!(aiming.from, ComesFrom::Spot | ComesFrom::SpotToSpot);
-    let from = if backfired && at_spot { spot } else { reaching.place(owner).eye };
+    let from = if backfired && at_spot {
+        spot
+    } else if owner == caster {
+        here.eye
+    } else {
+        reaching.place(owner).eye
+    };
     let aim = if at_spot { Aim::Point(spot) } else { choice.aim };
     let to = (aiming.from == ComesFrom::SpotToSpot).then_some(spot);
     let strength = match backfired {
@@ -216,7 +232,7 @@ pub fn cast(
         }
         false => powered.strength,
     };
-    let Some(row) = crate::game::hits::definitions::row(spell) else {
+    let Some(row) = row else {
         spend(&mut commands);
         return;
     };
@@ -227,21 +243,33 @@ pub fn cast(
         true => (Rows::Backfire(spell.id), row.leeches),
         false => (Rows::Spell(spell.id), row.leeches),
     };
-    let flies = spell.missile.is_some() && !backfired && !victims.is_empty();
+    let flies = spell.missile.is_some() && !backfired;
     let arrivals = victims.into_iter().map(|victim| {
-        let to = to.unwrap_or_else(|| reaching.place(victim).feet);
-        (victim, flies.then(|| flight(here.eye, to)))
+        (victim, flies.then(|| flight(here.eye, to.unwrap_or_else(|| reaching.place(victim).feet))))
     });
     let strike = Strike::new(rows, strength, Some(caster));
-    let practice = means.practice(caster, choice, spell, power);
-    let recasts =
-        learned && choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
-    let owner_side = standings.get(owner).ok().map(|standing| standing.stance());
+    let practice = means.practice(caster, item_def, spell, power);
     let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
-    let against = Against::opposing(owner_side, backfired);
-    let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
+    let bursts = Bursts::of(
+        spell,
+        strength,
+        Some(owner),
+        figure,
+        || {
+            let owner_side = if owner == caster {
+                side
+            } else {
+                standings.get(owner).ok().map(|standing| standing.stance(&sides))
+            };
+            Against::opposing(owner_side, backfired)
+        },
+        &content,
+    );
     let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { from, aim });
-    let mut deed = commands.spawn((LetGo, Practice { caster, skills: practice, sure: flies }));
+    let mut deed = commands.spawn((
+        LetGo,
+        FollowUp { skills: practice, repeat: choice.repeats(spell).then_some(choice) },
+    ));
     if let Some(bursts) = bursts {
         deed.insert(bursts);
     }
@@ -250,9 +278,6 @@ pub fn cast(
     }
     if let Some(gives) = leeches {
         deed.insert(Leech { caster: owner, gives });
-    }
-    if recasts {
-        deed.insert(Recast { caster, choice, watches_stamina: row.watches_stamina });
     }
     // It lands as it is made: what follows it is beside it first. The item is
     // spent after it is let go, so that the last use is told by name.

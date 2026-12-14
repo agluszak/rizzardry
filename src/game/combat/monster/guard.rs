@@ -8,12 +8,12 @@ use super::aim::Views;
 use super::conduct::Conduct;
 use crate::content::characters::{Attribute, Trait};
 use crate::game::actors::arm::Arms;
-use crate::game::actors::{Attributes, CanGuard, Level, Traits};
+use crate::game::actors::{Attributes, Level, Traits};
 use crate::game::characters::{Condition, Conditions, Vitals};
 use crate::game::combat::action::{Attempt, Fights};
 use crate::game::rng::GameRng;
 use crate::game::world::hostility::Stance;
-use crate::game::world::population::Temper;
+use crate::game::world::population::Monster;
 
 /// One with no attack, or one blind (and not fighting blind) with nothing in
 /// reach, withdraws. One with someone in reach of the party may guard, or
@@ -23,18 +23,17 @@ use crate::game::world::population::Temper;
 /// under 40 percent of their health); failing that, a wary kind holds back.
 /// Otherwise it strikes.
 #[derive(bevy::ecs::system::SystemParam)]
-#[allow(clippy::type_complexity)]
-pub(super) struct Guards<'w, 's> {
+pub(in crate::game::combat) struct Guards<'w, 's> {
     monsters: Query<
         'w,
         's,
         (
-            (&'static Temper, &'static Attributes, &'static Conditions, &'static Level),
-            (&'static Arms, &'static Traits, Has<CanGuard>),
+            (&'static Monster, &'static Attributes, &'static Conditions, &'static Level),
+            (&'static Arms, &'static Traits, &'static Vitals),
         ),
     >,
     fellows: Query<'w, 's, (&'static Vitals, &'static Level)>,
-    places: crate::game::actors::Places<'w, 's>,
+    content: Res<'w, crate::game::data::Catalogs>,
 }
 
 impl Guards<'_, '_> {
@@ -45,32 +44,37 @@ impl Guards<'_, '_> {
         viewed: &Views,
         rng: &mut GameRng,
     ) -> Result<Attempt> {
-        let ((temper, a, conditions, level), (reach, traits, can_guard)) =
-            self.monsters.get(monster)?;
+        let ((body, a, conditions, level), (reach, traits, vitals)) = self.monsters.get(monster)?;
         let blind = conditions.has(Condition::Blind) && !traits.has(Trait::EffectiveWhileBlind);
-        if reach.longest().is_none() || (blind && !reach.reaches(gap)) {
-            return Ok(Attempt::Retreat(Conduct::Withdraw));
-        }
+        let Some(longest) = reach.longest() else { return Ok(Attempt::Retreat(Conduct::Withdraw)) };
         let strikes = |waits| Attempt::Strike(Fights { waits, berserk: false });
-        if !reach.reaches(gap) {
-            return Ok(strikes(false));
+        if !matches!(
+            gap.partial_cmp(&longest.metres()),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            return Ok(if blind { Attempt::Retreat(Conduct::Withdraw) } else { strikes(false) });
         }
-        let temper = &temper.0;
+        let temper = &self.content.species[body.species].temper;
         let intelligence = a[Attribute::Intelligence];
         let wards: Vec<Entity> = match reach.guard_reach() {
-            Some(guards) if temper.bodyguard && can_guard && rng.below(100) < intelligence => {
+            Some(guards)
+                if temper.bodyguard
+                    && !vitals.is_dead()
+                    && conditions.below(Condition::Blind)
+                    && rng.below(100) < intelligence =>
+            {
                 viewed
                     .iter()
                     .filter(|view| view.body != monster && view.stance == Stance::Friendly)
-                    .map(|view| view.body)
-                    .filter(|&other| {
-                        self.fellows.get(other).is_ok_and(|(vitals, theirs_level)| {
+                    .filter(|view| {
+                        self.fellows.get(view.body).is_ok_and(|(vitals, theirs_level)| {
                             let health = vitals.health;
-                            self.places.gap(monster, other) <= guards.metres()
+                            view.gap <= guards.metres()
                                 && theirs_level > level
                                 && health.current * 100 / health.max.max(1) < 40
                         })
                     })
+                    .map(|view| view.body)
                     .collect()
             }
             _ => Vec::new(),

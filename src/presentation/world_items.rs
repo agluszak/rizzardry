@@ -15,9 +15,7 @@ const TURN_PER_SECOND: f32 = std::f32::consts::PI / 16.0 / 0.05;
 
 /// The shown model of a lying item.
 #[derive(Component, Debug)]
-pub struct ItemShown {
-    model: Handle<ItemModel>,
-}
+pub struct ItemShown(Handle<ItemModel>);
 
 /// Start loading each visible item's model; a model that fails to load
 /// shows retail's question mark.
@@ -25,15 +23,13 @@ pub fn show_world_items(
     mut commands: Commands,
     lying: Query<(Entity, Option<&ItemShown>), (With<Lying>, Without<Hidden>)>,
     items: Items,
-    content: If<Res<crate::game::data::Catalogs>>,
+    _content: If<Res<crate::game::data::Catalogs>>,
     assets: Res<AssetServer>,
 ) {
-    let catalog = &content.items;
     for (entity, shown) in &lying {
-        let Some(id) = items.id(entity) else { continue };
         let model = match shown {
-            None => Some(catalog[id].model.as_str()),
-            Some(shown) if assets.get_load_state(&shown.model).is_some_and(|s| s.is_failed()) => {
+            None => items.definition(entity).map(|d| d.model.as_str()),
+            Some(shown) if assets.get_load_state(&shown.0).is_some_and(|s| s.is_failed()) => {
                 Some("data/items3d/questionmark.itm")
             }
             Some(_) => None,
@@ -41,21 +37,21 @@ pub fn show_world_items(
         if let Some(model) = model {
             commands
                 .entity(entity)
-                .insert(ItemShown { model: assets.load(crate::content::paths::retail(model)) });
+                .insert(ItemShown(assets.load(crate::content::paths::retail(model))));
         }
     }
 }
 
 /// An item taken up, or thrown into hiding, is no longer shown in the world:
 /// its model and its light go.
-pub fn hide_taken_items(
+pub(super) fn hide_taken_items(
     taken: On<Remove<Lying>>,
-    visuals: Query<Entity, With<ItemVisual>>,
+    visuals: Query<(), With<ItemVisual>>,
     children: Query<&Children>,
     mut commands: Commands,
 ) {
     let item = taken.entity;
-    for visual in children.get(item).iter().flat_map(|children| children.iter()) {
+    for visual in children.get(item).into_iter().flat_map(|children| children.iter()) {
         if visuals.contains(visual) {
             commands.entity(visual).try_despawn();
         }
@@ -67,7 +63,7 @@ pub fn hide_taken_items(
 #[derive(Component, Debug)]
 pub struct ItemVisual;
 
-pub fn build_world_items(
+pub(super) fn build_world_items(
     mut commands: Commands,
     items: Query<(Entity, &ItemShown, Option<&Children>), With<Lying>>,
     visuals: Query<(), With<ItemVisual>>,
@@ -75,10 +71,10 @@ pub fn build_world_items(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (entity, shown, children) in &items {
-        if children.is_some_and(|c| c.iter().any(|e| visuals.contains(e))) {
+        if children.is_some_and(|children| children.iter().any(|child| visuals.contains(child))) {
             continue;
         }
-        let Some(model) = models.get(&shown.model) else { continue };
+        let Some(model) = models.get(&shown.0) else { continue };
         commands.entity(entity).insert((
             Visibility::default(),
             LightingSample::item(),

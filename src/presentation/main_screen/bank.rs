@@ -175,8 +175,7 @@ fn press(
     click: On<Activate>,
     buttons: Query<&Bank, Without<bevy::ui::InteractionDisabled>>,
     mut camp: MessageWriter<CampRequest>,
-    mut journal: MessageWriter<crate::presentation::journal::OpenJournal>,
-    mut options: MessageWriter<crate::presentation::options::OpenOptions>,
+    mut open: MessageWriter<crate::presentation::screen::OpenWorldView>,
     mut search: MessageWriter<ToggleSearch>,
     mut layout: ResMut<ScreenLayout>,
     mut orders: MessageWriter<crate::game::combat::GiveOrder>,
@@ -200,10 +199,10 @@ fn press(
             controls.write(crate::game::combat::CombatControl::RoundButton);
         }
         Bank::Journal => {
-            journal.write(crate::presentation::journal::OpenJournal);
+            open.write(crate::presentation::screen::OpenWorldView::Journal);
         }
         Bank::Options => {
-            options.write(crate::presentation::options::OpenOptions);
+            open.write(crate::presentation::screen::OpenWorldView::Options);
         }
         Bank::Camp => {
             camp.write(CampRequest);
@@ -276,10 +275,7 @@ pub fn draw_caption(
                 strings.get(crate::content::ui::PROFESSION_NAMES + calling.profession as usize)
             );
             let mut second = if battle.is_some() {
-                match selected
-                    .member(&roster)
-                    .map_or_else(Order::default, |m| *orders.get(m).unwrap())
-                {
+                match *orders.get(member).unwrap() {
                     Order::Defend => "Defend".into(),
                     Order::Breathe(_) => "Breathe".into(),
                     order @ (Order::Attack | Order::Berserk) => {
@@ -312,14 +308,15 @@ pub fn draw_caption(
                 }
             } else {
                 crate::presentation::screen_art::condition_icon(vitals.0, vitals.1)
-                    .map(|mut c| {
+                    .map(|c| {
+                        let mut c = c.to_owned();
                         c[..1].make_ascii_uppercase();
                         c
                     })
                     .unwrap_or_default()
             };
             if battle.as_ref().is_some_and(|round| round.executing()) && !second.is_empty() {
-                second = format!("Next: {second}");
+                second.insert_str(0, "Next: ");
             }
             (first, second)
         }

@@ -15,13 +15,17 @@ pub fn animate_textures(
     mut dynamic: Option<ResMut<Assets<super::lighting::SceneMaterial>>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let seconds = time.elapsed_secs();
+    let mut phase = None;
     for (animation, material, lit) in &surfaces {
         if animation.frames.is_empty() {
             continue;
         }
         let index = match animation.playback {
-            Playback::Manual => clock.phase() as usize % animation.frames.len(),
-            _ => animation.frame_at(time.elapsed_secs()),
+            Playback::Manual => {
+                *phase.get_or_insert_with(|| clock.phase() as usize) % animation.frames.len()
+            }
+            _ => animation.frame_at(seconds),
         };
         let frame = &animation.frames[index];
         if let (Some(lit), Some(dynamic)) = (lit, dynamic.as_deref_mut())

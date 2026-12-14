@@ -7,13 +7,13 @@ use avian3d::prelude::{Position, Rotation};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::say::{Continue, fall_silent};
+use super::say::{carry_on, fall_silent};
 use super::{
     Approach, Asked, Closing, Conversation, Dialogue, DialogueItem, DialogueReadOnly, Outcome,
     Parting, TradeQuote, TranscriptLine,
 };
 use crate::content::characters::Skill;
-use crate::content::items::{AMMUNITION_BUNDLE, EquipClass, ItemId, QuantityKind};
+use crate::content::items::{EquipClass, ItemId, QuantityKind};
 use crate::content::npcs::{DialogueOp, NpcDefinition, TopicCategory};
 use crate::game::characters::Practise;
 use crate::game::combat::Battle;
@@ -27,7 +27,7 @@ use crate::game::npcs::recruit::{JoinRefusal, Recruiter};
 use crate::game::npcs::story::StoryFacts;
 use crate::game::npcs::trade::{self, TradeError, TradeSource};
 use crate::game::party::body::PartyBody;
-use crate::game::party::roster::{Party, PartyRoster};
+use crate::game::party::roster::Party;
 use crate::game::time::GameClock;
 use crate::game::world::facing;
 use crate::game::world::hostility::Stance;
@@ -140,54 +140,26 @@ pub struct EditNotebook {
     pub text: String,
 }
 
-/// Those of the party who speak for it.
+/// The best speaker and the living, fight-ready members for dialogue.
 #[derive(SystemParam)]
-pub(super) struct Voices<'w, 's> {
-    roster: Single<'w, 's, &'static PartyRoster>,
-    members: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static crate::game::actors::Level,
-            &'static crate::game::actors::Skills,
-            Has<crate::game::actors::CanAct>,
-            Has<crate::game::actors::CanFight>,
-        ),
-    >,
+pub(crate) struct Voices<'w, 's> {
+    members:
+        Query<'w, 's, (&'static crate::game::actors::Level, Has<crate::game::actors::CanFight>)>,
+    speakers: crate::game::party::roster::Communication<'w, 's>,
 }
 
 impl Voices<'_, '_> {
     pub fn skill(&self) -> u32 {
-        self.best_speaker().map_or(0, |(_, skill)| skill)
+        self.speakers.best().map_or(0, |(_, skill)| skill)
     }
 
-    fn best(&self) -> Option<Entity> {
-        self.best_speaker().map(|(speaker, _)| speaker)
-    }
-
-    fn best_speaker(&self) -> Option<(Entity, u32)> {
-        self.members
-            .iter_many(self.roster.iter())
-            .flatten()
-            .filter_map(|(member, _, skills, can_act, _)| {
-                can_act.then_some((member, skills[Skill::Communication]))
-            })
-            .max_by_key(|&(_, skill)| skill)
-    }
-
-    /// Those fit to fight.
     fn fit(&self) -> impl Iterator<Item = (Entity, u8)> + '_ {
-        self.roster.iter().filter_map(|m| {
-            self.members
-                .get(m)
-                .ok()
-                .filter(|(.., can_fight)| *can_fight)
-                .map(|(_, level, ..)| (m, level.0 as u8))
+        self.speakers.roster.iter().filter_map(|m| {
+            let (level, can_fight) = self.members.get(m).ok()?;
+            can_fight.then_some((m, level.0 as u8))
         })
     }
 
-    /// Their average level.
     fn level(&self) -> u32 {
         crate::game::party::average_level(self.fit().map(|(_, level)| level))
     }
@@ -210,10 +182,12 @@ pub(super) fn band(
     factions: &Factions,
 ) -> Stance {
     let score = if turned { 100 } else { (u32::from(own) + charm).min(100) as i32 };
-    let score = if d.faction != 0
-        && (d.monster_bound || factions.band(i32::from(d.faction)) == Stance::Hostile)
+    let faction = i32::from(d.faction);
+    let faction_score = factions.score(faction);
+    let score = if faction != 0
+        && (d.monster_bound || Factions::band_at(faction, faction_score) == Stance::Hostile)
     {
-        factions.score(i32::from(d.faction)).map_or(score, i32::from)
+        faction_score.map_or(score, i32::from)
     } else {
         score
     };
@@ -247,7 +221,7 @@ pub(super) struct Regard<'a> {
     charm: u32,
     turned: bool,
     factions: &'a Factions,
-    skill: u32,
+    speaker: Option<(Entity, u32)>,
 }
 
 impl<'a> Regard<'a> {
@@ -264,7 +238,7 @@ impl<'a> Regard<'a> {
             charm: talk.conversation.charm(),
             turned: actors.turned(actor),
             factions,
-            skill: voices.skill(),
+            speaker: voices.speakers.best(),
         })
     }
 
@@ -275,7 +249,7 @@ impl<'a> Regard<'a> {
     /// A gift of some worth: when it uses up what they still want, one who
     /// is not a friend becomes one, and wants as much again.
     fn bribe(&self, npc: &mut Npc, worth: u32) {
-        if debit(npc, worth, self.skill) {
+        if debit(npc, worth, self.speaker.map_or(0, |(_, skill)| skill)) {
             if self.band(npc) != Stance::Friendly {
                 npc.disposition = 75;
             }
@@ -301,11 +275,12 @@ pub(super) fn begin(
     mut commands: Commands,
 ) {
     let actor = begin.actor;
+    let in_hand = held.held(party.0);
     if !conversations.is_empty()
         || !freedom.free()
         || battle.is_some()
-        || (held.held(party.0).is_some() && !begin.with_held)
-        || !actors.available(actor)
+        || (in_hand.is_some() && !begin.with_held)
+        || !actors.available(actor, &factions)
         || scripts.get(actor).is_none()
     {
         return;
@@ -333,8 +308,7 @@ pub(super) fn begin(
         (Stance::Friendly, Some(quote)) if d.voice_script || d.monster_bound => quote,
         (Stance::Friendly, _) => greeting(npc, d),
     };
-    let offering = begin.with_held.then(|| held.held(party.0)).flatten();
-    let offers = offering.filter(|_| standing != Stance::Hostile);
+    let offers = in_hand.filter(|_| standing != Stance::Hostile);
     let mut script = super::Script::default();
     if offers.is_none() {
         script.say(quote);
@@ -352,7 +326,7 @@ pub(super) fn begin(
     if standing != Stance::Hostile {
         commands.trigger(trade::Visit { merchant: actor });
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     if let Some(item) = offers {
         commands.trigger(Offer { conversation, item });
     }
@@ -364,12 +338,13 @@ pub(super) fn overhear(
     heard: On<Overheard>,
     conversations: Query<(), With<Conversation>>,
     (actors, scripts): (NpcActors, Scripts),
+    factions: Res<Factions>,
     battle: Option<Res<Battle>>,
     mut commands: Commands,
 ) {
     if !conversations.is_empty()
         || battle.is_some()
-        || !actors.available(heard.actor)
+        || !actors.available(heard.actor, &factions)
         || scripts.get(heard.actor).is_none()
     {
         return;
@@ -378,7 +353,7 @@ pub(super) fn overhear(
     script.say_free(heard.quote);
     let conversation =
         commands.spawn((Conversation::new(heard.actor, false), script, Closing)).id();
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
 }
 
 /// Answer the question that stands (retail `HandleNpcDialogueReply`,
@@ -403,29 +378,30 @@ pub(super) fn answer(
     if talk.closing {
         return Ok(());
     }
-    match (talk.asked.cloned(), &answer.reply) {
+    match (talk.asked, &answer.reply) {
         (Some(Asked::Options { quote, words, .. }), Reply::Word(text)) => {
-            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(quote))) else {
+            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(*quote))) else {
                 return Ok(());
             };
             let listed = words.iter().any(|word| word.eq_ignore_ascii_case(text));
-            let replies = || {
-                q.operations.iter().filter_map(|op| match op {
-                    DialogueOp::Reply { response, role, words } => Some((*response, *role, words)),
-                    _ => None,
-                })
-            };
-            let own = replies()
-                .find(|(_, role, words)| {
-                    *role == 3 && listed && words.iter().any(|w| w.eq_ignore_ascii_case(text))
-                })
-                .or_else(|| replies().find(|(_, role, _)| *role == if listed { 1 } else { 2 }));
-            let Some((next, ..)) = own else { return Ok(()) };
+            let fallback = if listed { 1 } else { 2 };
+            let mut next = None;
+            for op in &q.operations {
+                let DialogueOp::Reply { response, role, words } = op else { continue };
+                if *role == 3 && listed && words.iter().any(|w| w.eq_ignore_ascii_case(text)) {
+                    next = Some(*response);
+                    break;
+                }
+                if *role == fallback && next.is_none() {
+                    next = Some(*response);
+                }
+            }
+            let Some(next) = next else { return Ok(()) };
             talk.conversation.transcript.push(TranscriptLine::Reply(text.clone()));
             talk.script.say(next);
         }
         (Some(Asked::Price { quote, gold, always }), &Reply::Accept(accept)) => {
-            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(quote))) else {
+            let Some(q) = scripts.get(actor).and_then(|s| s.quotes.get(usize::from(*quote))) else {
                 return Ok(());
             };
             if !accept {
@@ -434,14 +410,14 @@ pub(super) fn answer(
                         talk.script.say(*declined);
                     }
                 }
-            } else if inventory.gold < gold {
+            } else if inventory.gold < *gold {
                 talk.script.say_free(0x14);
             } else if let Ok(mut npc) = npcs.get_mut(actor) {
-                inventory.gold -= gold;
-                if !always {
-                    npc.paid_topics.push(quote);
+                inventory.gold -= *gold;
+                if !*always {
+                    npc.paid_topics.push(*quote);
                 }
-                talk.script.say_free(quote);
+                talk.script.say_free(*quote);
             }
         }
         // The person is cool toward the party at best, says so, and goes
@@ -463,14 +439,14 @@ pub(super) fn answer(
         (Some(Asked::GiveAll { gold }), &Reply::Accept(accept)) => {
             if accept {
                 commands.entity(conversation).remove::<Asked>();
-                commands.trigger(OfferGold { conversation, amount: gold, sure: true });
+                commands.trigger(OfferGold { conversation, amount: *gold, sure: true });
                 return Ok(());
             }
         }
         _ => return Ok(()),
     }
     commands.entity(conversation).remove::<Asked>();
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -516,7 +492,7 @@ pub(super) fn offer_gold(
         }
         talk.script.say_free(if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 });
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -545,7 +521,7 @@ pub(super) fn offer(
     // What may be given: what could be sold, or what the party's hand holds,
     // which is how the original gives anything.
     let in_hand = matches!(held.place(source), Some(crate::game::items::Place::Hand));
-    let offerable = in_hand || trade::for_sale(source, &voices.roster, &held).is_ok();
+    let offerable = in_hand || trade::for_sale(source, &voices.speakers.roster, &held);
     let offered = offerable.then(|| held.id(source)).flatten();
     let Some(id) = offered else {
         let stale = Outcome::GiftRefused(TradeError::StaleSelection);
@@ -561,7 +537,7 @@ pub(super) fn offer(
     let item = &actors.content.items[id];
     let count = held.units(source);
     let worth = match (item.class, item.quantity) {
-        (EquipClass::Ammunition, _) => (item.value * count).div_ceil(AMMUNITION_BUNDLE),
+        (EquipClass::Ammunition, _) => trade::ammunition_value(item.value, count) as u32,
         (_, QuantityKind::Stack) => item.value * count.max(1),
         _ => item.value,
     };
@@ -599,7 +575,7 @@ pub(super) fn offer(
     }
     let thanks = if regard.band(&npc) == Stance::Friendly { 0x10 } else { 7 };
     talk.script.say(quote.unwrap_or(thanks));
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -637,9 +613,9 @@ pub(super) fn sway(
     if !approach_ready(last, clock.ms) {
         return Ok(());
     }
-    let Some(member) = voices.best() else { return Ok(()) };
+    let Some((member, skill)) = regard.speaker else { return Ok(()) };
     let scale = i32::from(scale);
-    let mut delta = scale + voices.skill() as i32 * (scale.abs() / 5) / 100;
+    let mut delta = scale + skill as i32 * (scale.abs() / 5) / 100;
     if approach == Approach::Charm && delta > 0 {
         delta = (voices.level() * delta as u32 / actors.species_level(actor)) as i32;
     }
@@ -661,7 +637,7 @@ pub(super) fn sway(
         talk.script.end();
     }
     commands.trigger(Practise { member, skill: Skill::Communication, usage });
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -685,7 +661,7 @@ pub(super) fn invite(
         Err(JoinRefusal::NoRoom) => talk.script.say(0xc),
         Err(JoinRefusal::Declines) => talk.script.say(0xb),
     }
-    commands.trigger(Continue { conversation: invite.conversation });
+    commands.run_system_cached_with(carry_on, invite.conversation);
     Ok(())
 }
 
@@ -751,7 +727,7 @@ pub(super) fn leave(
     } else {
         commands.entity(conversation).insert(Closing);
     }
-    commands.trigger(Continue { conversation });
+    commands.run_system_cached_with(carry_on, conversation);
     Ok(())
 }
 
@@ -765,7 +741,7 @@ pub(super) fn attack(attack: On<Attack>, talks: Query<DialogueReadOnly>, mut com
 /// The player notes a topic down, or strikes it out.
 pub(super) fn edit_notebook(edit: On<EditNotebook>, mut story: ResMut<StoryFacts>) {
     match edit.edit {
-        NotebookEdit::Remember => story.remember_topic(TopicCategory::Misc, &edit.text),
+        NotebookEdit::Remember => story.remember_topic(TopicCategory::Misc, &edit.text, None),
         NotebookEdit::Forget => story.forget_topic(&edit.text),
     };
 }
@@ -778,9 +754,6 @@ pub fn quote_trade(
     market: trade::Pricing,
 ) -> Result<TradeQuote, TradeError> {
     let talk = talks.get(conversation).map_err(|_| TradeError::StaleSelection)?;
-    if !talk.idle() {
-        return Err(TradeError::Busy);
-    }
-    let offer = market.select(talk.conversation.actor, source)?;
+    let offer = talk.trade_terms(&market, source)?.initial_quote()?;
     Ok(TradeQuote { conversation, offer })
 }

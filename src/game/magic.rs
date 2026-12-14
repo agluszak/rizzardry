@@ -44,25 +44,25 @@ use crate::game::combat::Battle;
 use crate::game::rng::GameRng;
 
 /// Skill eligibility combines profile rules with the actual learned spell set.
-pub fn skill_available(
+pub(crate) fn available_skills(
     (calling, abilities, traits): (&Calling, &crate::game::actors::Abilities, EnumSet<Trait>),
-    known: &castable::Repertoire,
-    skill: Skill,
-) -> bool {
+    known: &EnumMap<Realm, castable::Known>,
+) -> EnumSet<Skill> {
     let can_use = |skill| crate::game::characters::skill_available(calling, abilities, skill);
-    if skill as usize >= Skill::Wizardry as usize
-        && (skill as usize) < Skill::PowerStrike as usize
-        && traits.contains(Trait::CannotLearn)
-    {
-        return false;
-    }
-    if let Some(realm) = skill.realm() {
-        if !calling.profession.row().books.iter().any(|book| can_use(book_skill(book))) {
-            return false;
-        }
-        return known.0[realm].count > 0;
-    }
-    can_use(skill)
+    let may_cast = calling.profession.row().books.iter().any(|book| can_use(book.skill()));
+    let cannot_learn = traits.contains(Trait::CannotLearn);
+    EnumSet::<Skill>::all()
+        .iter()
+        .filter(|&skill| {
+            if skill as usize >= Skill::Wizardry as usize
+                && (skill as usize) < Skill::PowerStrike as usize
+                && cannot_learn
+            {
+                return false;
+            }
+            skill.realm().map_or_else(|| can_use(skill), |realm| may_cast && known[realm].count > 0)
+        })
+        .collect()
 }
 
 /// An actor's spell points, realm by realm: the most each can hold, a
@@ -95,8 +95,9 @@ impl SpellPoints {
 
     /// The points of every realm together, and the most they could be.
     pub fn total(&self) -> (u32, u32) {
-        let have = self.most.iter().map(|(realm, _)| self.available(realm)).sum();
-        (have, self.most.values().sum())
+        self.most.iter().fold((0, 0), |(have, total), (realm, &most)| {
+            (have + (most as i32 - self.spent[realm]).max(0) as u32, total + most)
+        })
     }
 
     pub fn drain_realm(&mut self, realm: Realm, amount: u32) -> u32 {
@@ -128,21 +129,36 @@ impl SpellPoints {
     /// `RestoreCharacterSpellPointsEvenly`). Ties keep the initial deficit order
     /// (initial ties use realm order). Excess is wasted; recovery fractions stay.
     pub fn restore_evenly(&mut self, amount: u32) -> u32 {
-        let mut realms: [_; 6] = std::array::from_fn(|i| Realm::try_from(i as u8).unwrap());
-        realms.sort_by_key(|&realm| std::cmp::Reverse(self.spent[realm].max(0)));
-        let mut restored = 0;
-        for _ in 0..amount {
-            let Some(realm) = realms.into_iter().rev().max_by_key(|&realm| self.spent[realm])
-            else {
-                break;
-            };
-            if self.spent[realm] <= 0 {
+        let mut realms = self.spent.into_array();
+        let mut order =
+            [Realm::Fire, Realm::Water, Realm::Air, Realm::Earth, Realm::Mental, Realm::Divine];
+        let mut left = amount;
+        order.sort_unstable_by_key(|&realm| (std::cmp::Reverse(self.spent[realm]), realm as u8));
+        for count in 1..=order.len() {
+            let at = order[count - 1] as usize;
+            let ceiling = realms[at].max(0) as u32;
+            let floor = order.get(count).map_or(0, |&next| realms[next as usize].max(0) as u32);
+            let restored = u64::from(ceiling - floor) * count as u64;
+            if restored > u64::from(left) {
+                let (each, extra) = (left / count as u32, left as usize % count);
+                for (i, &realm) in order[..count].iter().enumerate() {
+                    realms[realm as usize] -= (each + u32::from(i < extra)) as i32;
+                }
+                left = 0;
                 break;
             }
-            self.spent[realm] -= 1;
-            restored += 1;
+            left -= restored as u32;
+            if restored != 0 {
+                for &realm in &order[..count] {
+                    realms[realm as usize] = floor as i32;
+                }
+            }
+            if left == 0 || floor == 0 {
+                break;
+            }
         }
-        restored
+        self.spent = EnumMap::from_array(realms);
+        amount - left
     }
 
     /// Each realm gains `amount` points, or loses them when negative, as
@@ -228,22 +244,12 @@ fn trained_level(calling: &Calling, books: EnumSet<Spellbook>) -> i32 {
 #[derive(bevy::ecs::query::QueryData)]
 struct CastingLevel {
     calling: Option<&'static Calling>,
-    mastery: &'static crate::game::actors::Mastery,
+    level: &'static crate::game::actors::Level,
 }
 
 impl CastingLevelItem<'_, '_> {
     fn for_spell(&self, spell: &SpellDefinition) -> i32 {
-        self.calling
-            .map_or(i32::from(self.mastery.0), |calling| trained_level(calling, spell.books))
-    }
-}
-
-pub(crate) fn book_skill(book: Spellbook) -> Skill {
-    match book {
-        Spellbook::Wizardry => Skill::Wizardry,
-        Spellbook::Divinity => Skill::Divinity,
-        Spellbook::Alchemy => Skill::Alchemy,
-        Spellbook::Psionics => Skill::Psionics,
+        self.calling.map_or(self.level.0 as i32, |calling| trained_level(calling, spell.books))
     }
 }
 
@@ -265,7 +271,7 @@ pub(crate) fn best_book(
 ) -> Skill {
     let books = spell.books & character_books(calling);
     let books = if books.is_empty() { spell.books } else { books };
-    books.iter().map(book_skill).max_by_key(|&s| training.0[s]).unwrap_or(Skill::Wizardry)
+    books.iter().map(Spellbook::skill).max_by_key(|&s| training.0[s]).unwrap_or(Skill::Wizardry)
 }
 
 /// Whether the character may learn a spell now (retail `CanLearnSpell`): it is
@@ -289,11 +295,8 @@ pub fn can_learn(
     let caster = trained_level(character, spell.books);
     let by_level = (1..=7).filter(|&l| min_caster_level(l) <= caster).max().unwrap_or(0);
     let realm_points = spell.realm.map_or(0, |r| training(r.skill()));
-    let book = [Spellbook::Wizardry, Spellbook::Divinity, Spellbook::Alchemy, Spellbook::Psionics]
-        .into_iter()
-        .filter(|book| spell.books.contains(*book))
-        .max_by_key(|book| training(book_skill(*book)));
-    let best = book.map_or(0, |book| skills[book_skill(book)]);
+    let book = spell.books.iter().max_by_key(|book| training(book.skill()));
+    let best = book.map_or(0, |book| skills[book.skill()]);
     let by_skill = (realm_points / 10 + best) / 15 + 1;
     spell.level <= by_level.min(by_skill)
 }
@@ -309,19 +312,22 @@ pub fn starting_picks(profession: Profession) -> usize {
 /// level + 1)`, rounded, where `books` is the best magic skill, half the
 /// next, a quarter and an eighth of the others, at most 125; none in a realm
 /// without a learned spell, and never under its dearest learned spell.
-pub fn max_points(
+pub(crate) fn max_points(
     level: u32,
     piety: u32,
     skill: impl Fn(Skill) -> u32,
-    known: &castable::Repertoire,
+    known: &EnumMap<Realm, castable::Known>,
 ) -> EnumMap<Realm, u32> {
-    let mut books = [Skill::Wizardry, Skill::Divinity, Skill::Alchemy, Skill::Psionics].map(&skill);
+    if known.values().all(|realm| realm.count == 0) {
+        return EnumMap::default();
+    }
+    let mut books = enum_map::EnumMap::from_fn(|book: Spellbook| skill(book.skill())).into_array();
     books.sort_unstable_by(|a, b| b.cmp(a));
     let weight =
         (books[0] as f32 + (books[1] / 2) as f32 + (books[2] / 4) as f32 + (books[3] / 8) as f32)
             .min(125.0);
     EnumMap::from_fn(|realm| {
-        let castable::Known { count, dearest } = known.0[realm];
+        let castable::Known { count, dearest } = known[realm];
         if count == 0 {
             return 0;
         }
@@ -357,7 +363,6 @@ impl Plugin for MagicPlugin {
         app.add_plugins(casting::plugin)
             .add_message::<MagicRequest>()
             .add_message::<casting::MagicNews>()
-            .add_observer(pointcasts::answer)
             .add_observer(pointcasts::calls)
             .add_systems(
                 Update,
@@ -390,14 +395,15 @@ pub fn accept_magic(
     spells: castable::SpellSources,
 ) {
     for &MagicRequest { caster, choice } in requests.read() {
-        let Some(spell) = spells.spell(choice.castable) else {
-            commands.trigger(casting::Refused { caster, refusal: may::Refusal::NoItem });
-            continue;
+        let at_once = if battle.is_none() || matches!(choice.aim, reach::Aim::Device(_)) {
+            true
+        } else {
+            let Some(spell) = spells.spell(choice.castable) else {
+                commands.trigger(casting::Refused { caster, refusal: may::Refusal::NoItem });
+                continue;
+            };
+            spell.facts.working.is_some_and(|working| !working.at_a_spot())
         };
-        let working = spell.facts.working;
-        let at_once = battle.is_none()
-            || working.is_some_and(|working| !working.at_a_spot())
-            || matches!(choice.aim, reach::Aim::Device(_));
         if at_once {
             commands.trigger(casting::Cast { caster, choice, again: false });
         } else {
@@ -684,6 +690,15 @@ pub(crate) mod tests {
         assert_eq!(points.restore_evenly(100), 10);
         assert!(!points.short());
         assert_eq!(points.restore_evenly(5), 0);
+
+        // The larger initial deficit wins ties even when it is later in realm
+        // order. Once all three reach the same deficit they keep that priority.
+        let mut points = spent(&[(Realm::Fire, 2), (Realm::Water, 2), (Realm::Air, 7)]);
+        assert_eq!(points.restore_evenly(7), 7);
+        assert_eq!(
+            (points.current(Realm::Fire), points.current(Realm::Water), points.current(Realm::Air)),
+            (1, 0, 6)
+        );
     }
 
     #[test]

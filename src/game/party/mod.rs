@@ -11,7 +11,6 @@ use bevy_tnua::prelude::*;
 use bevy_tnua_avian3d::prelude::*;
 
 use crate::game::GameplaySet;
-use crate::game::hits::Damaged;
 use crate::game::world::level::level_active;
 
 /// The party has fallen: none of it is left who is neither dead nor missing
@@ -122,27 +121,12 @@ pub fn average_level(levels: impl IntoIterator<Item = u8>) -> u32 {
     sum.max(1) / count.max(1)
 }
 
-/// Hurt a member past any Guardian Angel on them
-/// ([`crate::game::characters::Vitals::hurt`]) and report what it cost them.
-pub fn damage_member(
-    member: Entity,
-    vitals: &mut crate::game::characters::Vitals,
-    amount: u32,
-    laying: &mut crate::game::actors::Laying,
-    damage: &mut MessageWriter<Damaged>,
-) -> u32 {
-    let lost = vitals.hurt(laying.absorb(member, amount), None);
-    if lost > 0 {
-        damage.write(Damaged { body: member, amount: lost, died: vitals.is_dead() });
-    }
-    lost
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::characters::Vitals;
-    use bevy::ecs::system::SystemState;
+    use crate::game::hits::{Damaged, hurt};
+    use bevy::ecs::system::RunSystemOnce;
 
     /// Retail averages its slots 0 to 5: the NPC places and the first four
     /// regular places, whatever order the NPCs joined in.
@@ -163,61 +147,42 @@ mod tests {
     fn damage_reports_actual_loss_and_death_even_when_healing_follows() {
         let mut world = World::new();
         world.init_resource::<Messages<Damaged>>();
-        world.init_resource::<crate::game::rng::GameRng>();
-        world.insert_resource(crate::game::data::Catalogs {
-            spells: crate::content::spells::SpellCatalog::new(
-                (0..=255)
-                    .map(|id| crate::content::spells::SpellDefinition {
-                        id: crate::content::spells::SpellId(id),
-                        realm: Some(crate::content::characters::Realm::Divine),
-                        ..default()
-                    })
-                    .collect(),
-            ),
-            ..default()
-        });
-        let sheet = crate::game::characters::born(
-            "F",
-            crate::game::characters::Race::Human,
-            crate::game::characters::Gender::Male,
-            crate::game::characters::Profession::Fighter,
-        );
-        let first = world.spawn(sheet).insert(Vitals::full(10, 20)).id();
+        world.init_resource::<crate::game::data::Catalogs>();
+        let first = world.spawn(Vitals::full(10, 20)).id();
         roster::test_party(&mut world, &[first]);
-        use crate::game::actors::{Enchantment, Laying};
-        use bevy::ecs::system::RunSystemOnce;
+        use crate::game::actors::spells::{Absorbs, Enchantment, LaidOn, Laying};
+        world.spawn((
+            LaidOn(first),
+            Absorbs(6),
+            Enchantment {
+                spell: crate::content::spells::SpellId::GUARDIAN_ANGEL,
+                power: 2,
+                boost: 0,
+            },
+        ));
         world
-            .run_system_once(move |mut laying: Laying| {
-                let angel = Enchantment {
-                    spell: crate::content::spells::SpellId::GUARDIAN_ANGEL,
-                    power: 2,
-                    boost: 0,
-                };
-                laying.lay(first, angel, 4, 6)
-            })
+            .run_system_once(
+                move |mut members: Query<&mut Vitals>,
+                      mut laying: Laying,
+                      mut damage: MessageWriter<Damaged>| {
+                    let mut vitals = members.get_mut(first).unwrap();
+                    assert_eq!(hurt(first, &mut vitals, 6, None, (&mut laying, &mut damage)), 0);
+                    assert_eq!(vitals.stamina.current, 20, "Guardian Angel absorbs before fatigue");
+                    assert_eq!(hurt(first, &mut vitals, 3, None, (&mut laying, &mut damage)), 3);
+                    vitals.heal(3);
+                    assert_eq!(hurt(first, &mut vitals, 100, None, (&mut laying, &mut damage)), 10);
+                    assert_eq!(hurt(first, &mut vitals, 1, None, (&mut laying, &mut damage)), 0);
+                },
+            )
             .unwrap();
-        world.flush();
-        let mut operation =
-            SystemState::<(Query<&mut Vitals>, Laying, MessageWriter<Damaged>)>::new(&mut world);
-        {
-            let (mut members, mut laying, mut damage) = operation.get_mut(&mut world).unwrap();
-            let mut vitals = members.get_mut(first).unwrap();
-            assert_eq!(damage_member(first, &mut vitals, 6, &mut laying, &mut damage), 0);
-            assert_eq!(vitals.stamina.current, 20, "Guardian Angel absorbs before fatigue");
-            assert_eq!(damage_member(first, &mut vitals, 3, &mut laying, &mut damage), 3);
-            vitals.heal(3);
-        }
-        operation.apply(&mut world);
         let reported: Vec<_> = world.resource_mut::<Messages<Damaged>>().drain().collect();
-        assert_eq!(reported, [Damaged { body: first, amount: 3, died: false }]);
-        {
-            let (mut members, mut laying, mut damage) = operation.get_mut(&mut world).unwrap();
-            let mut vitals = members.get_mut(first).unwrap();
-            assert_eq!(damage_member(first, &mut vitals, 100, &mut laying, &mut damage), 10);
-            assert_eq!(damage_member(first, &mut vitals, 1, &mut laying, &mut damage), 0);
-        }
-        let reported: Vec<_> = world.resource_mut::<Messages<Damaged>>().drain().collect();
-        assert_eq!(reported, [Damaged { body: first, amount: 10, died: true }]);
+        assert_eq!(
+            reported,
+            [
+                Damaged { body: first, amount: 3, died: false },
+                Damaged { body: first, amount: 10, died: true },
+            ]
+        );
         // The dead give up their seat.
         world.run_system_cached(formation::keep_seat).unwrap();
         let formation = world.query::<&formation::Formation>().single(&world).unwrap();

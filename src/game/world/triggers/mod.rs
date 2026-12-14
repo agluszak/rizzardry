@@ -18,7 +18,7 @@ use bevy::prelude::*;
 
 use super::interaction::{Confront, Guarded};
 use super::level::{Level, LevelOwned};
-use super::props::{PropMotion, PropPart};
+use super::props::{Prop, PropMotion, PropPart};
 use crate::content::items::Dice;
 use crate::content::level::{Arrival, TriggerAction, TriggerUse, VariableName};
 use crate::game::characters::Vitals;
@@ -49,8 +49,15 @@ impl Device {
     ) -> Result<&'a crate::content::level::TriggerDefinition> {
         definitions
             .of(owner.0)
-            .and_then(|level| level.triggers.get(self.0))
+            .and_then(|level| self.in_definition(level))
             .ok_or_else(|| "a device has a definition".into())
+    }
+
+    fn in_definition<'a>(
+        &self,
+        level: &'a crate::content::level::LevelDefinition,
+    ) -> Option<&'a crate::content::level::TriggerDefinition> {
+        level.triggers.get(self.0)
     }
 }
 
@@ -77,10 +84,6 @@ pub enum Slot {
 #[derive(Component, Debug)]
 pub struct Recipients(pub Vec<Entity>);
 
-/// The prop's centre, used when there is no solid part to measure to.
-#[derive(Component, Debug)]
-pub struct Reach(Vec3);
-
 /// Only level-wide variables and visit state live on the level.
 #[derive(Component, Debug, Default)]
 pub struct LevelState {
@@ -90,6 +93,7 @@ pub struct LevelState {
     variables: HashMap<VariableName, i32>,
     ambient_sounds: HashMap<String, bool>,
     previous_eye: Option<Vec3>,
+    walk_volumes: Vec<Entity>,
 }
 
 /// Current named light activation, with its own rendering change boundary.
@@ -100,13 +104,13 @@ pub struct LightActivation {
 
 impl LightActivation {
     pub fn light_enabled(&self, name: &str, initial: bool) -> bool {
-        self.lights.get(&name.to_uppercase()).copied().unwrap_or(initial)
+        self.lights.get(name).copied().unwrap_or(initial)
     }
 }
 
 impl LevelState {
     pub fn ambient_sound_enabled(&self, name: &str) -> bool {
-        self.ambient_sounds.get(&name.to_uppercase()).copied().unwrap_or(true)
+        self.ambient_sounds.get(name).copied().unwrap_or(true)
     }
 
     /// Rebase walk-in detection after teleporting, without firing destination
@@ -170,7 +174,11 @@ pub struct DeviceNames(HashMap<String, Entity>);
 
 impl DeviceNames {
     pub fn named(&self, name: &str) -> Option<Entity> {
-        self.0.get(&name.to_ascii_lowercase()).copied()
+        if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            self.0.get(&name.to_ascii_lowercase()).copied()
+        } else {
+            self.0.get(name).copied()
+        }
     }
 }
 
@@ -268,14 +276,6 @@ pub struct Activate {
     pub by: By,
 }
 
-/// A device's act is done: it sounds and runs what it is linked to, then settles.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Committed {
-    #[event_target]
-    pub device: Entity,
-    pub doing: Doing,
-}
-
 /// Hurt each living member by their own roll of the dice.
 #[derive(Event, Clone, Copy, Debug)]
 pub struct HurtParty(pub Dice);
@@ -283,37 +283,35 @@ pub struct HurtParty(pub Dice);
 /// Something the story does to a named device or variable of the level
 /// the party is in (retail `FindTriggerByName`, `CreateLocationVar`). A name
 /// the level does not have is nothing to it.
-#[derive(Event, Clone, Debug, PartialEq, Eq)]
+#[derive(Event, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Bid {
+    #[serde(rename = "Trigger")]
     Run(String),
     /// Run it if it never has.
+    #[serde(rename = "TriggerOnce")]
     RunOnce(String),
+    #[serde(rename = "TriggerOff")]
     SwitchOff(String),
     /// Switch it on and run it.
+    #[serde(rename = "TriggerOn")]
     SwitchOn(String),
     /// Switch it on, without running it.
+    #[serde(rename = "TriggerEnabled")]
     Enable(String),
     /// Overcome its lock or trap, as if it had been picked or disarmed.
     Unlock(String),
+    #[serde(rename = "LevelVar")]
     Set(VariableName, i32),
     /// Set these bits of a variable, keeping the others.
+    #[serde(rename = "LevelVarOr")]
     SetBits(VariableName, i32),
     /// Move a variable on by one, back to nothing at a count.
+    #[serde(rename = "LevelVarStep")]
     Step(VariableName, i32),
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_observer(activate).add_observer(committed).add_observer(bid).add_observer(hurt_party);
-}
-
-/// Which use a device's state calls for (retail `Trigger::SelectAction`).
-enum Selected {
-    /// `keyed` when the key in hand unlocks it, which overcomes its lock
-    /// too (retail marks the lock completed); `next` is whether it
-    /// alternates next time.
-    Use { slot: Slot, keyed: bool, next: Option<bool> },
-    /// A lock or trap must be overcome first.
-    Guarded,
+    app.add_observer(activate).add_observer(bid).add_observer(hurt_party);
 }
 
 /// Whether a device it runs, or one those run, is mid-animation.
@@ -326,7 +324,7 @@ fn links_moving(
     depth <= MAX_DEPTH
         && recipients.get(device).is_ok_and(|linked| {
             linked.0.iter().any(|&recipient| {
-                motions.get(recipient).is_ok_and(|m| m.frame != m.target)
+                motions.get(recipient).is_ok_and(|m| m.is_moving())
                     || links_moving(recipient, depth + 1, recipients, motions)
             })
         })
@@ -339,7 +337,6 @@ fn links_moving(
 /// even if the act then comes to nothing (retail `Run` undoes neither). A
 /// lock or trap in the way is confronted instead. A device that speaks for
 /// someone is the story's.
-#[allow(clippy::type_complexity)]
 fn activate(
     activate: On<Activate>,
     mut devices: Query<(
@@ -347,7 +344,7 @@ fn activate(
         &mut TriggerState,
         &LevelOwned,
         Has<Guarded>,
-        (Option<&Reach>, Option<&Children>),
+        (Option<&Prop>, Option<&Children>),
         Has<NpcSpeaker>,
     )>,
     mut doors: Query<&mut DoorState>,
@@ -361,7 +358,7 @@ fn activate(
     mut commands: Commands,
 ) -> Result {
     let (device, by) = (activate.device, activate.by);
-    let (named, mut state, owner, guarded, (reach, children), speaks) = devices.get_mut(device)?;
+    let (named, state, owner, guarded, (prop, children), speaks) = devices.get_mut(device)?;
     // A device that speaks for someone is used by being spoken through.
     if speaks {
         return Ok(());
@@ -375,12 +372,14 @@ fn activate(
             // Reach is from the party's eye to the prop's nearest part, or
             // its centre for one with nothing solid.
             let eye = PartyBody::eye(at);
-            let Some(reach) = reach else { return Ok(()) };
+            let Some(model) = prop.and_then(|prop| prop.model(owner, &definitions)) else {
+                return Ok(());
+            };
             let solid = children.into_iter().flatten().filter_map(|&c| parts.get(c).ok());
             let distance = solid
                 .map(|(at, shape)| shape.distance_to_point(at.translation, at.rotation, eye, true))
                 .min_by(f32::total_cmp)
-                .unwrap_or_else(|| eye.distance(reach.0));
+                .unwrap_or_else(|| eye.distance(model.centre()));
             if !freedom.free()
                 || !ready
                 || !(named_definition.range.0..=named_definition.range.1).contains(&distance)
@@ -408,68 +407,51 @@ fn activate(
         return Ok(());
     }
     let running = state.awaits_animation
-        && motions.get(device).is_ok_and(|m| m.frame != m.target)
+        && motions.get(device).is_ok_and(|m| m.is_moving())
         && !matches!(named_definition.initial.action, TriggerAction::Shake { .. });
     if !state.on || (once && state.fired) || running {
         decline(&mut effects);
         return Ok(());
     }
     let level = levels.get(owner.0).unwrap();
-    let fallback = || {
-        named_definition.fallback.as_ref().map(|_| Selected::Use {
-            slot: Slot::Fallback,
-            keyed: false,
-            next: None,
-        })
-    };
-    let selected = if !named_definition.required_states.iter().all(|name| level.variable(name)) {
-        fallback()
+    let states_hold = named_definition.required_states.iter().all(|name| level.variable(name));
+    let key = door
+        .as_ref()
+        .filter(|door| door.locked)
+        .and(named_definition.door.and_then(|lock| lock.key));
+    let keyed = states_hold
+        && key.is_some_and(|key| items.held(party).and_then(|held| items.id(held)) == Some(key));
+    let slot = if !states_hold || (key.is_some() && !keyed) {
+        if named_definition.fallback.is_none() {
+            decline(&mut effects);
+            return Ok(());
+        }
+        Slot::Fallback
+    } else if key.is_none() && guarded {
+        commands.trigger(Confront { device });
+        return Ok(());
+    } else if state.use_alternate && named_definition.alternate.is_some() {
+        Slot::Alternate
     } else {
-        let offered = items.held(party).and_then(|held| items.id(held));
-        let keyed = door
-            .as_ref()
-            .filter(|door| door.locked)
-            .and(named_definition.door.and_then(|lock| lock.key))
-            .map(|key| offered == Some(key));
-        match keyed {
-            Some(false) => fallback(),
-            None if guarded => Some(Selected::Guarded),
-            _ => {
-                let (slot, next) = match &named_definition.alternate {
-                    Some(_) if state.use_alternate => {
-                        (Slot::Alternate, !named_definition.alternate_toggles)
-                    }
-                    alternate => (Slot::Initial, alternate.is_some()),
-                };
-                Some(Selected::Use { slot, keyed: keyed == Some(true), next: Some(next) })
-            }
-        }
+        Slot::Initial
     };
-    match selected {
-        None => decline(&mut effects),
-        Some(Selected::Guarded) => commands.trigger(Confront { device }),
-        Some(Selected::Use { slot, keyed, next }) => {
-            // A missing implementation is not the device declining: its
-            // selection and lock stay as they were.
-            if let TriggerAction::Unsupported(code) = slot.get(named_definition).action {
-                effects.write(TriggerEffect::Unsupported {
-                    device: named_definition.name.clone(),
-                    code,
-                });
-                return Ok(());
-            }
-            if keyed && let Some(door) = &mut door {
-                door.locked = false;
-                commands.entity(device).remove::<Guarded>();
-            }
-            if let Some(next) = next
-                && state.use_alternate != next
-            {
-                state.use_alternate = next;
-            }
-            commands.run_system_cached_with(perform, (device, Doing { by, slot }));
-        }
+    // Unsupported actions leave the selection and lock as they were.
+    if let TriggerAction::Unsupported(code) = slot.get(named_definition).action {
+        effects.write(TriggerEffect::Unsupported { device: named_definition.name.clone(), code });
+        return Ok(());
     }
+    if keyed && let Some(door) = &mut door {
+        door.locked = false;
+        commands.entity(device).remove::<Guarded>();
+    }
+    if slot != Slot::Fallback {
+        let next = match slot {
+            Slot::Alternate => !named_definition.alternate_toggles,
+            _ => named_definition.alternate.is_some(),
+        };
+        state.map_unchanged(|state| &mut state.use_alternate).set_if_neq(next);
+    }
+    commands.run_system_cached_with(perform, (device, Doing { by, slot }));
     Ok(())
 }
 
@@ -479,10 +461,9 @@ fn perform(
     devices: Query<(
         &Device,
         &LevelOwned,
-        Option<&Reach>,
+        Option<&Prop>,
         Option<&Recipients>,
         Has<super::containers::Container>,
-        Has<walk::WalkVolume>,
         Option<&Gate>,
     )>,
     definitions: super::level::PlayedLevel,
@@ -496,14 +477,15 @@ fn perform(
     mut commands: Commands,
 ) -> Result {
     use TriggerAction::*;
-    let (definition, &LevelOwned(level), reach, recipients, container, volume, gate) =
-        devices.get(device)?;
+    let (definition, owner, prop, recipients, container, gate) = devices.get(device)?;
     if gate.is_some_and(|gate| !gate.lets_through(&access.p0(), (&story, &factions), &mut commands))
     {
         return Ok(());
     }
     let mut environment = access.p1();
-    let definition = definition.authored(&LevelOwned(level), &definitions)?;
+    let level = owner.0;
+    let definition = definition.authored(owner, &definitions)?;
+    let at = || device_sound_position(definition, prop, owner, &definitions);
     let chosen = doing.slot.get(definition);
     let linked = recipients.into_iter().flat_map(|r| r.0.iter().copied());
     let decline = |effects: &mut MessageWriter<TriggerEffect>| {
@@ -514,7 +496,7 @@ fn perform(
         Nothing => None,
         NoRuntimeAction | Sound => {
             if matches!(chosen.action, Sound) {
-                sound(definition, reach, &mut effects);
+                sound(definition, at, &mut effects);
             }
             return decline(&mut effects);
         }
@@ -523,7 +505,7 @@ fn perform(
             return Ok(());
         }
         DamageZone => {
-            if volume {
+            if definition.place.is_some() {
                 commands.entity(device).insert(walk::ActiveDamageZone::new());
             }
             None
@@ -532,26 +514,11 @@ fn perform(
             commands.run_system_cached_with(acts::dial, (device, doing));
             return Ok(());
         }
-        OpenDoor | ToggleDoor => {
-            commands.run_system_cached_with(
-                acts::move_prop,
-                (
-                    device,
-                    doing,
-                    acts::Motion::Door { open_only: matches!(chosen.action, OpenDoor) },
-                ),
-            );
-            return Ok(());
-        }
-        Animate(animation) => {
-            let input = (device, doing, *animation);
-            if container {
-                commands.run_system_cached_with(super::containers::open, input);
+        OpenDoor | ToggleDoor | Animate(_) => {
+            if container && matches!(chosen.action, Animate(_)) {
+                commands.run_system_cached_with(super::containers::open, (device, doing));
             } else {
-                commands.run_system_cached_with(
-                    acts::move_prop,
-                    (device, doing, acts::Motion::Animate(*animation)),
-                );
+                commands.run_system_cached_with(acts::move_prop, (device, doing));
             }
             return Ok(());
         }
@@ -579,9 +546,8 @@ fn perform(
         Lights { sources, change } if !sources.is_empty() && environment.lights.contains(level) => {
             let mut lights = environment.lights.get_mut(level)?;
             for (name, initial) in sources {
-                let key = name.to_uppercase();
-                let next = change.apply(lights.lights.get(&key).copied().unwrap_or(*initial));
-                lights.lights.insert(key, next);
+                let active = lights.lights.entry(name.clone()).or_insert(*initial);
+                *active = change.apply(*active);
             }
             None
         }
@@ -604,9 +570,8 @@ fn perform(
         {
             let mut state = environment.state.get_mut(level)?;
             for name in names {
-                let key = name.to_uppercase();
-                let next = change.apply(state.ambient_sounds.get(&key).copied().unwrap_or(true));
-                state.ambient_sounds.insert(key, next);
+                let active = state.ambient_sounds.entry(name.clone()).or_insert(true);
+                *active = change.apply(*active);
             }
             None
         }
@@ -618,7 +583,9 @@ fn perform(
             None
         }
         Fountain(fountain) => {
-            commands.run_system_cached_with(super::fountains::drink, (device, doing, *fountain));
+            let at = at();
+            commands
+                .run_system_cached_with(super::fountains::drink, (device, doing, *fountain, at));
             return Ok(());
         }
         Shake { seconds, intensity, fade_out } => {
@@ -634,7 +601,7 @@ fn perform(
     if let Some(movement) = movement {
         commands.entity(level).insert(movement);
     }
-    commands.trigger(Committed { device, doing });
+    commit(&mut commands, device, doing);
     Ok(())
 }
 
@@ -646,68 +613,79 @@ struct Environment<'w, 's> {
     emitters: Query<'w, 's, (&'static mut super::particles::Emitter, &'static LevelOwned)>,
 }
 
+fn device_sound_position(
+    definition: &crate::content::level::TriggerDefinition,
+    prop: Option<&Prop>,
+    owner: &LevelOwned,
+    levels: &super::level::PlayedLevel,
+) -> Option<Vec3> {
+    definition.place.or_else(|| Some(prop?.model(owner, levels)?.centre()))
+}
+
 fn sound(
     definition: &crate::content::level::TriggerDefinition,
-    reach: Option<&Reach>,
+    position: impl FnOnce() -> Option<Vec3>,
     effects: &mut MessageWriter<TriggerEffect>,
 ) {
     if let Some(sound) = &definition.sound {
-        let at = definition.place.or(reach.map(|reach| reach.0));
+        let at = position();
         effects.write(TriggerEffect::Sound { path: sound.path.clone(), volume: sound.volume, at });
     }
 }
 
-/// A device whose act is done sounds if it sounds then, and runs what it is
-/// linked to before it settles.
-fn committed(
-    committed: On<Committed>,
-    devices: Query<(&Device, &LevelOwned, Option<&Reach>, Option<&Recipients>)>,
+/// A successful use has one continuation; nothing else observes this step.
+pub(super) fn commit(commands: &mut Commands, device: Entity, doing: Doing) {
+    commands.run_system_cached_with(finish_use, (device, doing));
+}
+
+/// Play the sound and run linked devices before changing the source's variable.
+fn finish_use(
+    In((device, doing)): In<(Entity, Doing)>,
+    devices: Query<(&Device, &LevelOwned, Option<&Prop>, Option<&Recipients>)>,
     definitions: super::level::PlayedLevel,
     mut effects: MessageWriter<TriggerEffect>,
     mut commands: Commands,
 ) -> Result {
-    let (device, doing) = (committed.device, committed.doing);
-    let (definition, owner, reach, recipients) = devices.get(device)?;
+    let (definition, owner, prop, recipients) = devices.get(device)?;
     let definition = definition.authored(owner, &definitions)?;
     if definition.sound_on_commit {
-        sound(definition, reach, &mut effects);
+        sound(
+            definition,
+            || device_sound_position(definition, prop, owner, &definitions),
+            &mut effects,
+        );
     }
     if definition.fire_linked {
         for &recipient in recipients.into_iter().flat_map(|r| &r.0) {
             commands.trigger(Activate { device: recipient, by: doing.by.linked(-1) });
         }
     }
-    commands.run_system_cached_with(settle, (device, doing));
-    Ok(())
-}
-
-/// A device settles: the variable it changes (a dial has set its own), the
-/// message of the use it carried out, and that it has fired.
-fn settle(
-    In((device, doing)): In<(Entity, Doing)>,
-    mut devices: Query<(&Device, &mut TriggerState, &LevelOwned)>,
-    definitions: super::level::PlayedLevel,
-    mut levels: Query<(&Level, &mut LevelState)>,
-    mut effects: MessageWriter<TriggerEffect>,
-) -> Result {
-    let (device, mut state, owner) = devices.get_mut(device)?;
-    let definition = device.authored(owner, &definitions)?;
     let chosen = doing.slot.get(definition);
-    let (level, mut variables) = levels.get_mut(owner.0)?;
-    if let Some((name, change)) = &definition.state_change
-        && !matches!(chosen.action, TriggerAction::Dial)
-    {
-        let value = change.apply(variables.variable(name));
-        if variables.variable(name) != value {
-            variables.set_variable(name, value);
+    let change =
+        definition.state_change.clone().filter(|_| !matches!(chosen.action, TriggerAction::Dial));
+    let (level, message) = (owner.0, chosen.message);
+    commands.queue(move |world: &mut World| {
+        // Linked devices have already run. Read the variable now, since
+        // a recipient might have changed it.
+        if let Some((name, change)) = change
+            && let Some(mut variables) = world.get_mut::<LevelState>(level)
+        {
+            let previous = variables.variable(&name);
+            let value = change.apply(previous);
+            if previous != value {
+                variables.set_variable(&name, value);
+            }
         }
-    }
-    if let Some(id) = chosen.message {
-        effects.write(TriggerEffect::Message { source: level.messages.clone(), id });
-    }
-    if !state.fired {
-        state.fired = true;
-    }
+        if let Some(id) = message {
+            let source = world.get::<Level>(level).and_then(|level| level.messages.clone());
+            world.write_message(TriggerEffect::Message { source, id });
+        }
+        if let Some(mut state) = world.get_mut::<TriggerState>(device)
+            && !state.fired
+        {
+            state.fired = true;
+        }
+    });
     Ok(())
 }
 
@@ -720,34 +698,33 @@ fn bid(
     mut commands: Commands,
 ) {
     let (names, mut variables) = levels.into_inner();
-    let mut run = |name: &str| {
-        if let Some(device) = names.named(name) {
-            commands.trigger(Activate { device, by: By::Level });
-        }
-    };
     match bid.event() {
-        Bid::Run(name) => run(name),
-        Bid::RunOnce(name) => {
-            let state = names.named(name).map(|d| states.get(d).expect("a device"));
-            if state.is_some_and(|state| !state.fired) {
-                run(name);
-            }
-        }
-        Bid::SwitchOff(name) | Bid::SwitchOn(name) | Bid::Enable(name) => {
-            if let Some(device) = names.named(name) {
-                let mut state = states.get_mut(device).expect("a device");
-                state.on = !matches!(bid.event(), Bid::SwitchOff(_));
-            }
-            if matches!(bid.event(), Bid::SwitchOn(_)) {
-                run(name);
-            }
-        }
-        Bid::Unlock(name) => {
-            if let Some(device) = names.named(name) {
-                commands.entity(device).remove::<Guarded>();
-                if let Ok(mut door) = doors.get_mut(device) {
-                    door.locked = false;
+        Bid::Run(name)
+        | Bid::RunOnce(name)
+        | Bid::SwitchOff(name)
+        | Bid::SwitchOn(name)
+        | Bid::Enable(name)
+        | Bid::Unlock(name) => {
+            let Some(device) = names.named(name) else { return };
+            let run = match bid.event() {
+                Bid::Run(_) => true,
+                Bid::RunOnce(_) => !states.get(device).expect("a device").fired,
+                Bid::SwitchOff(_) | Bid::SwitchOn(_) | Bid::Enable(_) => {
+                    let mut state = states.get_mut(device).expect("a device");
+                    state.on = !matches!(bid.event(), Bid::SwitchOff(_));
+                    matches!(bid.event(), Bid::SwitchOn(_))
                 }
+                Bid::Unlock(_) => {
+                    commands.entity(device).remove::<Guarded>();
+                    if let Ok(mut door) = doors.get_mut(device) {
+                        door.locked = false;
+                    }
+                    false
+                }
+                _ => unreachable!(),
+            };
+            if run {
+                commands.trigger(Activate { device, by: By::Level });
             }
         }
         Bid::Set(name, value) => {
@@ -780,13 +757,7 @@ fn hurt_party(
         }
         let rolled = rng.roll(hurt.0);
         if rolled > 0 {
-            crate::game::party::damage_member(
-                entity,
-                &mut member,
-                rolled,
-                &mut laying,
-                &mut damage,
-            );
+            crate::game::hits::hurt(entity, &mut member, rolled, None, (&mut laying, &mut damage));
         }
     }
 }

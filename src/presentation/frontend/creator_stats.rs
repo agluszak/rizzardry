@@ -1,17 +1,20 @@
 //! Retail profession and attributes page of character creation.
-use super::{Action, Creation, CreatorChoice, Page};
+use super::{Action, Creation, CreatorChoice, NameInput, NicknameInput, Page};
 use crate::content::characters::{Attribute, Gender, Profession, Realm, Skill};
 use crate::content::ui::SpriteSheet;
-use crate::game::actors::{Abilities, Armour, Attributes, Nature, Resistances, UsableSkills};
-use crate::game::characters::draft::{self, Allotted, Forced, Picked, Points};
+use crate::game::actors::{
+    Abilities, Armour, Attributes, HitPlaces, Nature, Resistances, UsableSkills,
+};
+use crate::game::characters::draft::{self, Allotment, Allotted, Picked};
 use crate::game::characters::progression::SpellPicks;
-use crate::game::characters::{Birth, Calling, Identity, Training, Vitals};
+use crate::game::characters::{Birth, Calling, Training, Vitals};
 use crate::game::magic::SpellPoints;
 use crate::presentation::retail_controls::{ControlSkin, FocusHighlight, set_enabled};
 use crate::presentation::screen_art::visible_if;
 use crate::presentation::screen_art::{BitmapText, Picture, spawn_picture};
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::prelude::*;
+use bevy::text::EditableText;
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Button;
 use enumset::EnumSet;
@@ -101,6 +104,29 @@ pub(super) fn button(
     ));
 }
 
+pub(super) fn navigation(
+    commands: &mut Commands,
+    parent: Entity,
+    sheet: Handle<SpriteSheet>,
+    reset: Option<Action>,
+    back: Option<Page>,
+    next: Action,
+) {
+    button(commands, parent, sheet.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
+    for (x, frame, action, inactive) in [
+        (508., 20, reset, 23),
+        (552., 12, back.map(Action::Page), 15),
+        (596., if next == Action::Finish { 16 } else { 8 }, Some(next), 0),
+    ] {
+        let at = Vec2::new(x, 450.);
+        if let Some(action) = action {
+            button(commands, parent, sheet.clone(), at, frame, action);
+        } else {
+            spawn_picture(commands, parent, sheet.clone(), inactive, at);
+        }
+    }
+}
+
 /// The creator's shared retail frame; each retained page owns its own controls.
 pub(super) fn frame(commands: &mut Commands, parent: Entity, assets: &AssetServer, page: Page) {
     let pieces: Handle<SpriteSheet> = assets.load("retail://data/char generation/cg_pieces.sti");
@@ -109,98 +135,46 @@ pub(super) fn frame(commands: &mut Commands, parent: Entity, assets: &AssetServe
     for (frame, x, y) in [(0, 195., 0.), (1, 0., 0.), (2, 10., 12.), (4, 0., 450.)] {
         spawn_picture(commands, parent, pieces.clone(), frame, Vec2::new(x, y));
     }
+    use bevy::text::Justify::{Center, Right};
     if page == Page::Identity {
         spawn_picture(commands, parent, pieces.clone(), 3, Vec2::new(5., 165.));
-    } else {
+    }
+    for y in [354., 388.].into_iter().filter(|_| !matches!(page, Page::Review | Page::Magic)) {
+        spawn_picture(commands, parent, pieces.clone(), 5, Vec2::new(143., y));
+    }
+    label(commands, parent, heading, Vec2::new(195., 14.), 445., Center, Value::Title(page));
+    let mut line = |x, y, width, justify, value| {
+        label(commands, parent, font.clone(), Vec2::new(x, y), width, justify, value)
+    };
+    if page != Page::Identity {
         for i in 0..3 {
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(5., 180. + i as f32 * 14.),
-                188.,
-                bevy::text::Justify::Center,
-                Value::Summary(i),
-            );
+            line(5., 180. + i as f32 * 14., 188., Center, Value::Summary(i));
         }
     }
-    label(
-        commands,
-        parent,
-        heading,
-        Vec2::new(195., 14.),
-        445.,
-        bevy::text::Justify::Center,
-        Value::Title(page),
-    );
     for i in 0..5 {
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(8., 280. + i as f32 * 11.),
-            180.,
-            bevy::text::Justify::Center,
-            Value::Help(page, i),
-        );
+        line(8., 280. + i as f32 * 11., 180., Center, Value::Help(page, i));
     }
-    if page == Page::Review {
-        for line in 0..3 {
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(8., 412. + line as f32 * 11.),
-                180.,
-                bevy::text::Justify::Center,
-                Value::Error(line),
-            );
+    match page {
+        Page::Review => {
+            for i in 0..3 {
+                line(8., 412. + i as f32 * 11., 180., Center, Value::Error(i));
+            }
         }
-    }
-    if page != Page::Review && page != Page::Magic {
-        for y in [354., 388.] {
-            spawn_picture(commands, parent, pieces.clone(), 5, Vec2::new(143., y));
+        Page::Magic => {}
+        _ => {
+            for i in 0..2 {
+                let dy = i as f32 * 11.;
+                line(8., 354. + dy, 130., Center, Value::LimitLabel(page, i));
+                line(8., 388. + dy, 130., Center, Value::TotalLabel(i));
+            }
+            line(145., 358., 45., Right, Value::Limit(page));
+            line(145., 392., 45., Right, Value::Total(page));
         }
-        for line in 0..2 {
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(8., 354. + line as f32 * 11.),
-                130.,
-                bevy::text::Justify::Center,
-                Value::LimitLabel(page, line),
-            );
-            label(
-                commands,
-                parent,
-                font.clone(),
-                Vec2::new(8., 388. + line as f32 * 11.),
-                130.,
-                bevy::text::Justify::Center,
-                Value::TotalLabel(line),
-            );
-        }
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(145., 358.),
-            45.,
-            bevy::text::Justify::Right,
-            Value::Limit(page),
-        );
-        label(
-            commands,
-            parent,
-            font,
-            Vec2::new(145., 392.),
-            45.,
-            bevy::text::Justify::Right,
-            Value::Total(page),
-        );
     }
 }
+
+const PROFESSION_FRAMES: [usize; 15] = [10, 24, 8, 2, 16, 20, 12, 28, 6, 0, 18, 22, 4, 14, 26];
+const RACE_FRAMES: [usize; 11] = [8, 4, 12, 16, 14, 20, 0, 10, 2, 18, 6];
 
 pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServer) {
     let load = |path: &str| assets.load(crate::content::paths::sheet(path));
@@ -224,6 +198,9 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
     frame(commands, parent, assets, Page::Identity);
     spawn_picture(commands, parent, stats.clone(), 0, Vec2::new(195., 43.));
     use bevy::text::Justify::{Center, Left, Right};
+    let mut line = |x, y, width, justify, value| {
+        label(commands, parent, font.clone(), Vec2::new(x, y), width, justify, value);
+    };
     for (id, x, y, width, justify) in [
         (0x96, 424., 57., 195., Center),
         (0x87, 473., 169., 143., Left),
@@ -238,7 +215,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
         (0xb9, 221., 363., 202., Center),
         (0x87, 487., 420., 125., Left),
     ] {
-        label(commands, parent, font.clone(), Vec2::new(x, y), width, justify, Value::String(id));
+        line(x, y, width, justify, Value::String(id));
     }
     for (field, x, y, width) in [
         (Value::Remaining, 445., 169., 22.),
@@ -249,75 +226,32 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
         (Value::Capacity, 559., 285., 39.),
         (Value::SkillTotal, 454., 420., 22.),
     ] {
-        label(commands, parent, font.clone(), Vec2::new(x, y), width, Right, field);
+        line(x, y, width, Right, field);
     }
     for i in 0..7 {
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(224., 230. + i as f32 * 14.),
-            195.,
-            Left,
-            Value::Trait(i),
-        );
+        line(224., 230. + i as f32 * 14., 195., Left, Value::Trait(i));
     }
     for i in 0..5 {
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(441., 345. + i as f32 * 14.),
-            170.,
-            Left,
-            Value::ProfessionSkill(i),
-        );
+        line(441., 345. + i as f32 * 14., 170., Left, Value::ProfessionSkill(i));
     }
     for (i, attribute) in EnumSet::<Attribute>::all().iter().enumerate() {
         let y = 70. + 14. * i as f32;
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(425., y),
-            120.,
-            Left,
-            Value::String(0x274 + i),
-        );
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(546., y),
-            21.,
-            Right,
-            Value::Attribute(attribute),
-        );
-        label(
-            commands,
-            parent,
-            font.clone(),
-            Vec2::new(586., y),
-            14.,
-            Right,
-            Value::Allocated(attribute),
-        );
-        button(
-            commands,
-            parent,
-            controls.clone(),
-            Vec2::new(570., y),
-            25,
-            Action::Attribute(attribute, false),
-        );
-        button(
-            commands,
-            parent,
-            controls.clone(),
-            Vec2::new(604., y),
-            30,
-            Action::Attribute(attribute, true),
-        );
+        line(425., y, 120., Left, Value::String(0x274 + i));
+        line(546., y, 21., Right, Value::Attribute(attribute));
+        line(586., y, 14., Right, Value::Allocated(attribute));
+    }
+    for (i, attribute) in EnumSet::<Attribute>::all().iter().enumerate() {
+        let y = 70. + 14. * i as f32;
+        for (x, frame, up) in [(570., 25, false), (604., 30, true)] {
+            button(
+                commands,
+                parent,
+                controls.clone(),
+                Vec2::new(x, y),
+                frame,
+                Action::Allocate(Allotment::Attribute(attribute), up),
+            );
+        }
     }
     for (i, (name, icon, left, right)) in [
         (Value::Profession, Icon::Profession, Action::Profession(-1), Action::Profession(1)),
@@ -352,15 +286,15 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
             ChildOf(parent),
         ));
     }
-    for (i, realm) in ["fire", "water", "air", "earth", "mental", "divine"].into_iter().enumerate()
+    for (i, (file, frame, _)) in crate::presentation::screen_art::REALM_ART.into_iter().enumerate()
     {
+        let realm = Realm::try_from(i as u8).unwrap();
         let x = 230. + (i / 2) as f32 * 63.;
         let y = 384. + (i % 2) as f32 * 26.;
-        let frame = [3, 8, 8, 1, 14, 11][i];
         spawn_picture(
             commands,
             parent,
-            load(&format!("spell casting/{realm}_realm")),
+            crate::presentation::screen_art::realm_icon(assets, file),
             frame,
             Vec2::new(x, y),
         );
@@ -371,16 +305,17 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
             Vec2::new(x + 22., y + 2.),
             33.,
             Center,
-            Value::Resistance(
-                [Realm::Fire, Realm::Water, Realm::Air, Realm::Earth, Realm::Mental, Realm::Divine]
-                    [i],
-            ),
+            Value::Resistance(realm),
         );
     }
-    button(commands, parent, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    button(commands, parent, bottom.clone(), Vec2::new(508., 450.), 20, Action::ResetAttributes);
-    spawn_picture(commands, parent, bottom.clone(), 15, Vec2::new(552., 450.));
-    button(commands, parent, bottom, Vec2::new(596., 450.), 8, Action::Page(Page::Skills));
+    navigation(
+        commands,
+        parent,
+        bottom,
+        Some(Action::ResetAttributes),
+        None,
+        Action::Page(Page::Skills),
+    );
     for (choice, y) in [
         (CreatorChoice::Profession, 57.),
         (CreatorChoice::Race, 108.),
@@ -404,7 +339,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
                     (
                         Action::ChooseProfession(profession),
                         crate::content::ui::PROFESSION_NAMES + index,
-                        [10, 24, 8, 2, 16, 20, 12, 28, 6, 0, 18, 22, 4, 14, 26][index],
+                        PROFESSION_FRAMES[index],
                         profession_icons.clone(),
                     )
                 })
@@ -416,7 +351,7 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
                     (
                         Action::ChooseRace(race),
                         crate::content::ui::RACE_NAMES + index,
-                        [8, 4, 12, 16, 14, 20, 0, 10, 2, 18, 6][index],
+                        RACE_FRAMES[index],
                         race_icons.clone(),
                     )
                 })
@@ -458,15 +393,14 @@ pub(super) fn build(commands: &mut Commands, parent: Entity, assets: &AssetServe
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn refresh(
     session: Single<Ref<Creation>>,
     drafts: Query<(
-        (Ref<Points>, Ref<Forced>, Ref<Allotted>),
-        (Ref<Birth>, Ref<Calling>, Ref<Identity>),
+        Ref<Allotted>,
+        (Ref<Birth>, Ref<Calling>),
         (Ref<Abilities>, Ref<Training>, Ref<UsableSkills>),
         (Ref<Attributes>, Ref<Vitals>, Ref<Nature>),
-        (Ref<Armour>, Ref<Resistances>, Ref<SpellPoints>),
+        (Ref<Armour>, Ref<HitPlaces>, Ref<Resistances>, Ref<SpellPoints>),
         (Ref<SpellPicks>, Ref<Picked>),
     )>,
     art: Single<Ref<StatsAssets>>,
@@ -477,26 +411,23 @@ pub(super) fn refresh(
     mut icons: Query<(&Icon, &mut Picture)>,
     controls: Query<(Entity, &Action, Has<InteractionDisabled>), With<StatsControl>>,
     mut menus: Query<(&ChoiceMenu, &mut Node, &mut Visibility)>,
+    names: Query<Ref<EditableText>, Or<(With<NameInput>, With<NicknameInput>)>>,
     added: Query<(), Or<(Added<Value>, Added<Icon>, Added<StatsControl>, Added<ChoiceMenu>)>>,
     mut commands: Commands,
 ) {
     let Some(draft) = session.mode.draft() else { return };
-    let (spent, who, sheet, figures, defences, spells) =
+    let (allotted, who, sheet, figures, defences, spells) =
         drafts.get(draft).expect("the draft edited is a character");
-    let (points, forced, allotted) = spent;
-    let (birth, calling, identity) = who;
+    let (birth, calling) = who;
     let (abilities, training, usable) = sheet;
     let (attributes, vitals, nature) = figures;
-    let (armour, resistances, spell_points) = defences;
+    let (armour, places, resistances, spell_points) = defences;
     let (granted, picked) = spells;
     // The page shows the draft: redraw it only when the draft, the words
     // or the art change, or when the page gains parts.
-    let draft_changed = points.is_changed()
-        || forced.is_changed()
-        || allotted.is_changed()
+    let draft_changed = allotted.is_changed()
         || birth.is_changed()
         || calling.is_changed()
-        || identity.is_changed()
         || abilities.is_changed()
         || training.is_changed()
         || usable.is_changed()
@@ -504,6 +435,7 @@ pub(super) fn refresh(
         || vitals.is_changed()
         || nature.is_changed()
         || armour.is_changed()
+        || places.is_changed()
         || resistances.is_changed()
         || spell_points.is_changed()
         || granted.is_changed()
@@ -515,26 +447,60 @@ pub(super) fn refresh(
         && !sheets.is_changed()
         && !content.is_changed()
         && added.is_empty()
+        && !names.iter().any(|name| name.is_changed())
     {
         return;
     }
     let (race, gender, profession) = (birth.race, birth.gender, calling.profession);
-    let spent = (&*points, &*forced, &*allotted);
-    let attributes_left = draft::attributes_left(&points, &forced, &allotted);
+    let attributes_left = allotted.attributes_left();
     let (picks_left, picks) = super::spell_picks(&calling, &granted, &picked, &content);
     let string = |id| strings.get(id);
+    let font = sheets.get(&art.font);
     let wrap = |id, width| {
-        sheets
-            .get(&art.font)
-            .map(|font| crate::presentation::notices::wrap(font, string(id), width))
+        font.map(|font| crate::presentation::notices::wrap(font, string(id), width))
             .unwrap_or_default()
     };
-    let help = [0xe5, 0xe8, 0xe9, 0xea].map(|id| {
-        sheets
-            .get(&art.font)
-            .map(|f| crate::presentation::notices::wrap(f, string(id), 180))
+    let mut paragraphs = bevy::platform::collections::HashMap::<_, _>::default();
+    let mut line = |id, width, i: usize| {
+        paragraphs
+            .entry((id, width))
+            .or_insert_with(|| wrap(id, width))
+            .get(i)
+            .cloned()
             .unwrap_or_default()
+    };
+    let errors = font.map_or_else(Vec::new, |font| {
+        crate::presentation::notices::wrap(font, &session.message, 180)
     });
+    let race_chosen = session.choices.race;
+    let profession_chosen = session.choices.profession;
+    let complete = race_chosen && profession_chosen;
+    let profession_row = profession.row();
+    let bonus = session.choices.profession.then(|| {
+        format!(
+            "{} {}",
+            string(crate::content::ui::SKILL_NAMES + profession_row.bonus_skill as usize),
+            string(0xb2)
+        )
+    });
+    let traits = (if profession_chosen { profession_row.traits } else { EnumSet::empty() })
+        | (if race_chosen { race.row().traits } else { EnumSet::empty() });
+    let trait_name = |i| {
+        bonus
+            .as_deref()
+            .into_iter()
+            .chain(
+                traits
+                    .iter()
+                    .map(|ability| string(crate::content::ui::ABILITY_NAMES + ability as usize)),
+            )
+            .nth(i)
+            .unwrap_or_default()
+    };
+    let skill_name = |skill: Skill| string(crate::content::ui::SKILL_NAMES + skill as usize);
+    let when = |show: bool, value: &dyn Fn() -> String| {
+        if show { value() } else { String::new() }
+    };
     for (field, mut label) in &mut labels {
         let value = match *field {
             Value::String(0) => "-".to_owned(),
@@ -547,30 +513,22 @@ pub(super) fn refresh(
                 Page::Party => 0xcf,
             })
             .to_owned(),
-            Value::Help(page, i) => help[match page {
-                Page::Identity => 0,
-                Page::Magic => 3,
-                Page::Skills => 1,
-                _ => 2,
-            }]
-            .get(i)
-            .cloned()
-            .unwrap_or_default(),
-            Value::LimitLabel(page, line) => {
-                wrap(if page == Page::Skills { 0xe3 } else { 0xe2 }, 130)
-                    .get(line)
-                    .cloned()
-                    .unwrap_or_default()
+            Value::Help(page, i) => line(
+                match page {
+                    Page::Identity => 0xe5,
+                    Page::Magic => 0xea,
+                    Page::Skills => 0xe8,
+                    _ => 0xe9,
+                },
+                180,
+                i,
+            ),
+            Value::LimitLabel(page, i) => {
+                line(if page == Page::Skills { 0xe3 } else { 0xe2 }, 130, i)
             }
-            Value::TotalLabel(line) => wrap(0xe4, 130).get(line).cloned().unwrap_or_default(),
-            Value::Error(line) => sheets
-                .get(&art.font)
-                .map(|font| crate::presentation::notices::wrap(font, &session.message, 180))
-                .and_then(|lines| lines.get(line).cloned())
-                .unwrap_or_default(),
-            Value::Wrapped(id, line, width) => {
-                wrap(id, u32::from(width)).get(line).cloned().unwrap_or_default()
-            }
+            Value::TotalLabel(i) => line(0xe4, 130, i),
+            Value::Error(i) => errors.get(i).cloned().unwrap_or_default(),
+            Value::Wrapped(id, i, width) => line(id, u32::from(width), i),
             Value::Profession => string(if session.choices.profession {
                 crate::content::ui::PROFESSION_NAMES + profession as usize
             } else {
@@ -589,36 +547,16 @@ pub(super) fn refresh(
                 0x91
             })
             .to_owned(),
-            Value::Attribute(a) => {
-                if session.choices.race {
-                    attributes[a].to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::Allocated(a) => {
-                if session.choices.race {
-                    allotted.attributes[a].to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::SkillName(skill) => {
-                string(crate::content::ui::SKILL_NAMES + skill as usize).to_owned()
-            }
+            Value::Attribute(a) => when(race_chosen, &|| attributes[a].to_string()),
+            Value::Allocated(a) => when(race_chosen, &|| allotted.attributes[a].to_string()),
+            Value::SkillName(skill) => skill_name(skill).to_owned(),
             Value::Skill(skill) => training.0[skill].to_string(),
             Value::AllocatedSkill(skill) => allotted.skills[skill].to_string(),
-            Value::Remaining => {
-                if session.choices.profession && session.choices.race {
-                    attributes_left.to_string()
-                } else {
-                    String::new()
-                }
-            }
+            Value::Remaining => when(complete, &|| attributes_left.to_string()),
             Value::Limit(Page::Skills) => "5".into(),
             Value::Limit(_) => {
                 if session.choices.profession && session.choices.race {
-                    draft::step(points.attributes).to_string()
+                    draft::step(allotted.attribute_points).to_string()
                 } else {
                     picks.to_string()
                 }
@@ -627,7 +565,7 @@ pub(super) fn refresh(
                 format!("{picks_left}/{picks}")
             }
             Value::Total(Page::Skills) => {
-                format!("{}/{}", draft::skills_left(&points, &allotted), points.skills)
+                format!("{}/{}", allotted.skills_left(), allotted.skill_points)
             }
             Value::Total(_) if session.choices.profession && session.choices.race => format!(
                 "{}/{}",
@@ -645,50 +583,16 @@ pub(super) fn refresh(
                 _ => format!("{} 1 (Novice)", string(0x6b9)),
             },
             Value::Health => {
-                if session.choices.race && session.choices.profession {
-                    vitals.health.max.to_string()
-                } else if session.choices.race {
-                    "0".into()
-                } else {
-                    String::new()
-                }
+                when(race_chosen, &|| if complete { vitals.health.max } else { 0 }.to_string())
             }
-            Value::Stamina => {
-                if session.choices.race {
-                    vitals.stamina.max.to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::Capacity => {
-                if session.choices.race {
-                    (crate::game::characters::capacity(&attributes, nature.carry_factor) / 10)
-                        .to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::Armour => {
-                if session.choices.race {
-                    armour.average.to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::SpellPoints => {
-                if session.choices.race {
-                    spell_points.total().1.to_string()
-                } else {
-                    String::new()
-                }
-            }
-            Value::SkillTotal => {
-                if session.choices.profession {
-                    "15".into()
-                } else {
-                    String::new()
-                }
-            }
+            Value::Stamina => when(race_chosen, &|| vitals.stamina.max.to_string()),
+            Value::Capacity => when(race_chosen, &|| {
+                (crate::game::characters::capacity(&attributes, nature.carry_factor) / 10)
+                    .to_string()
+            }),
+            Value::Armour => when(race_chosen, &|| armour.average(&places).to_string()),
+            Value::SpellPoints => when(race_chosen, &|| spell_points.total().1.to_string()),
+            Value::SkillTotal => when(profession_chosen, &|| allotted.skill_points.to_string()),
             Value::Resistance(realm) => {
                 let amount = if session.choices.race || session.choices.profession {
                     resistances.realms[realm] - 25
@@ -698,75 +602,48 @@ pub(super) fn refresh(
                 if amount == 0 { "-".into() } else { format!("{amount:+}") }
             }
             Value::Trait(i) => {
-                let mut lines = Vec::new();
-                if session.choices.profession {
-                    lines.push(format!(
-                        "{} {}",
-                        string(
-                            crate::content::ui::SKILL_NAMES + profession.row().bonus_skill as usize
-                        ),
-                        string(0xb2)
-                    ));
+                let value = trait_name(i);
+                if label.value != value {
+                    label.value = value.to_owned();
                 }
-                let mut abilities = enumset::EnumSet::empty();
-                if session.choices.profession {
-                    abilities |= profession.row().traits;
-                }
-                if session.choices.race {
-                    abilities |= race.row().traits;
-                }
-                lines.extend(abilities.iter().map(|ability| {
-                    string(crate::content::ui::ABILITY_NAMES + ability as usize).to_owned()
-                }));
-                lines.get(i).cloned().unwrap_or_default()
+                continue;
             }
-            Value::ProfessionSkill(i) => {
-                if !session.choices.profession {
-                    String::new()
+            Value::ProfessionSkill(i) => when(profession_chosen, &|| {
+                if i == 0 {
+                    Some(profession_row.bonus_skill)
                 } else {
-                    let skill = if i == 0 {
-                        Some(profession.row().bonus_skill)
-                    } else {
-                        profession.row().skills.get(i - 1).copied()
-                    };
-                    skill
-                        .map(|s| string(crate::content::ui::SKILL_NAMES + s as usize).to_owned())
-                        .unwrap_or_default()
+                    profession_row.skills.get(i - 1).copied()
                 }
-            }
+                .map(skill_name)
+                .unwrap_or_default()
+                .to_owned()
+            }),
         };
         if label.value != value {
             label.value = value;
         }
-        if let Value::SkillName(skill) = *field {
-            let palette = (skill == profession.row().bonus_skill).then(|| art.blue.clone());
-            if label.palette != palette {
-                label.palette = palette;
-            }
-        }
-        if matches!(*field, Value::ProfessionSkill(0)) {
-            let palette = Some(art.blue.clone());
-            if label.palette != palette {
-                label.palette = palette;
-            }
+        let blue = match *field {
+            Value::SkillName(skill) => skill == profession_row.bonus_skill,
+            Value::ProfessionSkill(0) => true,
+            _ => continue,
+        };
+        let palette = blue.then(|| art.blue.clone());
+        if label.palette != palette {
+            label.palette = palette;
         }
     }
     for (icon, mut picture) in &mut icons {
         let (sheet, frame) = match icon {
             Icon::Profession => {
                 if session.choices.profession {
-                    (
-                        &art.profession_icons,
-                        [10, 24, 8, 2, 16, 20, 12, 28, 6, 0, 18, 22, 4, 14, 26]
-                            [profession as usize],
-                    )
+                    (&art.profession_icons, PROFESSION_FRAMES[profession as usize])
                 } else {
                     (&art.base_icons, 2)
                 }
             }
             Icon::Race => {
                 if session.choices.race {
-                    (&art.race_icons, [8, 4, 12, 16, 14, 20, 0, 10, 2, 18, 6][race as usize])
+                    (&art.race_icons, RACE_FRAMES[race as usize])
                 } else {
                     (&art.base_icons, 0)
                 }
@@ -786,31 +663,35 @@ pub(super) fn refresh(
             picture.frame = frame;
         }
     }
+    let mut attributes_done = None;
+    let mut reset_attributes = None;
+    let mut reset_skills = None;
+    let mut names_entered = None;
     for (entity, action, disabled) in &controls {
         let enabled = match *action {
-            Action::Attribute(attribute, true) => {
-                session.choices.complete()
-                    && draft::may_raise_attribute(spent, &abilities, attribute)
-            }
-            Action::Attribute(attribute, false) => {
-                session.choices.complete() && allotted.attributes[attribute] > 0
+            Action::Allocate(what, up) => {
+                (!matches!(what, Allotment::Attribute(_)) || session.choices.complete())
+                    && what.allowed(up, &allotted, (&abilities, &training, &usable))
             }
             Action::Page(Page::Skills) if session.mode.page() == Page::Magic => picks_left < picks,
             Action::Page(Page::Skills) => {
-                session.choices.complete() && super::attributes_done(spent, &abilities)
+                session.choices.complete()
+                    && *attributes_done.get_or_insert_with(|| allotted.attributes_done(&abilities))
             }
-            Action::ResetAttributes => allotted.attributes.values().any(|&put| put > 0),
-            Action::Skill(skill, true) => {
-                draft::may_raise_skill((&points, &allotted), (&training, &usable), skill)
+            Action::ResetAttributes => *reset_attributes
+                .get_or_insert_with(|| allotted.attributes.values().any(|&put| put > 0)),
+            Action::ResetSkills => {
+                *reset_skills.get_or_insert_with(|| allotted.skills.values().any(|&put| put > 0))
             }
-            Action::Skill(skill, false) => allotted.skills[skill] > 0,
-            Action::ResetSkills => allotted.skills.values().any(|&put| put > 0),
-            Action::Page(Page::Review) => {
-                super::skills_done((&points, &allotted), (&training, &usable))
-            }
-            Action::Finish => {
-                !identity.full_name.trim().is_empty() && !identity.name.trim().is_empty()
-            }
+            Action::Page(Page::Review) => allotted.skills_done((&training, &usable)),
+            Action::Finish => *names_entered.get_or_insert_with(|| {
+                names
+                    .iter()
+                    .filter(|name| name.value().chars().any(|c| !c.is_whitespace()))
+                    .take(3)
+                    .count()
+                    == 2
+            }),
             Action::ChooseProfession(choice) => {
                 let gender = crate::game::characters::creation::default_gender(
                     choice,
@@ -829,5 +710,108 @@ pub(super) fn refresh(
         let show = session.choices.open == Some(menu.0);
         crate::presentation::screen_art::display_if(&mut node, show);
         visibility.set_if_neq(visible_if(show));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::characters::Identity;
+    use crate::game::characters::draft::newborn_bundle;
+    use crate::presentation::frontend::{
+        CreationMode, CreatorChoices, MadeIn, Making, MenuPage, Screen, Session, activate,
+        commit_creation,
+    };
+    use bevy::app::AppExit;
+    use bevy::input_focus::InputFocus;
+    use bevy::ui_widgets::Activate;
+
+    #[test]
+    fn finish_reads_the_names_entered_for_a_new_character() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<crate::game::data::Catalogs>()
+            .init_resource::<Assets<SpriteSheet>>()
+            .init_resource::<InputFocus>()
+            .init_resource::<NextState<Session>>()
+            .init_resource::<NextState<MenuPage>>()
+            .init_resource::<NextState<Screen>>()
+            .add_message::<AppExit>()
+            .add_systems(Update, refresh)
+            .add_systems(PostUpdate, commit_creation)
+            .add_observer(activate);
+        let world = app.world_mut();
+        let draft = world
+            .spawn((
+                newborn_bundle(""),
+                Allotted::default(),
+                Birth { race: crate::content::characters::Race::Human, gender: Gender::Male },
+                Calling::begun(Profession::Fighter),
+                Abilities::default(),
+                Training::default(),
+                UsableSkills::default(),
+                Attributes::default(),
+                Nature::default(),
+                Armour::default(),
+                HitPlaces::default(),
+                Resistances::default(),
+                Picked::default(),
+            ))
+            .id();
+        world.get_mut::<Identity>(draft).unwrap().portrait = "hummf".into();
+        let existing = world.spawn(newborn_bundle("Taken")).id();
+        let session = world
+            .spawn(Creation {
+                mode: CreationMode::Editing { draft, page: Page::Review },
+                choices: CreatorChoices { profession: true, race: true, gender: true, open: None },
+                party: vec![],
+                selected: None,
+                message: String::new(),
+            })
+            .id();
+        for member in [existing, draft] {
+            world.entity_mut(member).insert(MadeIn(session));
+        }
+        let candidates = |app: &App| {
+            let session = app.world().entity(session);
+            session
+                .get::<Creation>()
+                .unwrap()
+                .candidates(session.get::<Making>())
+                .collect::<Vec<_>>()
+        };
+        world.spawn(StatsAssets {
+            font: default(),
+            base_icons: default(),
+            profession_icons: default(),
+            race_icons: default(),
+            gender_icons: default(),
+            blue: default(),
+        });
+        let name = world.spawn((NameInput, EditableText::default())).id();
+        let nickname = world.spawn((NicknameInput, EditableText::default())).id();
+        let finish = world.spawn((Action::Finish, StatsControl)).id();
+        app.update();
+        assert!(app.world().get::<InteractionDisabled>(finish).is_some());
+        for (entity, value) in [(name, "Test Fighter"), (nickname, "Taken")] {
+            app.world_mut().get_mut::<EditableText>(entity).unwrap().editor_mut().set_text(value);
+        }
+        app.update();
+        assert!(app.world().get::<InteractionDisabled>(finish).is_none());
+        assert!(app.world().get::<Identity>(draft).unwrap().name.is_empty());
+        app.world_mut().trigger(Activate { entity: finish });
+        app.update();
+        assert_eq!(candidates(&app), [existing]);
+        assert_eq!(
+            app.world().get::<Creation>(session).unwrap().message,
+            "A character with that nickname already exists."
+        );
+        app.world_mut().get_mut::<EditableText>(nickname).unwrap().editor_mut().set_text("Tester");
+        app.update();
+        app.world_mut().trigger(Activate { entity: finish });
+        app.update();
+        assert_eq!(candidates(&app), [existing, draft]);
+        let identity = app.world().get::<Identity>(draft).unwrap();
+        assert_eq!((&*identity.full_name, &*identity.name), ("Test Fighter", "Tester"));
     }
 }

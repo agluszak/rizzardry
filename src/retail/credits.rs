@@ -5,10 +5,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Credits, super::LoadError> {
     if !bytes.starts_with(&[0xff, 0xfe]) || !bytes.len().is_multiple_of(2) {
         return Err(super::LoadError::Invalid("credits require UTF-16LE with a BOM".into()));
     }
-    let units: Vec<_> =
-        bytes[2..].as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
-    let text =
-        String::from_utf16(&units).map_err(|error| super::LoadError::Invalid(error.to_string()))?;
+    let text: String = char::decode_utf16(crate::bytes::utf16le(&bytes[2..]))
+        .collect::<Result<_, _>>()
+        .map_err(|error| super::LoadError::Invalid(error.to_string()))?;
     let lines = text
         .lines()
         .filter(|line| !line.starts_with('*'))

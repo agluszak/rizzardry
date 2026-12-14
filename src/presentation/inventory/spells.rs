@@ -81,24 +81,29 @@ pub(super) fn refresh(
     characters: Query<&crate::game::actors::Resistances>,
     mut values: Query<(&Value, &mut BitmapText)>,
     mut segments: Query<(&Segment, &mut PictureCrop, &mut Picture)>,
+    mut scratch: Local<String>,
 ) {
     let scores = characters.get(screen.member).unwrap();
+    let mut measurements = enum_map::EnumMap::<Realm, Option<(f32, f32, bool)>>::default();
     for (value, mut text) in &mut values {
-        let desired = scores.realms[value.0].to_string();
-        if text.value != desired {
-            text.value = desired;
-        }
+        crate::presentation::screen_art::format_text(
+            &mut text,
+            &mut scratch,
+            format_args!("{}", scores.realms[value.0]),
+        );
     }
     for (segment, mut crop, mut picture) in &mut segments {
-        let base = scores.base[segment.realm];
-        let total = scores.realms[segment.realm];
-        let filled = base.min(total).clamp(0, 125) as f32;
-        let extra = (total - base).max(0).min(125 - filled as i32) as f32;
-        let missing = (base - total).max(0).min(125 - filled as i32) as f32;
-        let start = if segment.bonus { filled } else { 0.0 };
-        let width = if segment.bonus { extra.max(missing) } else { filled };
+        let (filled, extra, reduced) = *measurements[segment.realm].get_or_insert_with(|| {
+            let base = scores.base[segment.realm];
+            let total = scores.realms[segment.realm];
+            let filled = base.min(total).clamp(0, 125);
+            let delta = total - base;
+            (filled as f32, delta.abs().min(125 - filled) as f32, delta < 0)
+        });
+        let (start, width) = if segment.bonus { (filled, extra) } else { (0.0, filled) };
         crop.set_if_neq(PictureCrop::horizontal(start, start + width));
-        let frame = if segment.bonus && missing > 0.0 { 2 } else { usize::from(segment.bonus) };
+        let frame =
+            if segment.bonus && reduced && extra > 0.0 { 2 } else { usize::from(segment.bonus) };
         if picture.frame != frame {
             picture.frame = frame;
         }

@@ -23,27 +23,20 @@ pub mod spell;
 use bevy::prelude::*;
 
 use self::conduct::Conduct;
-use super::action::{Acts, Attempt};
+use super::action::{Attempt, act};
 use super::{Battle, Combatants};
-use crate::game::world::population::Temper;
+use crate::game::world::population::Monster;
 use crate::game::{characters::Vitals, rng::GameRng};
 
-/// A monster with no orders decides what to do with its moment.
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct Deliberates {
-    #[event_target]
-    pub monster: Entity,
-}
-
 /// Resolve conduct, special attacks, spells and ordinary actions in order.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn deliberate(
-    deliberates: On<Deliberates>,
+pub(super) fn deliberate(
+    In(monster): In<Entity>,
     fight: Single<Option<&Combatants>, With<Battle>>,
     bodies: Query<&Vitals>,
+    sides: crate::game::world::hostility::Sides,
     monsters: Query<(
-        crate::game::world::hostility::Allegiances,
-        &Temper,
+        crate::game::world::hostility::StandingBody,
+        &Monster,
         &crate::game::actors::arm::Arms,
         Has<super::turn::Fleeing>,
         Has<crate::game::npcs::Embodies>,
@@ -57,12 +50,13 @@ fn deliberate(
     spells: spell::Spells,
     guards: guard::Guards,
     mut commands: Commands,
+    content: Res<crate::game::data::Catalogs>,
 ) -> Result {
-    let monster = deliberates.monster;
     let gap = places.gap(monster, *party);
-    let (standing, temper, reach, fleeing, npc) = monsters.get(monster)?;
+    let (standing, body, reach, fleeing, npc) = monsters.get(monster)?;
+    let temper = &content.species[body.species].temper;
     let (conduct, runs_on) = conduct::conduct(
-        (standing.standing(), bodies.get(monster)?, temper),
+        (standing.standing(&sides), bodies.get(monster)?, temper),
         (gap, fleeing, npc),
         &mut rng,
     );
@@ -81,8 +75,7 @@ fn deliberate(
                 .copied()
                 .filter(|&body| bodies.get(body).is_ok_and(|vitals| !vitals.is_dead()));
             let views = perception.view(monster, living);
-            let closes =
-                !temper.0.prefers_range && reach.longest().is_some() && !reach.reaches(gap);
+            let closes = !temper.prefers_range && reach.longest().is_some() && !reach.reaches(gap);
             let chosen = if closes {
                 None
             } else {
@@ -98,10 +91,6 @@ fn deliberate(
         Conduct::Hold => Attempt::Hold,
         _ => Attempt::Retreat(conduct),
     };
-    commands.trigger(Acts { actor: monster, action });
+    commands.run_system_cached_with(act, (monster, action));
     Ok(())
-}
-
-pub fn plugin(app: &mut App) {
-    app.add_observer(deliberate);
 }

@@ -2,7 +2,7 @@
 use super::ActorId;
 use crate::{
     content::{
-        items::{EquipClass, ItemCatalog, ItemDefinition, ItemId, QuantityKind},
+        items::{AMMUNITION_BUNDLE, EquipClass, ItemCatalog, ItemDefinition, ItemId, QuantityKind},
         npcs::NpcDefinition,
     },
     game::{
@@ -24,41 +24,39 @@ pub struct MerchantStock {
     maintained: u64,
 }
 
-/// What a merchant has of one kind to sell: its items of that kind taken
-/// together, or one bundle of ammunition.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shelf {
-    pub item: ItemId,
-    pub first: Entity,
-    pub units: u32,
+/// A shelf is either a whole ammunition bundle, or all the stock of one
+/// item. Listing, pricing and transfer group stock by the same key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Shelf {
+    Bundle(Entity),
+    Kind(ItemId),
 }
 
-/// A merchant's shelves, in the order its stock came in.
-pub fn shelves(held: &Items, merchant: Entity, catalog: &ItemCatalog) -> Vec<Shelf> {
-    let mut shelves: Vec<Shelf> = Vec::new();
-    for &item in held.stowed(merchant) {
-        let Some(id) = held.id(item) else { continue };
-        let units = held.units(item);
-        let bundled = catalog[id].class == EquipClass::Ammunition;
-        match shelves.iter_mut().find(|shelf| shelf.item == id).filter(|_| !bundled) {
-            Some(shelf) => shelf.units += units,
-            None => shelves.push(Shelf { item: id, first: item, units }),
+impl Shelf {
+    fn of(item: Entity, definition: &ItemDefinition) -> Self {
+        if definition.class == EquipClass::Ammunition {
+            Self::Bundle(item)
+        } else {
+            Self::Kind(definition.id)
         }
     }
-    shelves
 }
 
-fn stock_for<'a>(
-    held: &'a Items,
-    merchant: Entity,
-    first: Entity,
-    item: &ItemDefinition,
-) -> impl Iterator<Item = Entity> + 'a {
-    let (bundled, id) = (item.class == EquipClass::Ammunition, item.id);
-    held.stowed(merchant)
-        .iter()
-        .copied()
-        .filter(move |&e| if bundled { e == first } else { held.id(e) == Some(id) })
+/// A merchant's shelves, in the order its stock came in. Each row points
+/// to the first actual item it represents.
+pub fn shelves<'a>(held: &'a Items, merchant: Entity) -> Vec<(Entity, &'a ItemDefinition, u32)> {
+    let mut positions = std::collections::HashMap::new();
+    let mut shelves = Vec::new();
+    for &item in held.stowed(merchant) {
+        let Some((id, units)) = held.id_and_units(item) else { continue };
+        let Some(definition) = held.definition_for(id) else { continue };
+        let row = *positions.entry(Shelf::of(item, definition)).or_insert_with(|| {
+            shelves.push((item, definition, 0));
+            shelves.len() - 1
+        });
+        shelves[row].2 += units;
+    }
+    shelves
 }
 
 /// Put `units` of an item on a merchant's shelves: ammunition come from the
@@ -70,16 +68,13 @@ fn stock(commands: &mut Commands, merchant: Entity, definition: &ItemDefinition,
         commands.trigger(Put { item, at: Place::Container(merchant) });
     };
     if definition.class == EquipClass::Ammunition {
-        (0..units).for_each(|_| put(25));
+        (0..units).for_each(|_| put(AMMUNITION_BUNDLE as u16));
     } else if definition.quantity == QuantityKind::Stack {
         if units > 0 {
             put(units as u16);
         }
     } else {
-        let charges = match definition.quantity {
-            QuantityKind::None => 1,
-            _ => definition.initial_quantity.maximum() as u16,
-        };
+        let charges = definition.full_quantity();
         (0..units).for_each(|_| put(charges));
     }
 }
@@ -97,9 +92,10 @@ pub fn open(
 ) {
     commands.entity(merchant).insert(MerchantStock { restocked: now, maintained: now });
     for rule in &d.stock {
-        let probability = if rule.persistent { 100 } else { chance(&items[rule.item], level) };
+        let item = &items[rule.item];
+        let probability = if rule.persistent { 100 } else { chance(item, level) };
         let count = (0..rule.quantity).filter(|_| rng.below(100) < probability).count() as u32;
-        stock(commands, merchant, &items[rule.item], count);
+        stock(commands, merchant, item, count);
     }
 }
 
@@ -114,7 +110,7 @@ pub enum TradeError {
     Rejected,
     Busy,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TradeSource {
     /// Something of the merchant's stock, which names its shelf.
     Stock(Entity),
@@ -128,16 +124,25 @@ pub struct Quote {
     pub quantity: u32,
     pub gold: u32,
 }
-/// Something a merchant is to have on its shelves from a time on (retail
-/// `AddNpcItemWithDelay`): it is there when the merchant is next visited
-/// after that time.
+/// Stock due on a future visit to this merchant.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Delivery {
+#[relationship(relationship_target = Deliveries)]
+pub(super) struct Delivery {
+    #[relationship]
     pub merchant: Entity,
     pub item: ItemId,
     pub units: u32,
-    /// Game milliseconds.
     pub due: u64,
+}
+
+#[derive(Component, Debug)]
+#[relationship_target(relationship = Delivery, linked_spawn)]
+pub(super) struct Deliveries(Vec<Entity>);
+
+impl Deliveries {
+    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.0.iter().copied()
+    }
 }
 
 /// The party visits someone, who keeps shop if a merchant.
@@ -181,13 +186,14 @@ fn replenish(
         if !persistent && r.item == ItemId(0x1fc) && !templar {
             continue;
         }
-        let stacks = items[r.item].quantity == QuantityKind::Stack;
-        let have = if stacks { have(r.item).min(1) } else { have(r.item) };
+        let item = &items[r.item];
+        let have = have(r.item);
+        let have = if item.quantity == QuantityKind::Stack { have.min(1) } else { have };
         let wanted = u32::from(r.quantity);
         if wanted == 0 || have > wanted / 2 {
             continue;
         }
-        if !persistent && rng.below(100) >= chance(&items[r.item], level) {
+        if !persistent && rng.below(100) >= chance(item, level) {
             continue;
         }
         let n = wanted - have;
@@ -196,204 +202,181 @@ fn replenish(
             1 => n - n / 2,
             _ => n,
         };
-        stock(commands, merchant, &items[r.item], n);
+        stock(commands, merchant, item, n);
     }
 }
-/// The best Communication among those who can act.
-pub fn communication<'a>(able: impl Iterator<Item = &'a crate::game::actors::Skills>) -> u32 {
-    able.map(|skills| skills[crate::content::characters::Skill::Communication]).max().unwrap_or(0)
+/// Retail values ammunition per bundle, rounding the value of loose rounds up.
+pub(super) fn ammunition_value(value: u32, units: u32) -> u64 {
+    (u64::from(value) * u64::from(units)).div_ceil(u64::from(AMMUNITION_BUNDLE))
 }
-fn price(
-    d: &NpcDefinition,
-    item: &ItemDefinition,
-    units: u32,
-    identified: bool,
-    buying: bool,
-    skill: u32,
-) -> u32 {
+
+fn price_factor(d: &NpcDefinition, buying: bool, skill: u32) -> f32 {
     let mut adjustment = skill as f32 * 0.002;
     if adjustment > (d.sell_factor - d.buy_factor).abs() / 2.0 {
         adjustment /= 2.0;
     }
     let factor = if buying { d.sell_factor - adjustment } else { d.buy_factor + adjustment };
-    let factor = if factor <= 0.0 { 0.1 } else { factor };
-    let amount = if item.class == EquipClass::Ammunition {
-        let value = (u64::from(item.value) * u64::from(units))
-            .div_ceil(u64::from(crate::content::items::AMMUNITION_BUNDLE));
-        (factor * value as f32) as u64
-    } else {
-        u64::from((factor * item.value as f32) as u32) * u64::from(units)
-    };
-    (if identified { amount } else { amount / 4 }).clamp(1, u64::from(u32::MAX)) as u32
+    if factor <= 0.0 { 0.1 } else { factor }
 }
 /// Whether the party has the item to sell or give: in its pool, or in a
 /// pack of one of its members (worn items are not for sale).
-pub fn for_sale(item: Entity, roster: &PartyRoster, held: &Items) -> Result<(), TradeError> {
-    if held.pooled(item)
+pub fn for_sale(item: Entity, roster: &PartyRoster, held: &Items) -> bool {
+    held.pooled(item)
         || held.carried_at(item).is_some_and(|(member, at)| {
             matches!(at, crate::game::items::CarriedAt::Packed(_)) && roster.contains(&member)
         })
-    {
-        Ok(())
-    } else {
-        Err(TradeError::StaleSelection)
-    }
-}
-fn quantity(d: &ItemDefinition, asked: u32, available: u32) -> Result<(), TradeError> {
-    if asked == 0 || asked > available || (d.class == EquipClass::Ammunition && asked != available)
-    {
-        Err(TradeError::InvalidQuantity)
-    } else {
-        Ok(())
-    }
 }
 /// Read-only economic inputs. Pricing does not reserve stock or mutate inventories.
 #[derive(SystemParam)]
 pub struct Pricing<'w, 's> {
     stocks: Query<'w, 's, (&'static ActorId, &'static MerchantStock)>,
-    roster: Single<'w, 's, &'static PartyRoster>,
-    members:
-        Query<'w, 's, (&'static crate::game::actors::Skills, Has<crate::game::actors::CanAct>)>,
+    speakers: crate::game::party::roster::Communication<'w, 's>,
     held: Items<'w, 's>,
     content: Res<'w, Catalogs>,
 }
 impl Pricing<'_, '_> {
-    pub fn select(&self, merchant: Entity, source: TradeSource) -> Result<Quote, TradeError> {
-        let terms = self.terms(merchant, source)?;
-        let units = if terms.item.class == EquipClass::Ammunition { terms.units } else { 1 };
-        terms.quote(merchant, source, units)
+    pub fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
+        self.terms_with(merchant, source, |_, _| {})
     }
 
-    pub fn quote_split(
+    fn terms_with(
         &self,
         merchant: Entity,
         source: TradeSource,
-        units: u32,
-    ) -> Result<(Quote, ItemId, u32, u32), TradeError> {
-        let terms = self.terms(merchant, source)?;
-        let quote = terms.quote(merchant, source, units)?;
-        let remaining = terms.units - units;
-        let price = if remaining == 0 { 0 } else { terms.quote(merchant, source, remaining)?.gold };
-        Ok((quote, terms.item.id, terms.units, price))
-    }
-
-    fn terms(&self, merchant: Entity, source: TradeSource) -> Result<Terms<'_>, TradeError> {
+        mut stock: impl FnMut(Entity, u32),
+    ) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
-        let roster = *self.roster;
-        let members = roster.iter().map(|m| self.members.get(m).expect("a member"));
-        let skill =
-            communication(members.filter(|(_, can_act)| *can_act).map(|(skills, _)| skills));
-        let d = &self.content.npcs[id.0];
+        let roster = *self.speakers.roster;
+        let keeper = &self.content.npcs[id.0];
         let (item, units, identified) = match source {
             TradeSource::Stock(of) => {
-                let id = self
+                let (id, selected_units) = self
                     .held
-                    .id(of)
-                    .filter(|_| self.held.stowed(merchant).contains(&of))
+                    .id_and_units(of)
+                    .filter(|_| self.held.stowed_at(of) == Some(merchant))
                     .ok_or(TradeError::StaleSelection)?;
                 let item = &self.content.items[id];
                 if item.merchant_cannot_sell {
                     return Err(TradeError::Unavailable);
                 }
-                let units =
-                    stock_for(&self.held, merchant, of, item).map(|e| self.held.units(e)).sum();
+                let units = if item.class == EquipClass::Ammunition {
+                    stock(of, selected_units);
+                    selected_units
+                } else {
+                    self.held
+                        .stowed(merchant)
+                        .iter()
+                        .copied()
+                        .filter_map(|entity| {
+                            let units = self.held.units_of(entity, id)?;
+                            stock(entity, units);
+                            Some(units)
+                        })
+                        .sum()
+                };
                 (item, units, true)
             }
             TradeSource::Party(source) => {
-                for_sale(source, roster, &self.held)?;
-                let (Some(id), Some(known)) = (self.held.id(source), self.held.known(source))
-                else {
+                if !for_sale(source, roster, &self.held) {
                     return Err(TradeError::StaleSelection);
-                };
-                let item = &self.content.items[id];
+                }
+                let (item, known, count, _) =
+                    self.held.details(source).ok_or(TradeError::StaleSelection)?;
                 if item.crucial
                     || !item.class.merchant_class()
-                    || !d.accepted_classes.contains(item.class)
+                    || !keeper.accepted_classes.contains(item.class)
                 {
                     return Err(TradeError::Rejected);
                 }
-                (item, self.held.units(source), known.identified)
+                (item, u32::from(count.unwrap_or(1)), known.identified)
             }
         };
-        Ok(Terms { merchant: d, item, units, identified, skill })
+        let skill = self.speakers.best().map_or(0, |(_, skill)| skill);
+        let factor = price_factor(keeper, matches!(source, TradeSource::Stock(_)), skill);
+        Ok(Terms { merchant, source, item, units, identified, factor })
     }
 }
 
 pub(super) fn settle(world: &mut World, party: Entity, quote: Quote) -> Result<(), TradeError> {
-    let (id, capacity, sources) =
-        world.run_system_cached_with(purchase, quote).map_err(|_| TradeError::Unavailable)??;
-    match quote.source {
-        TradeSource::Stock(_) => {
+    let transfer =
+        world.run_system_cached_with(transfer, quote).map_err(|_| TradeError::Unavailable)??;
+    match transfer {
+        Transfer::Buy(sources) => {
             if world.get::<PartyInventory>(party).expect("the party").gold < quote.gold {
                 return Err(TradeError::Funds);
             }
-            if !items::buy(world, party, &sources, id, capacity) {
+            if !items::buy(world, party, &sources) {
                 return Err(TradeError::Capacity);
             }
             world.get_mut::<PartyInventory>(party).expect("the party").gold -= quote.gold;
         }
-        TradeSource::Party(source) => {
-            items::sell(world, source, quote.quantity as u16, quote.merchant, capacity);
+        Transfer::Sell(source) => {
+            items::sell(world, source, quote.quantity as u16, quote.merchant);
             world.get_mut::<PartyInventory>(party).expect("the party").gold += quote.gold;
         }
     }
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
-fn purchase(
-    In(q): In<Quote>,
-    pricing: Pricing,
-) -> Result<(ItemId, u16, Vec<(Entity, u16)>), TradeError> {
-    let terms = pricing.terms(q.merchant, q.source)?;
-    if terms.quote(q.merchant, q.source, q.quantity)?.gold != q.gold {
-        return Err(TradeError::PriceChanged);
-    }
-    let item = terms.item;
-    let (capacity, sources) = match q.source {
-        TradeSource::Stock(first) => {
-            let mut left = q.quantity;
-            let sources = stock_for(&pricing.held, q.merchant, first, item)
-                .map_while(|source| {
-                    let amount = left.min(pricing.held.units(source));
-                    left -= amount;
-                    (amount > 0).then_some((source, amount as u16))
-                })
-                .collect();
-            let limit =
-                if item.quantity == QuantityKind::Stack { item.stack_limit.into() } else { 0 };
-            (limit, sources)
-        }
-        TradeSource::Party(_) => (item.initial_quantity.maximum() as u16, Vec::new()),
-    };
-    Ok((item.id, capacity, sources))
+enum Transfer {
+    Buy(Vec<(Entity, u16)>),
+    Sell(Entity),
 }
 
-struct Terms<'a> {
-    merchant: &'a NpcDefinition,
-    item: &'a ItemDefinition,
-    units: u32,
+fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> {
+    let mut left = q.quantity;
+    let mut sources = Vec::new();
+    let terms = pricing.terms_with(q.merchant, q.source, |source, units| {
+        let amount = left.min(units);
+        if amount > 0 {
+            left -= amount;
+            sources.push((source, amount as u16));
+        }
+    })?;
+    if terms.price(q.quantity)? != q.gold {
+        return Err(TradeError::PriceChanged);
+    }
+    Ok(match q.source {
+        TradeSource::Stock(_) => Transfer::Buy(sources),
+        TradeSource::Party(source) => Transfer::Sell(source),
+    })
+}
+
+pub struct Terms<'a> {
+    merchant: Entity,
+    source: TradeSource,
+    pub item: &'a ItemDefinition,
+    pub units: u32,
     identified: bool,
-    skill: u32,
+    factor: f32,
 }
 
 impl Terms<'_> {
-    fn quote(
-        &self,
-        merchant: Entity,
-        source: TradeSource,
-        units: u32,
-    ) -> Result<Quote, TradeError> {
-        quantity(self.item, units, self.units)?;
-        let gold = price(
-            self.merchant,
-            self.item,
-            units,
-            self.identified,
-            matches!(source, TradeSource::Stock(_)),
-            self.skill,
-        );
-        Ok(Quote { merchant, source, quantity: units, gold })
+    pub fn initial_quote(&self) -> Result<Quote, TradeError> {
+        self.quote(if self.item.class == EquipClass::Ammunition { self.units } else { 1 })
+    }
+
+    pub fn allows_quantity(&self, units: u32) -> bool {
+        units > 0
+            && units <= self.units
+            && (self.item.class != EquipClass::Ammunition || units == self.units)
+    }
+
+    pub fn quote(&self, units: u32) -> Result<Quote, TradeError> {
+        let gold = self.price(units)?;
+        Ok(Quote { merchant: self.merchant, source: self.source, quantity: units, gold })
+    }
+
+    pub fn price(&self, units: u32) -> Result<u32, TradeError> {
+        if !self.allows_quantity(units) {
+            return Err(TradeError::InvalidQuantity);
+        }
+        let amount = if self.item.class == EquipClass::Ammunition {
+            (self.factor * ammunition_value(self.item.value, units) as f32) as u64
+        } else {
+            u64::from((self.factor * self.item.value as f32) as u32) * u64::from(units)
+        };
+        Ok((if self.identified { amount } else { amount / 4 }).clamp(1, u64::from(u32::MAX)) as u32)
     }
 }
 
@@ -403,8 +386,8 @@ impl Terms<'_> {
 /// sale) and what it lacks may come in.
 fn maintain(
     visit: On<Visit>,
-    deliveries: Query<(Entity, &Delivery)>,
-    mut stocks: Query<(&ActorId, Option<&mut MerchantStock>)>,
+    deliveries: Query<&Delivery>,
+    mut stocks: Query<(&ActorId, Option<&mut MerchantStock>, Option<&Deliveries>)>,
     held: Items,
     content: If<Res<Catalogs>>,
     clock: Res<GameClock>,
@@ -414,44 +397,56 @@ fn maintain(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) -> Result {
-    let average = crate::game::party::average_level(
-        roster.iter().map(|m| members.get(m).expect("a member")).map(Calling::level),
-    );
     let items = &content.items;
     {
         let merchant = visit.merchant;
         // One who keeps no stock has none to see to.
-        let (id, Some(mut stock)) = stocks.get_mut(merchant)? else { return Ok(()) };
+        let (id, Some(mut stock), pending) = stocks.get_mut(merchant)? else { return Ok(()) };
         // What was to come has come.
-        for (delivery, due) in &deliveries {
-            if due.merchant == merchant && due.due <= clock.ms {
+        for delivery in pending.into_iter().flat_map(Deliveries::iter) {
+            let due = deliveries.get(delivery)?;
+            if due.due <= clock.ms {
                 self::stock(&mut commands, merchant, &items[due.item], due.units);
                 commands.entity(delivery).despawn();
             }
         }
+        let restock = clock.ms - stock.restocked > DAY_MS / 2;
+        let turn_over = clock.ms - stock.maintained >= DAY_MS;
+        if !restock && !turn_over {
+            return Ok(());
+        }
+        let average = crate::game::party::average_level(
+            roster.iter().map(|m| members.get(m).expect("a member")).map(Calling::level),
+        );
         let d = &content.npcs[id.0];
+        let protected = turn_over.then(|| {
+            d.stock
+                .iter()
+                .filter(|r| r.persistent)
+                .map(|r| r.item)
+                .collect::<bevy::platform::collections::HashSet<_>>()
+        });
         let mut have = bevy::platform::collections::HashMap::<ItemId, u32>::default();
-        for &e in held.stowed(merchant) {
-            if let Some(id) = held.id(e) {
-                *have.entry(id).or_default() += held.units(e);
+        let mut turnover_items = Vec::new();
+        for &entity in held.stowed(merchant) {
+            let Some((id, units)) = held.id_and_units(entity) else { continue };
+            *have.entry(id).or_default() += units;
+            if let Some(protected) = &protected {
+                let item = &items[id];
+                if !item.crucial && !item.merchant_cannot_sell && !protected.contains(&id) {
+                    turnover_items.push((entity, item));
+                }
             }
         }
         let count = |id| have.get(&id).copied().unwrap_or_default();
-        if clock.ms - stock.restocked > DAY_MS / 2 {
+        if restock {
             replenish(&mut commands, merchant, d, items, (average, true, false), count, &mut rng);
             stock.restocked = clock.ms;
         }
-        if clock.ms - stock.maintained >= DAY_MS {
+        if turn_over {
             let mut shortened = bevy::platform::collections::HashSet::<ItemId>::default();
-            for &e in held.stowed(merchant) {
-                let Some(id) = held.id(e) else { continue };
-                let item = &items[id];
-                if item.crucial
-                    || item.merchant_cannot_sell
-                    || d.stock.iter().any(|r| r.persistent && r.item == id)
-                {
-                    continue;
-                }
+            for (e, item) in turnover_items {
+                let id = item.id;
                 if item.quantity == QuantityKind::Stack {
                     if item.class == EquipClass::Ammunition || shortened.insert(id) {
                         commands.trigger(Lose { item: e, amount: 1 });

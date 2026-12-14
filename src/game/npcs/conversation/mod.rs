@@ -11,7 +11,8 @@ mod say;
 mod tests;
 mod topics;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
@@ -21,7 +22,7 @@ pub use self::acts::{
     Overheard, Reply, Sway, approach_ready, quote_trade,
 };
 pub use self::say::Spoken;
-pub(crate) use self::say::{Continue, Script};
+pub(crate) use self::say::{Script, carry_on};
 use super::trade::{self, TradeError};
 
 /// The party has left, or the person will have no more of it: what is being
@@ -66,7 +67,7 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TranscriptLine {
-    Npc(String),
+    Npc(Arc<str>),
     Question(String),
     Reply(String),
     Reward(QuestReward),
@@ -93,7 +94,7 @@ pub struct TradeQuote {
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub struct NpcSpeech {
     pub speaker: String,
-    pub text: String,
+    pub text: Arc<str>,
 }
 
 /// A member has something to say about what was just said.
@@ -110,7 +111,7 @@ pub struct PartyRemark {
 #[derive(Component, Debug)]
 pub struct ConversationSpeech {
     pub voice: Option<String>,
-    pub text: String,
+    pub text: Arc<str>,
     pub alert: bool,
 }
 
@@ -137,7 +138,6 @@ pub struct Conversation {
     /// Who is spoken with; a quote may hand over to another.
     pub actor: Entity,
     pub transcript: Vec<TranscriptLine>,
-    pub learned_topics: BTreeSet<String>,
     /// The person is not a friend yet: the party may only charm, chat, give
     /// or leave.
     pub menu: bool,
@@ -147,7 +147,7 @@ pub struct Conversation {
 
 impl Conversation {
     fn new(actor: Entity, menu: bool) -> Self {
-        Self { actor, transcript: vec![], learned_topics: default(), menu, charms: default() }
+        Self { actor, transcript: vec![], menu, charms: default() }
     }
 
     /// The charm on the one spoken with.
@@ -193,12 +193,23 @@ impl DialogueReadOnlyItem<'_, '_> {
     pub fn idle(&self) -> bool {
         idle(self.script, self.speaking.is_some(), self.asked.is_some(), self.closing)
     }
+
+    /// Trade reads the current merchant only when the party may act.
+    pub fn trade_terms<'a>(
+        &self,
+        market: &'a super::trade::Pricing,
+        source: super::trade::TradeSource,
+    ) -> Result<super::trade::Terms<'a>, super::trade::TradeError> {
+        if !self.idle() {
+            return Err(super::trade::TradeError::Busy);
+        }
+        market.terms(self.conversation.actor, source)
+    }
 }
 
 pub fn install(app: &mut App) {
     app.add_message::<NpcSpeech>()
         .add_message::<PartyRemark>()
-        .add_observer(say::carry_on)
         .add_observer(say::spoken)
         .add_observer(say::interrupt)
         .add_observer(acts::begin)

@@ -45,6 +45,10 @@ impl Occasion<'_, '_> {
         self.battle.is_none() && self.attempts.contains(attempt)
     }
 
+    pub fn in_conversation(&self, target: Entity) -> bool {
+        self.conversations.get(target).is_ok_and(|talk| talk.idle())
+    }
+
     pub fn spoken_to(&self) -> bool {
         self.conversations.iter().any(|talk| talk.idle())
     }

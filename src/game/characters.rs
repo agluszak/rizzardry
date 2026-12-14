@@ -104,6 +104,14 @@ impl Conditions {
         self.worst().is_none_or(|worst| worst < condition)
     }
 
+    pub fn lucid(&self, vitals: &Vitals) -> bool {
+        !vitals.is_dead() && self.below(Condition::Insane)
+    }
+
+    pub fn present(&self, vitals: &Vitals) -> bool {
+        !vitals.is_dead() && self.below(Condition::Missing)
+    }
+
     /// Inflict a condition (retail `InflictCharacterCondition`,
     /// `InflictMonsterCondition`): a longer duration replaces a shorter one,
     /// never the reverse.
@@ -157,10 +165,19 @@ impl Conditions {
         self.list.is_empty()
     }
 
-    /// A timed condition has only `left` to run, as a partial cure leaves it.
-    pub fn shorten(&mut self, condition: Condition, left: u32) {
-        if let Some(lasting) = self.lasting_mut(condition) {
-            *lasting = Lasting::Rounds(left);
+    /// Change one condition where it was found, lifting it if no duration remains.
+    pub(crate) fn change_lasting(
+        &mut self,
+        condition: Condition,
+        change: impl FnOnce(Lasting) -> Option<Lasting>,
+    ) -> bool {
+        let Some(index) = self.list.iter().position(|&(c, _)| c == condition) else { return false };
+        if let Some(lasting) = change(self.list[index].1) {
+            self.list[index].1 = lasting;
+            false
+        } else {
+            self.list.remove(index);
+            true
         }
     }
 
@@ -226,7 +243,7 @@ impl Conditions {
     /// half again unless the party stands still (retail `wait_state` 3,
     /// outside a fight).
     pub fn poison_damage(&self, ticks: u32, still: bool) -> u32 {
-        if !self.has(Condition::Poisoned) {
+        if self.poison == 0 || !self.has(Condition::Poisoned) {
             return 0;
         }
         let damage = self.poison * ticks;
@@ -366,7 +383,7 @@ impl Load {
 
 /// The load band of carrying `weight` with room for `capacity` (both in
 /// tenths of a pound): under 50%, 70%, 85%, up to 100%, then beyond.
-fn load_band(weight: u32, capacity: u32) -> Load {
+pub fn load(weight: u32, capacity: u32) -> Load {
     if capacity == 0 {
         return if weight == 0 { Load::None } else { Load::Extreme };
     }
@@ -385,14 +402,6 @@ pub fn resized(current: u32, old: u32, new: u32) -> u32 {
     (current + new).max(old) - old
 }
 
-/// What disease did to a member ([`Vitals::sicken`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sickness {
-    Condition(Condition),
-    Weakened(Attribute),
-    Health(u32),
-    Stamina(u32),
-}
 /// The highest total level (retail `RecalculateCharacterDerivedStats`
 /// clamps the total and each profession's level to it).
 pub const MAX_LEVEL: u8 = 50;
@@ -428,7 +437,6 @@ pub struct Birth {
     crate::game::actors::arm::Arms,
     crate::game::items::Burden,
     crate::game::magic::castable::Learned,
-    crate::game::magic::castable::Repertoire,
     crate::game::magic::SpellPoints
 )]
 pub struct Calling {
@@ -620,12 +628,13 @@ pub fn practise_skill(
         return false;
     }
     let mut improved = false;
+    let base = skill_base(abilities, skill);
     for _ in 0..usage {
         let points = training.0[skill];
         if points >= 100 {
             break;
         }
-        let mut threshold = (100 - points) * skill_base(abilities, skill) / 100;
+        let mut threshold = (100 - points) * base / 100;
         if index >= Skill::PowerStrike as usize {
             threshold /= 2;
         }
@@ -641,27 +650,54 @@ pub fn practise_skill(
     improved
 }
 
-/// The load band of carrying `weight` when `(VIT + 2 x STR)` times the
-/// carry factor can be carried, in tenths of a pound.
-pub fn load(a: &Attributes, carry_factor: u32, weight: u32) -> Load {
-    load_band(weight, capacity(a, carry_factor))
-}
-
 /// Tenths of a pound: `(VIT + 2 x STR)` times the carry factor.
 pub fn capacity(a: &Attributes, carry_factor: u32) -> u32 {
     (a[Attribute::Vitality] + 2 * a[Attribute::Strength]) * carry_factor
 }
 
-/// Health or stamina: what is left and the most there can be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Health or stamina, including the fraction left from its last recovery tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pool {
     pub current: u32,
     pub max: u32,
+    fraction: f32,
 }
 
 impl Pool {
     pub fn full(max: u32) -> Self {
-        Self { current: max, max }
+        Self::new(max, max)
+    }
+
+    pub fn new(current: u32, max: u32) -> Self {
+        Self { current, max, fraction: 0.0 }
+    }
+
+    pub(crate) fn recovering(&self) -> bool {
+        self.missing() != 0 || self.fraction != 0.0
+    }
+
+    pub fn missing(&self) -> u32 {
+        self.max.saturating_sub(self.current)
+    }
+
+    fn replenish(&mut self, amount: u32) -> u32 {
+        let added = amount.min(self.missing());
+        self.current += added;
+        added
+    }
+
+    pub(crate) fn recover(&mut self, ticks: u32, scale: f32, factor: f32) {
+        if scale <= 0.0 || self.current >= self.max {
+            self.fraction = 0.0;
+            return;
+        }
+        self.fraction += ticks as f32 * (factor * self.max as f32 + 20.0) / 240.0 * scale;
+        let whole = self.fraction.trunc();
+        self.fraction -= whole;
+        self.replenish(whole as u32);
+        if self.current == self.max {
+            self.fraction = 0.0;
+        }
     }
 
     /// The share spent, in percent.
@@ -687,14 +723,9 @@ impl Pool {
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 #[require(
     Conditions,
-    Recovering,
     // A body is made fit for everything; what ails it takes that away.
-    crate::game::actors::Lucid,
-    crate::game::actors::CanGuard,
     crate::game::actors::CanAct,
     crate::game::actors::CanFight,
-    crate::game::actors::fitness::Present,
-    crate::game::world::hostility::Side,
     // What it is made of.
     crate::game::actors::Abilities,
     crate::game::actors::Traits,
@@ -704,7 +735,6 @@ impl Pool {
     crate::game::actors::Attributes,
     crate::game::actors::Skills,
     crate::game::actors::Level,
-    crate::game::actors::Mastery,
     crate::game::actors::Resistances,
     crate::game::actors::Immune,
     crate::game::actors::ArmourParts,
@@ -873,6 +903,7 @@ impl Vitals {
     /// `GameTurnsPassedChar`): a roll under the minutes out of ten times
     /// Vitality strikes one of four ways. Retail draws its condition from
     /// five but names a sixth, Paralyzed, that the draw never reaches.
+    /// Returns only an inflicted condition; permanent losses are applied here.
     pub fn sicken(
         &mut self,
         conditions: &mut Conditions,
@@ -883,7 +914,7 @@ impl Vitals {
         vitality: u32,
         minutes: u32,
         rng: &mut GameRng,
-    ) -> Option<Sickness> {
+    ) -> Option<Condition> {
         if !conditions.has(Condition::Diseased) || rng.below(vitality * 10) >= minutes {
             return None;
         }
@@ -897,7 +928,7 @@ impl Vitals {
                     Condition::Insane,
                 ][rng.below(5) as usize];
                 conditions.afflict(condition, Lasting::Indefinite);
-                Some(Sickness::Condition(condition))
+                Some(condition)
             }
             // A point is lost for good; the maxima follow as figures do.
             1 => {
@@ -907,33 +938,26 @@ impl Vitals {
                     return None;
                 }
                 abilities.0[attribute] -= 1;
-                Some(Sickness::Weakened(attribute))
+                None
             }
             // The most health or stamina wastes, and what is left with it,
             // though never the last of it.
-            2 => {
-                if self.health.max < 5 {
+            kind => {
+                let (pool, drained) = if kind == 2 {
+                    (&mut self.health, &mut drained.health)
+                } else {
+                    (&mut self.stamina, &mut drained.stamina)
+                };
+                if pool.max < 5 {
                     return None;
                 }
                 let loss = rng.below(4) + 1;
-                drained.health += loss;
-                self.health.max -= loss;
-                if self.health.current > 1 {
-                    self.health.current -= loss.min(self.health.current - 1);
+                *drained += loss;
+                pool.max -= loss;
+                if pool.current > 1 {
+                    pool.current -= loss.min(pool.current - 1);
                 }
-                Some(Sickness::Health(loss))
-            }
-            _ => {
-                if self.stamina.max < 5 {
-                    return None;
-                }
-                let loss = rng.below(4) + 1;
-                drained.stamina += loss;
-                self.stamina.max -= loss;
-                if self.stamina.current > 1 {
-                    self.stamina.current -= loss.min(self.stamina.current - 1);
-                }
-                Some(Sickness::Stamina(loss))
+                None
             }
         }
     }
@@ -955,73 +979,13 @@ impl Vitals {
         if self.is_dead() {
             return 0;
         }
-        let before = self.stamina.current;
-        self.stamina.current = (before + amount).min(self.stamina.max);
-        self.stamina.current - before
+        self.stamina.replenish(amount)
     }
 
     /// Heal up to the maximum. Healing does not raise the dead. What it gave.
     pub fn heal(&mut self, amount: u32) -> u32 {
-        if self.is_dead() {
-            return 0;
-        }
-        let before = self.health.current;
-        self.health.current = (before + amount).min(self.health.max);
-        self.health.current - before
+        if self.is_dead() { 0 } else { self.health.replenish(amount) }
     }
-
-    /// Passive stamina recovery over `ticks`, at `(0.9 x most + 20) / 240`
-    /// a tick times `scale` (retail `RegenCharacterStamina`).
-    pub fn recover_stamina(&mut self, parts: &mut Recovering, ticks: u32, scale: f32) {
-        let (dead, pool) = (self.is_dead(), self.stamina);
-        if let Some(whole) = regenerate(dead, pool, &mut parts.stamina, ticks, scale, 0.9) {
-            self.rest(whole);
-            if self.stamina.current >= self.stamina.max {
-                parts.stamina = 0.0;
-            }
-        }
-    }
-
-    /// Passive healing over `ticks`, at `(0.4 x most + 20) / 240` a tick
-    /// times `scale` (retail aging).
-    pub fn recover_health(&mut self, parts: &mut Recovering, ticks: u32, scale: f32) {
-        let (dead, pool) = (self.is_dead(), self.health);
-        if let Some(whole) = regenerate(dead, pool, &mut parts.health, ticks, scale, 0.4) {
-            self.heal(whole);
-            if self.health.current >= self.health.max {
-                parts.health = 0.0;
-            }
-        }
-    }
-}
-
-/// What a body has regained of health and stamina in parts not yet whole
-/// points, kept between ticks as the original keeps them.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub struct Recovering {
-    pub health: f32,
-    pub stamina: f32,
-}
-
-/// Regeneration over `ticks` at `(factor x most + 20) / 240` a tick times
-/// `scale`: the whole points now due, carrying the rest in `fraction`; none,
-/// with the fraction dropped, for the dead, at no rate, or when full.
-fn regenerate(
-    dead: bool,
-    pool: Pool,
-    fraction: &mut f32,
-    ticks: u32,
-    scale: f32,
-    factor: f32,
-) -> Option<u32> {
-    if dead || scale <= 0.0 || pool.current >= pool.max {
-        *fraction = 0.0;
-        return None;
-    }
-    *fraction += ticks as f32 * (factor * pool.max as f32 + 20.0) / 240.0 * scale;
-    let whole = fraction.trunc();
-    *fraction -= whole;
-    Some(whole as u32)
 }
 
 /// A body whose health has run out, a party member's or a monster's. What
@@ -1032,6 +996,7 @@ fn regenerate(
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dead {
     pub by: Option<Entity>,
+    pub side: crate::game::world::hostility::Stance,
 }
 
 /// One who has cheated death in a fight, which only the first time in a
@@ -1111,23 +1076,23 @@ pub struct Settled;
 /// One whose health ran out dies: one with the trait cheats it
 /// ([`Vitals::cheats_death`]) in whatever fight is on; anyone else loses
 /// what lasted on them, keeps the side they died on, and is [`Dead`].
-#[allow(clippy::type_complexity)]
 pub fn fall(
     fell: On<Fell>,
     mut commands: Commands,
     mut bodies: Query<(
         &mut Vitals,
         &mut Conditions,
-        &mut crate::game::world::hostility::Side,
-        (&crate::game::actors::Traits, &crate::game::actors::Mastery),
+        crate::game::world::hostility::Allegiances,
+        (&crate::game::actors::Traits, &crate::game::actors::Level, Option<&Calling>),
         Option<&mut Tally>,
         Option<&CheatedDeathIn>,
         Has<Dead>,
     )>,
     fight: Option<Single<Entity, With<crate::game::combat::Battle>>>,
     mut rng: ResMut<GameRng>,
+    sides: crate::game::world::hostility::Sides,
 ) -> Result {
-    let (mut vitals, mut conditions, mut side, (traits, mastery), tally, cheated, dead) =
+    let (mut vitals, mut conditions, side, (traits, level, calling), tally, cheated, dead) =
         bodies.get_mut(fell.body)?;
     // One already dead does not fall again.
     if dead {
@@ -1136,8 +1101,9 @@ pub fn fall(
     let fight = fight.map(|fight| *fight);
     let first = fight.is_some_and(|fight| cheated != Some(&CheatedDeathIn(fight)));
     let cheats = vitals.is_dead()
-        && vitals.cheats_death(&mut conditions, (traits, mastery.0), first, &mut rng);
+        && vitals.cheats_death(&mut conditions, (traits, level.mastery(calling)), first, &mut rng);
     if cheats {
+        vitals.fell_to = None;
         if first && let Some(fight) = fight {
             commands.entity(fell.body).insert(CheatedDeathIn(fight));
         }
@@ -1145,10 +1111,10 @@ pub fn fall(
         if let Some(mut tally) = tally {
             tally.deaths += 1;
         }
-        side.die(&conditions);
+        let side = sides.stance(&side, &conditions);
         conditions.lift_all();
         vitals.stamina.current = 0;
-        commands.entity(fell.body).insert(Dead { by: vitals.fell_to });
+        commands.entity(fell.body).insert(Dead { by: vitals.fell_to.take(), side });
     }
     commands.trigger(Settled);
     Ok(())
@@ -1232,10 +1198,14 @@ mod tests {
         let initiative =
             |load| crate::game::actors::figures::trained_initiative((1, training), a, skills, load);
         assert_eq!((initiative(Load::None), initiative(Load::Heavy)), (9, 5));
-        assert_eq!(load(a, 12, 959), Load::None);
-        assert_eq!(load(a, 12, 960), Load::Light);
-        assert_eq!(load(a, 12, 1939), Load::Heavy, "integer percent: still 100");
-        assert_eq!(load(a, 12, 1940), Load::Extreme);
+        for (weight, band) in [
+            (959, Load::None),
+            (960, Load::Light),
+            (1939, Load::Heavy), // Integer percent: still 100.
+            (1940, Load::Extreme),
+        ] {
+            assert_eq!(load(weight, capacity(a, carry)), band, "weight {weight}");
+        }
         assert_eq!(calling.experience_goal(&Experience::default()), 1000);
         // Profession and bonus skills are seeded; others are not.
         assert!(skills[Skill::CloseCombat] > training.0[Skill::CloseCombat]);

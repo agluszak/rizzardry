@@ -126,6 +126,17 @@ impl LevelInfo {
 
     /// The level whose files are at `path` (a normalized retail path).
     pub fn for_path(path: &str) -> Option<&'static LevelInfo> {
-        LEVELS.iter().find(|level| level.path() == path)
+        Self::at_path(path).map(|(_, level)| level)
+    }
+
+    pub(crate) fn at_path(path: &str) -> Option<(usize, &'static LevelInfo)> {
+        let path = path.strip_prefix("levels/")?.strip_suffix(".pvl")?;
+        if path.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        let (folder, file) = path.split_once('/')?;
+        LEVELS.iter().enumerate().find(|(_, level)| {
+            level.folder.eq_ignore_ascii_case(folder) && level.file.eq_ignore_ascii_case(file)
+        })
     }
 }

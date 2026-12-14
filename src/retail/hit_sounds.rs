@@ -11,13 +11,15 @@ const CLASSES: usize = 28;
 const MATERIALS: usize = 12;
 
 pub fn read_hit_sounds(text: &str) -> HitSounds {
-    let uncommented = |line: &str| line.split('*').next().unwrap_or("").trim().to_owned();
+    fn uncommented(line: &str) -> &str {
+        line.split('*').next().unwrap_or("").trim()
+    }
     let mut lines = text.lines();
     let mut swings = Vec::new();
     for line in lines.by_ref() {
         let line = uncommented(line.split('#').next().unwrap_or(""));
         if !line.is_empty() {
-            swings.push(line);
+            swings.push(line.to_owned());
         }
         if swings.len() == SWINGS {
             break;
@@ -38,7 +40,7 @@ pub fn read_hit_sounds(text: &str) -> HitSounds {
         if let Some(column) = column.filter(|&c| c < MATERIALS)
             && row < CLASSES
         {
-            impacts[row][column] = Some(line);
+            impacts[row][column] = Some(line.to_owned());
         }
         row += 1;
     }

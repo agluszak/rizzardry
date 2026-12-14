@@ -1,6 +1,6 @@
 //! Retail spell information, shared by the creator's spell choices.
 use super::creator_spells::{SpellArt, SpellOption};
-use crate::content::spells::{PowerChoice, SpellId, SpellText, Spellbook};
+use crate::content::spells::{PowerChoice, SpellId, SpellText};
 use crate::content::ui::SpriteSheet;
 use crate::presentation::retail_controls::{ControlSkin, ScrollWheel, button_art, step_scrollbar};
 use crate::presentation::screen_art::{BitmapText, Picture, absolute, spawn_picture};
@@ -150,92 +150,43 @@ pub(super) fn populate(
             continue;
         };
         let string = |id| strings.get(id).unwrap_or("");
-        label(
-            &mut commands,
-            root,
-            &info.font,
-            spell.name.clone(),
-            Vec2::new(193., 108.),
-            231.,
-            true,
-        );
-        label(
-            &mut commands,
-            root,
-            &info.font,
-            string(0x118).to_owned(),
-            Vec2::new(193., 126.),
-            83.,
-            true,
-        );
-        label(
-            &mut commands,
-            root,
-            &info.font,
-            spell.level.to_string(),
-            Vec2::new(280., 126.),
-            22.,
-            true,
-        );
-        let cost_label = if matches!(spell.power, PowerChoice::Fixed) { 0x11a } else { 0x119 };
-        label(
-            &mut commands,
-            root,
-            &info.font,
-            string(cost_label).to_owned(),
-            Vec2::new(193., 141.),
-            123.,
-            true,
-        );
-        label(
-            &mut commands,
-            root,
-            &info.font,
-            format!("{} {}", spell.cost, string(0x11b)),
-            Vec2::new(320., 141.),
-            37.,
-            true,
-        );
+        let cost_label = if spell.power == PowerChoice::Fixed { 0x11a } else { 0x119 };
+        for (value, x, y, width) in [
+            (spell.name.clone(), 193., 108., 231.),
+            (string(0x118).to_owned(), 193., 126., 83.),
+            (spell.level.to_string(), 280., 126., 22.),
+            (string(cost_label).to_owned(), 193., 141., 123.),
+            (format!("{} {}", spell.cost, string(0x11b)), 320., 141., 37.),
+        ] {
+            label(&mut commands, root, &info.font, value, Vec2::new(x, y), width, true);
+        }
         if let Some(realm) = spell.realm {
-            let name = ["fire", "water", "air", "earth", "mental", "divine"][realm as usize];
+            let (name, _, frames) = crate::presentation::screen_art::REALM_ART[realm as usize];
             let icon = spawn_picture(
                 &mut commands,
                 root,
-                assets.load(format!("retail://data/spell casting/{name}_realm.sti")),
+                crate::presentation::screen_art::realm_icon(&assets, name),
                 0,
                 Vec2::new(170., 104.),
             );
             commands.entity(icon).insert(RealmAnimation {
                 timer: Timer::from_seconds(0.05, TimerMode::Repeating),
-                frames: [22, 18, 14, 21, 16, 24][realm as usize],
+                frames,
             });
         }
-        let books =
-            [Spellbook::Wizardry, Spellbook::Divinity, Spellbook::Alchemy, Spellbook::Psionics];
-        let names = books
-            .into_iter()
-            .enumerate()
-            .filter(|(_, book)| spell.books.contains(*book))
-            .map(|(i, _)| string(791 + i))
+        let names = spell
+            .books
+            .iter()
+            .map(|book| string(791 + book as usize))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut entries = vec![(0x11c, names)];
-        {
-            let usage = spell.usable;
-            entries.push((0x11d, string([795, 797, 796, 796, 796][usage as usize]).to_owned()));
-        }
-        {
-            let target = spell.targeting;
-            entries.push((
-                0x11e,
-                string([798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 807][target as usize])
-                    .to_owned(),
-            ));
-        }
-        {
-            let range = spell.reach;
-            entries.push((0x11f, string(1307 + range as usize).to_owned()));
-        }
+        let targets = [798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 807];
+        let mut entries = vec![
+            (0x11c, names),
+            (0x11d, string([795, 797, 796, 796, 796][spell.usable as usize]).to_owned()),
+            (0x11e, string(targets[spell.targeting as usize]).to_owned()),
+            (0x11f, string(1307 + spell.reach as usize).to_owned()),
+        ];
         if let Some(dice) = spell.dice.filter(|_| spell.show_effect_dice) {
             let min = dice.base + dice.count;
             let max = dice.base + dice.count * dice.sides;
@@ -293,12 +244,8 @@ pub(super) fn populate(
                 crate::presentation::notices::wrap(font, &format!("{prefix}{value}"), 270);
             let count = wrapped.len();
             for (index, line) in wrapped.into_iter().enumerate() {
-                let (heading, body) = if index == 0 && line.starts_with(&prefix) {
-                    (Some(prefix.clone()), line[prefix.len()..].to_owned())
-                } else {
-                    (None, line)
-                };
-                lines.push((heading, body, index + 1 == count));
+                let heading = (index == 0 && line.starts_with(&prefix)).then(|| prefix.clone());
+                lines.push((heading, line, index + 1 == count));
             }
         }
         let line_height = font.line_height();
@@ -329,32 +276,26 @@ pub(super) fn populate(
         );
         let bronze = assets.load("retail://data/fonts/palettebronze.sti");
         let mut y = 0.;
-        for (heading, line, end_entry) in &lines {
+        for (heading, mut line, end_entry) in lines {
             let x = if let Some(heading) = heading {
+                line.drain(..heading.len());
+                let x = font.text_width(&heading) as f32;
                 commands.spawn((
                     BitmapText {
                         font: info.font.clone(),
                         palette: Some(bronze.clone()),
-                        value: heading.clone(),
+                        value: heading,
                         at: Vec2::new(0., y),
                         ..default()
                     },
                     ChildOf(content),
                 ));
-                font.text_width(heading) as f32
+                x
             } else {
                 0.
             };
-            label(
-                &mut commands,
-                content,
-                &info.font,
-                line.clone(),
-                Vec2::new(x, y),
-                270. - x,
-                false,
-            );
-            y += line_height + if *end_entry { 1. } else { 0. };
+            label(&mut commands, content, &info.font, line, Vec2::new(x, y), 270. - x, false);
+            y += line_height + if end_entry { 1. } else { 0. };
         }
     }
 }

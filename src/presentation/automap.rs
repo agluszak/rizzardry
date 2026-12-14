@@ -25,7 +25,7 @@ use bevy_enhanced_input::prelude::*;
 
 use crate::content::level::CollisionMesh;
 use crate::content::ui::{SpriteSheet, ui_image};
-use crate::game::automap::{CommitNote, MapNote, MapNotes};
+use crate::game::automap::{CommitNote, Edit, MapNotes};
 use crate::game::party::body::PartyBody;
 use crate::game::world::level::{PlayedLevel, SetAside};
 use crate::presentation::screen_art::visible_if;
@@ -42,14 +42,6 @@ const EDIT_BOX: Color = Color::srgb(239.0 / 255.0, 155.0 / 255.0, 86.0 / 255.0);
 /// Note markers glow from black to orange and back in this many seconds.
 const GLOW_PERIOD: f32 = 2.0;
 
-/// Tab opens the map while the party is in the world.
-#[derive(Component, Clone, Default)]
-pub struct MapKey;
-
-#[derive(InputAction)]
-#[action_output(bool)]
-struct OpenMap;
-
 #[derive(InputAction)]
 #[action_output(bool)]
 struct CloseMap;
@@ -58,22 +50,6 @@ struct CloseMap;
 #[derive(InputAction)]
 #[action_output(Vec2)]
 struct PanMap;
-
-pub fn spawn_map_key(mut commands: Commands) {
-    commands.spawn_scene(bsn! {
-        MapKey
-        Actions<MapKey> [
-            // Tab, as retail's mgskeyboard.ini binds it.
-            Action::<OpenMap>::new()
-            Bindings [ Binding(KeyCode::Tab) ]
-        ]
-        on(|_: On<Start<OpenMap>>, mut open: MessageWriter<OpenAutomap>,
-            focus: Res<bevy::input_focus::InputFocus>,
-            widgets: Query<(),With<bevy::input_focus::tab_navigation::TabIndex>>| {
-            if !focus.get().is_some_and(|entity| widgets.contains(entity)) { open.write(OpenAutomap); }
-        })
-    });
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MapTool {
@@ -112,9 +88,25 @@ pub fn load_automap_art(mut commands: Commands, assets: Res<AssetServer>) {
 }
 
 #[derive(Debug)]
-struct NoteDraft {
-    original: Option<usize>,
-    at: Vec2,
+enum NoteDraft {
+    New(Vec2),
+    Existing(usize),
+}
+
+impl NoteDraft {
+    fn original(&self) -> Option<usize> {
+        match *self {
+            Self::New(_) => None,
+            Self::Existing(index) => Some(index),
+        }
+    }
+
+    fn position(&self, notes: &MapNotes) -> Option<Vec2> {
+        match *self {
+            Self::New(at) => Some(at),
+            Self::Existing(index) => Some(notes.notes.get(index)?.position),
+        }
+    }
 }
 
 /// The open automap. Absent while exploring.
@@ -130,7 +122,6 @@ pub struct Automap {
     span: f32,
     bounds_min: Vec2,
     bounds_max: Vec2,
-    full_span: f32,
     pub layer: usize,
 }
 
@@ -149,17 +140,14 @@ impl Automap {
                 }
             }
         }
-        let size = max - min;
-        let full_span = size.x.max(size.y * VIEWPORT.x / VIEWPORT.y).max(MIN_SPAN);
         Self {
             level: Entity::PLACEHOLDER,
             tool: None,
             editing: None,
             centre: (min + max) / 2.0,
-            span: full_span,
+            span: full_span(min, max),
             bounds_min: min,
             bounds_max: max,
-            full_span,
             layer: layer_at_height(layers, feet.y),
         }
     }
@@ -182,31 +170,35 @@ impl Automap {
 
     fn zoom_in(&mut self, point: Vec2) {
         if self.span > MIN_SPAN {
-            self.span = if self.span == self.full_span {
-                (self.full_span / 2.0).max(MIN_SPAN)
-            } else {
-                MIN_SPAN
-            };
+            let full = full_span(self.bounds_min, self.bounds_max);
+            self.span = if self.span == full { (full / 2.0).max(MIN_SPAN) } else { MIN_SPAN };
             self.centre_on(point);
         }
     }
 
     fn zoom_out(&mut self) {
-        if self.span >= self.full_span {
+        let full = full_span(self.bounds_min, self.bounds_max);
+        if self.span >= full {
             return;
         }
-        let halfway = (self.full_span / 2.0).max(MIN_SPAN);
+        let halfway = (full / 2.0).max(MIN_SPAN);
         if self.span < halfway {
             self.span = halfway;
         } else {
-            self.reset();
+            self.span = full;
+            self.centre = (self.bounds_min + self.bounds_max) / 2.0;
         }
     }
 
     fn reset(&mut self) {
-        self.span = self.full_span;
+        self.span = full_span(self.bounds_min, self.bounds_max);
         self.centre = (self.bounds_min + self.bounds_max) / 2.0;
     }
+}
+
+fn full_span(min: Vec2, max: Vec2) -> f32 {
+    let size = max - min;
+    size.x.max(size.y * VIEWPORT.x / VIEWPORT.y).max(MIN_SPAN)
 }
 
 // Both references assign markers to the band above the first lower cut.
@@ -237,11 +229,7 @@ pub struct MapViewport;
 pub struct NotesLayer;
 
 #[derive(Component, Clone, Default)]
-pub struct NoteMarker;
-
-/// The note index is view identity only; gameplay validates editing separately.
-#[derive(Component)]
-pub struct NoteView(Option<usize>);
+pub struct NoteMarker(Option<usize>);
 
 /// A button drawn from four frames of a sheet starting at `base`.
 #[derive(Component)]
@@ -262,10 +250,6 @@ enum ButtonAction {
     Exit,
 }
 
-/// Open the automap from elsewhere (the main screen's radar).
-#[derive(Message, Debug, Clone, Copy)]
-pub struct OpenAutomap;
-
 /// The map closes when the party leaves the level it shows.
 pub fn close_ended_map(
     ended: On<Add<SetAside>>,
@@ -277,22 +261,13 @@ pub fn close_ended_map(
     }
 }
 
-pub fn request_automap(
-    mut open: MessageReader<OpenAutomap>,
-    mut screen: ParamSet<(super::screen::WorldInput, ResMut<NextState<Screen>>)>,
-) {
-    if open.read().count() > 0 && screen.p0().free() {
-        screen.p1().set(Screen::Automap);
-    }
-}
-
 /// Open the map: its root owns its controls immediately, and the renderer
 /// resolves their artwork as it arrives.
 pub fn enter_automap(
     mut commands: Commands,
     art: Res<AutomapArt>,
     mut images: ResMut<Assets<Image>>,
-    party: Option<Single<&Transform, With<PartyBody>>>,
+    party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     played: PlayedLevel,
     mut next: ResMut<NextState<Screen>>,
 ) {
@@ -302,7 +277,7 @@ pub fn enter_automap(
     };
     let collision = played.definition();
     let layers = collision.map_or(&[][..], |g| g.map_layers.as_slice());
-    let feet = PartyBody::feet(&avian3d::prelude::Position(party.translation));
+    let feet = PartyBody::feet(&party);
     let mut map = Automap::new(collision.map(|g| &g.collision), layers, feet);
     map.level = level;
     let plan = collision
@@ -426,7 +401,9 @@ fn floor_plan(collision: &CollisionMesh, layers: &[f32], automap: &Automap) -> I
         .vertices
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), v| (min.min(v.y), max.max(v.y)));
-    let to_map = |v: Vec3| automap.project(v.xz());
+    let scale = automap.pixels_per_metre();
+    let to_map = |v: Vec3| (v.xz() - automap.centre) * scale + VIEWPORT / 2.0;
+    let height_span = (max_height - min_height).max(1.0);
     for (triangle, _) in collision.triangles.iter().zip(&collision.walkable).filter(|(_, w)| **w) {
         let [a, b, c] = triangle.map(|i| collision.vertices[i as usize]);
         if a.y.min(b.y).min(c.y) > ceiling {
@@ -439,11 +416,12 @@ fn floor_plan(collision: &CollisionMesh, layers: &[f32], automap: &Automap) -> I
         if area.abs() < f32::EPSILON || min.x > max.x || min.y > max.y {
             continue; // flat, or off the map
         }
+        let (edge_u, edge_v) = (r - q, p - r);
         for y in min.y as usize..=max.y as usize {
             for x in min.x as usize..=max.x as usize {
                 let point = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let u = (r - q).perp_dot(point - q) / area;
-                let v = (p - r).perp_dot(point - r) / area;
+                let u = edge_u.perp_dot(point - q) / area;
+                let v = edge_v.perp_dot(point - r) / area;
                 if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
                     let height = u * a.y + v * b.y + (1.0 - u - v) * c.y;
                     let at = y * width + x;
@@ -451,8 +429,7 @@ fn floor_plan(collision: &CollisionMesh, layers: &[f32], automap: &Automap) -> I
                         continue;
                     }
                     depth[at] = height;
-                    let shade =
-                        0.55 + 0.35 * (height - min_height) / (max_height - min_height).max(1.0);
+                    let shade = 0.55 + 0.35 * (height - min_height) / height_span;
                     let colour =
                         [(150.0 * shade) as u8, (130.0 * shade) as u8, (95.0 * shade) as u8, 255];
                     rgba[at * 4..at * 4 + 4].copy_from_slice(&colour);
@@ -470,7 +447,7 @@ fn action_enabled(action: ButtonAction, map: &Automap, layers: Option<usize>) ->
         ButtonAction::LayerPrevious => map.layer > 0,
         ButtonAction::LayerNext => layers.is_some_and(|count| map.layer < count),
         ButtonAction::ZoomIn => map.span > MIN_SPAN,
-        ButtonAction::ZoomOut => map.span < map.full_span,
+        ButtonAction::ZoomOut => map.span < full_span(map.bounds_min, map.bounds_max),
         _ => true,
     }
 }
@@ -479,7 +456,7 @@ fn press_button(
     click: On<Activate>,
     buttons: Query<&SheetButton>,
     levels: PlayedLevel,
-    party: Option<Single<&Transform, With<PartyBody>>>,
+    party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     mut automap: Single<&mut Automap>,
     mut next: ResMut<NextState<Screen>>,
 ) {
@@ -505,7 +482,7 @@ fn press_button(
         }
         ButtonAction::CentreParty => {
             if let Some(party) = party {
-                automap.centre_on(party.translation.xz());
+                automap.centre_on(party.0.xz());
             }
         }
         ButtonAction::LayerPrevious => automap.layer -= automap.layer.min(1),
@@ -566,22 +543,20 @@ fn click_map(
     let original = notes.nearest(point, reach, map.layer);
     match map.tool {
         Some(MapTool::AddNote) if notes.has_room() => {
-            map.editing = Some(NoteDraft { original: None, at: point });
+            map.editing = Some(NoteDraft::New(point));
         }
         Some(MapTool::AddNote) => {}
         Some(MapTool::EraseNote) => {
             if let Some(index) = original {
                 commands.trigger(CommitNote {
                     level: map.level,
-                    original: Some(index),
-                    note: MapNote { text: String::new(), ..notes.notes[index].clone() },
+                    edit: Edit::Retype { index, text: String::new() },
                 });
             }
         }
         None => {
             if let Some(index) = original {
-                map.editing =
-                    Some(NoteDraft { original: Some(index), at: notes.notes[index].position });
+                map.editing = Some(NoteDraft::Existing(index));
             } else {
                 map.zoom_in(point);
             }
@@ -596,8 +571,8 @@ pub fn draw_notes(
     map: Single<Ref<Automap>>,
     notes: Query<Ref<MapNotes>>,
     art: Res<AutomapArt>,
-    mut views: Query<(Entity, &NoteView, &mut Node, &mut Visibility, &Children)>,
-    mut labels: Query<(&mut BitmapText, &mut Visibility), Without<NoteView>>,
+    mut views: Query<(Entity, &NoteMarker, &mut Node, &mut Visibility, &Children)>,
+    mut labels: Query<(&mut BitmapText, &mut Visibility), Without<NoteMarker>>,
 ) -> Result {
     let (layer, built) = layer.into_inner();
     let notes = notes.get(map.level)?;
@@ -607,22 +582,16 @@ pub fn draw_notes(
     }
     // Retain each marker/label while panning, editing and changing layers.
     let draft = map.editing.as_ref();
-    let hidden = draft.and_then(|d| d.original);
+    let hidden = draft.and_then(NoteDraft::original);
     let shown = notes
         .notes
         .iter()
         .enumerate()
         .map(|(i, n)| (Some(i), n.position, n.layer, n.text.as_str()));
-    let editing = draft.map(|d| (None, d.at, map.layer, ""));
+    let editing = draft.and_then(|d| Some((None, d.position(&notes)?, map.layer, "")));
     for (key, position, layer_index, value) in shown.chain(editing) {
         let at = map.project(position);
         let show = key.is_some() && key != hidden && layer_index == map.layer && !value.is_empty();
-        let text = BitmapText {
-            font: art.font.clone(),
-            value: value.to_owned(),
-            at: Vec2::new(MARKER + 2.0, MARKER / 2.0),
-            ..default()
-        };
         if let Some((_, _, mut node, mut visible, children)) =
             views.iter_mut().find(|(_, v, _, _, _)| v.0 == key)
         {
@@ -630,20 +599,30 @@ pub fn draw_notes(
             visible.set_if_neq(visible_if(key.is_none() || key != hidden));
             for child in children.iter() {
                 let Ok((mut label, mut visible)) = labels.get_mut(child) else { continue };
-                label.set_if_neq(text.clone());
+                if label.value != value {
+                    label.value = value.to_owned();
+                }
+                if label.font != art.font {
+                    label.font = art.font.clone();
+                }
                 visible.set_if_neq(visible_if(show));
             }
         } else {
             let marker = commands
                 .spawn((
-                    NoteMarker,
-                    NoteView(key),
+                    NoteMarker(key),
                     ImageNode::new(art.note_marker.clone()),
                     absolute(at - MARKER / 2.0, Vec2::splat(MARKER)),
                     Pickable::IGNORE,
                     ChildOf(layer),
                 ))
                 .id();
+            let text = BitmapText {
+                font: art.font.clone(),
+                value: value.to_owned(),
+                at: Vec2::new(MARKER + 2.0, MARKER / 2.0),
+                ..default()
+            };
             commands.spawn((
                 text,
                 UiTransform::from_translation(bevy::ui::Val2::new(px(0), percent(-50))),
@@ -676,7 +655,7 @@ pub fn update_map_view(
     levels: PlayedLevel,
     plan: Option<Single<(Entity, &ImageNode), With<FloorPlan>>>,
     mut images: ResMut<Assets<Image>>,
-    party: Option<Single<&Transform, With<PartyBody>>>,
+    party: Option<Single<&avian3d::prelude::Position, With<PartyBody>>>,
     mut markers: Query<&mut Node, With<PartyMarker>>,
     mut previous: Local<Option<(Entity, Vec2, f32, usize)>>,
 ) {
@@ -684,10 +663,11 @@ pub fn update_map_view(
         return;
     };
     if let Some(party) = party {
-        let at = automap.project(party.translation.xz()) - MARKER / 2.0;
+        let at = automap.project(party.0.xz()) - MARKER / 2.0;
+        let pixels = (Val::Px(at.x), Val::Px(at.y));
         for mut marker in &mut markers {
-            if (marker.left, marker.top) != (Val::Px(at.x), Val::Px(at.y)) {
-                (marker.left, marker.top) = (Val::Px(at.x), Val::Px(at.y));
+            if (marker.left, marker.top) != pixels {
+                (marker.left, marker.top) = pixels;
             }
         }
     }

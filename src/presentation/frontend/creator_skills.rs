@@ -3,22 +3,12 @@ use super::{Action, Creation, Page, absolute, creator_stats};
 use crate::content::characters::Skill;
 use crate::content::ui::SpriteSheet;
 use crate::presentation::screen_art::spawn_picture;
-use crate::presentation::screen_art::visible_if;
+use crate::presentation::screen_art::{place_skill_row, skill_rows};
 use bevy::prelude::*;
 use enumset::EnumSet;
 
 #[derive(Component)]
 pub(super) struct SkillRow(Skill);
-
-fn category(skill: Skill) -> usize {
-    match skill as usize {
-        0..=9 | 14 => 0,
-        10..=13 | 15 => 1,
-        16..=23 => 2,
-        24..=33 => 3,
-        _ => 4,
-    }
-}
 
 pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer) {
     creator_stats::frame(commands, root, assets, Page::Skills);
@@ -46,73 +36,38 @@ pub(super) fn build(commands: &mut Commands, root: Entity, assets: &AssetServer)
             ))
             .id();
         spawn_picture(commands, row, background.clone(), 2, Vec2::ZERO);
-        creator_stats::label(
-            commands,
-            row,
-            font.clone(),
-            Vec2::new(5., 1.),
-            104.,
-            Left,
-            creator_stats::Value::SkillName(skill),
-        );
-        creator_stats::label(
-            commands,
-            row,
-            font.clone(),
-            Vec2::new(109., 1.),
-            23.,
-            Right,
-            creator_stats::Value::Skill(skill),
-        );
-        creator_stats::label(
-            commands,
-            row,
-            font.clone(),
-            Vec2::new(151., 1.),
-            15.,
-            Right,
-            creator_stats::Value::AllocatedSkill(skill),
-        );
-        creator_stats::button(
-            commands,
-            row,
-            buttons.clone(),
-            Vec2::new(136., 1.),
-            25,
-            Action::Skill(skill, false),
-        );
-        creator_stats::button(
-            commands,
-            row,
-            buttons.clone(),
-            Vec2::new(170., 1.),
-            30,
-            Action::Skill(skill, true),
-        );
+        for (x, width, align, value) in [
+            (5., 104., Left, creator_stats::Value::SkillName(skill)),
+            (109., 23., Right, creator_stats::Value::Skill(skill)),
+            (151., 15., Right, creator_stats::Value::AllocatedSkill(skill)),
+        ] {
+            creator_stats::label(
+                commands,
+                row,
+                font.clone(),
+                Vec2::new(x, 1.),
+                width,
+                align,
+                value,
+            );
+        }
+        for (x, frame, up) in [(136., 25, false), (170., 30, true)] {
+            creator_stats::button(
+                commands,
+                row,
+                buttons.clone(),
+                Vec2::new(x, 1.),
+                frame,
+                Action::Allocate(crate::game::characters::draft::Allotment::Skill(skill), up),
+            );
+        }
     }
-    creator_stats::button(commands, root, bottom.clone(), Vec2::new(464., 450.), 4, Action::Cancel);
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(508., 450.),
-        20,
-        Action::ResetSkills,
-    );
-    creator_stats::button(
-        commands,
-        root,
-        bottom.clone(),
-        Vec2::new(552., 450.),
-        12,
-        Action::Page(Page::Identity),
-    );
-    creator_stats::button(
+    creator_stats::navigation(
         commands,
         root,
         bottom,
-        Vec2::new(596., 450.),
-        8,
+        Some(Action::ResetSkills),
+        Some(Page::Identity),
         Action::Page(Page::Review),
     );
 }
@@ -128,28 +83,11 @@ pub(super) fn refresh(
     if !session.is_changed() && !training.is_changed() && !usable.is_changed() && added.is_empty() {
         return;
     }
-    // A skill shows when it may be used or has points.
-    let shown = |skill| usable.0.contains(skill) || training.0[skill] > 0;
+    let (positions, _) =
+        skill_rows([(444., 53.), (444., 248.), (229., 53.), (229., 178.), (444., 331.)], |skill| {
+            usable.0.contains(skill) || training.0[skill] > 0
+        });
     for (row, mut node, mut visibility) in &mut rows {
-        let shown_here = shown(row.0);
-        visibility.set_if_neq(visible_if(shown_here));
-        crate::presentation::screen_art::display_if(&mut node, shown_here);
-        if shown_here {
-            let group = category(row.0);
-            let index = EnumSet::<Skill>::all()
-                .iter()
-                .take(row.0 as usize)
-                .filter(|&skill| category(skill) == group && shown(skill))
-                .count();
-            let (x, y) =
-                [(444., 53.), (444., 248.), (229., 53.), (229., 178.), (444., 331.)][group];
-            let (left, top) = (px(x), px(y + index as f32 * 14.));
-            if node.left != left {
-                node.left = left;
-            }
-            if node.top != top {
-                node.top = top;
-            }
-        }
+        place_skill_row(&mut node, &mut visibility, positions[row.0]);
     }
 }

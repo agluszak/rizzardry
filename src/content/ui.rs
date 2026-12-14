@@ -23,6 +23,22 @@ impl SpriteSheet {
         self.frames.first().map_or(12.0, |f| (f.height as i32 + f.offset[1] as i32).max(1) as f32)
     }
 
+    /// The longest prefix whose rendered lines fit the width.
+    pub fn fitting_prefix<'a>(&self, text: &'a str, width: u32) -> &'a str {
+        let mut line = 0;
+        for (index, c) in text.char_indices() {
+            if c == '\n' {
+                line = 0;
+            } else {
+                line += glyph(&self.frames, c).map_or(0, advance);
+                if line > width {
+                    return &text[..index];
+                }
+            }
+        }
+        text
+    }
+
     /// How wide a line of text is in this font.
     pub fn text_width(&self, text: &str) -> u32 {
         text_width(&self.frames, text)
@@ -35,11 +51,29 @@ impl SpriteSheet {
         palette: Option<&SpriteSheet>,
         ink: Option<(u8, Option<u8>)>,
     ) -> Image {
-        let (width, height, mut rgba) = render_text_spaced(&self.frames, text, spacing);
-        if let (Some(source), Some((foreground, shadow))) = (&self.palette, ink) {
-            // Retail mprintf/MonoShadow: index 0 is background, index 1 is
-            // shadow, other opaque pixels use the chosen foreground index.
-            for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] != 0) {
+        self.text_image_lines(text.split('\n'), spacing, palette, ink)
+    }
+
+    pub(crate) fn text_image_lines<S: AsRef<str>>(
+        &self,
+        lines: impl Iterator<Item = S>,
+        spacing: u32,
+        palette: Option<&SpriteSheet>,
+        ink: Option<(u8, Option<u8>)>,
+    ) -> Image {
+        let source = self.palette.as_ref();
+        let colours = match (source, ink, palette.and_then(|p| p.palette.as_ref())) {
+            (Some(source), None, Some(target)) if source != target => {
+                let mut colours = std::collections::HashMap::with_capacity(source.len());
+                for (&from, &to) in source.iter().zip(target) {
+                    colours.entry(from).or_insert(to);
+                }
+                Some(colours)
+            }
+            _ => None,
+        };
+        let colour = |mut pixel: [u8; 4]| {
+            if let (Some(source), Some((foreground, shadow))) = (source, ink) {
                 if pixel[..3] == source[0] {
                     pixel[3] = 0;
                 } else if pixel[..3] == source[1] {
@@ -51,20 +85,14 @@ impl SpriteSheet {
                 } else {
                     pixel[..3].copy_from_slice(&source[foreground as usize]);
                 }
+            } else if let Some(colours) = &colours
+                && let Some(colour) = colours.get(&[pixel[0], pixel[1], pixel[2]])
+            {
+                pixel[..3].copy_from_slice(colour);
             }
-        } else if let (Some(source), Some(target)) =
-            (&self.palette, palette.and_then(|p| p.palette.as_ref()))
-        {
-            let mut colours = std::collections::HashMap::new();
-            for (&from, &to) in source.iter().zip(target) {
-                colours.entry(from).or_insert(to);
-            }
-            for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().filter(|pixel| pixel[3] != 0) {
-                if let Some(colour) = colours.get(&[pixel[0], pixel[1], pixel[2]]) {
-                    pixel[..3].copy_from_slice(colour);
-                }
-            }
-        }
+            pixel
+        };
+        let (width, height, rgba) = render_lines(&self.frames, lines, spacing, colour);
         ui_image(width, height, rgba)
     }
 }
@@ -126,31 +154,51 @@ pub fn text_width(font: &[Frame], text: &str) -> u32 {
 /// Draw text with a font sheet into an RGBA8 image, left to right with no
 /// kerning: each glyph advances by its width plus x offset, and a line is as
 /// tall as `A`, `spacing` apart. Unknown characters draw as `?`.
+#[cfg(test)]
 pub(crate) fn render_text_spaced(font: &[Frame], text: &str, spacing: u32) -> (u32, u32, Vec<u8>) {
+    render_lines(font, text.split('\n'), spacing, std::convert::identity)
+}
+
+fn render_lines<S: AsRef<str>>(
+    font: &[Frame],
+    lines: impl Iterator<Item = S>,
+    spacing: u32,
+    colour: impl Fn([u8; 4]) -> [u8; 4],
+) -> (u32, u32, Vec<u8>) {
     let line = font.first().map_or(0, |a| (a.height as i32 + a.offset[1] as i32).max(0) as u32);
-    let width = text_width(font, text).max(1);
-    let rows = text.split('\n').count() as u32;
+    let mut glyphs = Vec::new();
+    let mut rows = 0;
+    let mut width = 1;
+    for text in lines {
+        let mut pen = 0;
+        for frame in text.as_ref().chars().filter_map(|c| glyph(font, c)) {
+            glyphs.push((rows, pen, frame));
+            pen += advance(frame);
+        }
+        width = width.max(pen);
+        rows += 1;
+    }
+    let rows = rows.max(1);
     let height = line.max(1) * rows + spacing * (rows - 1);
     let mut rgba = vec![0; (width * height * 4) as usize];
-    for (row, text) in text.split('\n').enumerate() {
-        let mut pen = 0;
-        for g in text.chars().filter_map(|c| glyph(font, c)) {
-            for y in 0..g.height {
-                for x in 0..g.width {
-                    let (dx, dy) =
-                        (pen as i32 + g.offset[0] as i32 + x as i32, g.offset[1] as i32 + y as i32);
-                    if dx < 0 || dy < 0 || dx as u32 >= width || dy as u32 >= line {
-                        continue;
-                    }
-                    let from = ((y * g.width + x) * 4) as usize;
-                    if g.rgba[from + 3] != 0 {
-                        let to = (((row as u32 * (line + spacing) + dy as u32) * width + dx as u32)
-                            * 4) as usize;
-                        rgba[to..to + 4].copy_from_slice(&g.rgba[from..from + 4]);
-                    }
+    for (row, pen, g) in glyphs {
+        let start = pen as i32 + i32::from(g.offset[0]);
+        let top = i32::from(g.offset[1]);
+        let left = (-start).max(0) as u32;
+        let right = (width as i32 - start).max(0) as u32;
+        let first = (-top).max(0) as u32;
+        let last = (line as i32 - top).max(0) as u32;
+        for y in first..g.height.min(last) {
+            let source = (y * g.width * 4) as usize;
+            let row = ((row * (line + spacing) + (top + y as i32) as u32) * width * 4) as usize;
+            for x in left..g.width.min(right) {
+                let from = source + (x * 4) as usize;
+                if g.rgba[from + 3] != 0 {
+                    let to = row + ((start + x as i32) as usize * 4);
+                    rgba[to..to + 4]
+                        .copy_from_slice(&colour(g.rgba[from..from + 4].try_into().unwrap()));
                 }
             }
-            pen += advance(g);
         }
     }
     (width, height, rgba)
@@ -202,7 +250,8 @@ pub fn wrapped_lines(font: &[Frame], text: &str, width: u32, split_words: bool) 
     lines
 }
 
-pub fn wrap_text(font: &[Frame], text: &str, width: u32) -> String {
+#[cfg(test)]
+fn wrap_text(font: &[Frame], text: &str, width: u32) -> String {
     wrapped_lines(font, text, width, true).join("\n")
 }
 

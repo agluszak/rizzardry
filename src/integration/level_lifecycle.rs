@@ -122,7 +122,7 @@ fn test_level(app: &mut App, collision: CollisionMesh) -> Level {
         monsters: vec![crab],
         ..default()
     });
-    Level { path: "levels/test/test.pvl".into(), definition: geometry, messages: None }
+    Level { path: "levels/test/test.pvl".into(), definition: geometry, messages: None, info: None }
 }
 
 /// A Human Fighter to found a new game's party.
@@ -193,9 +193,33 @@ fn playing() -> (App, Entity) {
     (app, level)
 }
 
+fn trigger(name: &str) -> crate::content::level::TriggerDefinition {
+    use crate::content::level::{TriggerAction, TriggerDefinition, TriggerUse};
+    TriggerDefinition {
+        name: name.into(),
+        usable: true,
+        once: false,
+        fire_linked: false,
+        initial: TriggerUse { action: TriggerAction::Nothing, message: None },
+        alternate: None,
+        fallback: None,
+        alternate_toggles: false,
+        recipients: vec![],
+        sound: None,
+        sound_on_commit: false,
+        required_states: vec![],
+        state_change: None,
+        initial_state: None,
+        range: (0.0, 0.0),
+        door: None,
+        lock: None,
+        place: None,
+        loot_table: None,
+    }
+}
+
 #[test]
 fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
-    use crate::content::level::{TriggerAction, TriggerDefinition, TriggerUse};
     use crate::content::npcs::{DialogueScript, NpcDefinition, NpcId};
     use crate::game::npcs::{ActorId, NpcAssets, NpcSpeaker};
     use crate::game::world::triggers::DeviceNames;
@@ -205,29 +229,12 @@ fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
     let level = spawn_level(&mut app, floor());
     let world = app.world_mut();
     let definition = world.get::<Level>(level).unwrap().definition.clone();
-    world.resource_mut::<Assets<LevelDefinition>>().get_mut(&definition).unwrap().triggers.push(
-        TriggerDefinition {
-            name: "_VoIcE".into(),
-            usable: true,
-            once: false,
-            fire_linked: false,
-            initial: TriggerUse { action: TriggerAction::Nothing, message: None },
-            alternate: None,
-            fallback: None,
-            alternate_toggles: false,
-            recipients: vec![],
-            sound: None,
-            sound_on_commit: false,
-            required_states: vec![],
-            state_change: None,
-            initial_state: None,
-            range: (0.0, 0.0),
-            door: None,
-            lock: None,
-            place: None,
-            loot_table: None,
-        },
-    );
+    world
+        .resource_mut::<Assets<LevelDefinition>>()
+        .get_mut(&definition)
+        .unwrap()
+        .triggers
+        .push(trigger("_VoIcE"));
     let id = NpcId(0);
     world.resource_mut::<Catalogs>().npcs.0.push(NpcDefinition {
         source_name: "voice".into(),
@@ -248,6 +255,71 @@ fn a_voice_device_keeps_its_speaker_when_the_party_revisits() {
     assert_eq!(app.world().get::<ActorId>(speaker).unwrap().0, id);
     assert_eq!(revisit(&mut app), level);
     assert_eq!(app.world().get::<NpcSpeaker>(device).unwrap().0, speaker);
+}
+
+#[test]
+fn a_linked_device_changes_the_variable_before_its_source_settles() {
+    use crate::content::level::{
+        PropModel, PropModelPart, StateChange, TriggerSound, VariableName,
+    };
+    use crate::game::world::triggers::{Activate, By, DeviceNames, LevelState, TriggerEffect};
+
+    let mut app = app();
+    app.add_message::<TriggerEffect>().init_resource::<crate::game::difficulty::Difficulty>();
+    crate::game::world::triggers::plugin(&mut app);
+    with_data(&mut app);
+    let level = spawn_level(&mut app, floor());
+    let world = app.world_mut();
+    let definition = world.get::<Level>(level).unwrap().definition.clone();
+    let flag = VariableName::from("linked");
+    let device = |name, change, recipients: Vec<usize>| crate::content::level::TriggerDefinition {
+        fire_linked: !recipients.is_empty(),
+        recipients,
+        state_change: Some((flag.clone(), change)),
+        initial_state: Some(false),
+        ..trigger(name)
+    };
+    let centre = Vec3::new(1.0, 2.0, 3.0);
+    {
+        let mut assets = world.resource_mut::<Assets<LevelDefinition>>();
+        let mut geometry = assets.get_mut(&definition).unwrap();
+        geometry.props.push(PropModel {
+            name: "bell".into(),
+            collidable: false,
+            face_camera: true,
+            frames_per_second: 10.0,
+            parts: vec![PropModelPart {
+                transform: Transform::from_translation(centre),
+                keys: vec![],
+                collision: CollisionMesh::default(),
+            }],
+            wraps: false,
+            slots: vec![],
+            trigger: Some(0),
+        });
+        geometry.triggers = vec![
+            crate::content::level::TriggerDefinition {
+                sound: Some(TriggerSound { path: "bell.wav".into(), volume: 1.0 }),
+                sound_on_commit: true,
+                ..device("source", StateChange::Toggle, vec![1])
+            },
+            device("recipient", StateChange::Set, vec![]),
+        ];
+    }
+    app.update();
+    let world = app.world_mut();
+    let ids = world.get::<DeviceNames>(level).unwrap();
+    let (source, recipient) = (ids.named("source").unwrap(), ids.named("recipient").unwrap());
+    world.trigger(Activate { device: source, by: By::Level });
+    world.flush();
+    let state = |device| world.get::<crate::game::world::triggers::TriggerState>(device).unwrap();
+    assert!(state(source).fired && state(recipient).fired);
+    assert_eq!(world.get::<LevelState>(level).unwrap().value(&flag), 0);
+    let effects = world.resource::<Messages<TriggerEffect>>();
+    assert!(effects.get_cursor().read(effects).any(|effect| matches!(
+        effect,
+        TriggerEffect::Sound { at: Some(at), .. } if *at == centre
+    )));
 }
 
 /// Leave the test level through the real travel boundary for another that the
@@ -294,48 +366,6 @@ fn update_until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     }
 }
 
-/// A prop the party walks through is built without collision.
-#[test]
-fn a_walk_through_prop_without_collision_is_entered() {
-    use crate::content::level::{PropModel, PropModelPart};
-    let (mut app, _) = playing();
-    let party = party_entities(&mut app);
-    let prop = PropModel {
-        name: "broken".into(),
-        collidable: false,
-        face_camera: false,
-        frames_per_second: 10.0,
-        parts: vec![PropModelPart {
-            transform: Transform::IDENTITY,
-            keys: vec![],
-            collision: CollisionMesh::default(),
-        }],
-        wraps: false,
-        slots: vec![],
-        trigger: None,
-    };
-    let enter = |app: &mut App| {
-        let mut level = test_level(app, floor());
-        level.path = "levels/other/other.pvl".into();
-        let mut definition = app
-            .world()
-            .resource::<Assets<LevelDefinition>>()
-            .get(&level.definition)
-            .unwrap()
-            .clone();
-        definition.props = vec![prop];
-        app.world_mut()
-            .resource_mut::<Assets<LevelDefinition>>()
-            .insert(&level.definition, definition)
-            .unwrap();
-        app.world_mut().spawn(Destination::new(level, default(), Entry::Travel)).id()
-    };
-    let destination = enter(&mut app);
-    app.update();
-    assert!(is_played(&app, destination));
-    assert_eq!(party_entities(&mut app), party);
-}
-
 #[test]
 fn a_level_waits_for_the_shared_databases() {
     let mut app = app();
@@ -357,15 +387,30 @@ fn monsters(app: &mut App) -> Vec<Monster> {
     query.iter(world).cloned().collect()
 }
 
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("rizzardry-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn body_metadata_loads_even_when_the_visual_cycles_fail() {
     use crate::content::monster::MonsterModel;
     use crate::retail::monster_loader::{BODY_LOADER, MlsLoader};
     use bevy::asset::LoadState;
 
-    let directory =
-        std::env::temp_dir().join(format!("rizzardry-body-loader-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = TempDir::new("body-loader");
+    let directory = &directory.0;
     std::fs::write(
         directory.join("crab.mls"),
         "scalefactor 2\nfightradius 0.75\ntargetheight 1.5\nIDLE broken\n",
@@ -395,7 +440,6 @@ fn body_metadata_loads_even_when_the_visual_cycles_fail() {
         (definition.scale, definition.fight_radius, definition.target_height),
         (2.0, 0.75, 1.5)
     );
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -429,27 +473,6 @@ fn a_level_waits_for_body_metadata_and_sizes_monsters_without_render_assets() {
         world.query::<&crate::game::combat::Battle>().iter(world).next().is_none(),
         "walking bodies exist before combat, without visual assets"
     );
-}
-
-#[test]
-fn group_knowledge_survives_revisit() {
-    use crate::game::world::identify::{GroupMember, MonsterGroup};
-    let (mut app, _) = playing();
-    let monster =
-        app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    let provoked = crate::game::world::hostility::SetStance { stance: Stance::Hostile, at: 7 };
-    let old = app.world().get::<GroupMember>(monster).unwrap().0;
-    let mut group = app.world_mut().get_mut::<MonsterGroup>(old).unwrap();
-    group.identified = true;
-    group.counted = true;
-    group.set = Some(provoked);
-    let back = revisit(&mut app);
-    assert!(is_played(&app, back));
-    let world = app.world_mut();
-    let membership = world.query_filtered::<&GroupMember, With<Monster>>().single(world).unwrap();
-    let group = world.get::<MonsterGroup>(membership.0).unwrap();
-    assert!(group.identified && group.counted);
-    assert_eq!(group.set, Some(provoked), "revisiting does not forgive provoked aggression");
 }
 
 #[test]
@@ -487,14 +510,16 @@ fn direct_damage_settles_death_once() {
     use crate::game::world::navigation::Walker;
     use avian3d::prelude::Position;
     let physical = Vec3::new(20.0, 3.0, 40.0);
-    world.entity_mut(target).insert((Position(physical), Walker { speed: 2.0, float_height: 1.0 }));
+    let walker = Walker { speed: 2.0 };
+    let feet = physical - Vec3::Y * walker.float_height();
+    world.entity_mut(target).insert((Position(physical), walker));
     assert_eq!(hit(world), 10);
     assert!(world.get::<crate::game::characters::Vitals>(target).unwrap().is_dead());
     assert!(
         world
             .query_filtered::<&Transform, With<Lying>>()
             .iter(world)
-            .all(|at| { at.translation == physical - Vec3::Y + Vec3::Y * 0.25 })
+            .all(|at| { at.translation == feet + Vec3::Y * 0.25 })
     );
     hit(world);
     assert_eq!(world.query::<&PartyInventory>().single(world).unwrap().gold, 7);
@@ -502,7 +527,7 @@ fn direct_damage_settles_death_once() {
         .query::<(&Item, Option<&Count>)>()
         .iter(world)
         .filter(|(item, _)| item.0 == ItemId(0))
-        .map(|(_, count)| count.map_or(1, |count| u32::from(count.of)))
+        .map(|(_, count)| u32::from(crate::game::items::Count::units(count)))
         .sum::<u32>();
     assert_eq!(units, 2, "death preserves every drop and cannot award it twice");
 }
@@ -569,10 +594,26 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
         });
     app.world_mut().entity_mut(source).insert(PartyMove::Fly(0));
     app.world_mut().run_system_once(move_party).unwrap();
+    use crate::content::level::{PropModel, PropModelPart};
     let mut next = app.world().get::<Level>(source).unwrap().clone();
     next.path = "levels/next/next.pvl".into();
-    let geometry =
+    let mut geometry =
         app.world().resource::<Assets<LevelDefinition>>().get(&next.definition).unwrap().clone();
+    let prop = PropModel {
+        name: "broken".into(),
+        collidable: false,
+        face_camera: false,
+        frames_per_second: 10.0,
+        parts: vec![PropModelPart {
+            transform: Transform::IDENTITY,
+            keys: vec![],
+            collision: CollisionMesh::default(),
+        }],
+        wraps: false,
+        slots: vec![],
+        trigger: None,
+    };
+    geometry.props.push(prop);
     let loading = app.world_mut().resource_mut::<Assets<LevelDefinition>>().reserve_handle();
     next.definition = loading.clone();
     let mut destination = Destination::new(next.clone(), default(), Entry::Travel);
@@ -589,6 +630,15 @@ fn preparation_keeps_the_source_live_and_the_commit_keeps_its_latest_state() {
     app.world_mut().resource_mut::<Assets<LevelDefinition>>().insert(&loading, geometry).unwrap();
     app.update();
     assert!(is_played(&app, destination));
+    {
+        use crate::game::world::props::PropPart;
+        let world = app.world_mut();
+        let part = world
+            .query_filtered::<Option<&avian3d::prelude::Collider>, With<PropPart>>()
+            .single(world)
+            .expect("the non-solid prop was built");
+        assert!(part.is_none(), "walk-through prop has no solid collision");
+    }
     assert!(is_set_aside(&app, source));
     assert_eq!(party_entities(&mut app), members);
     assert!(app.world().get::<crate::game::characters::Vitals>(monster).unwrap().is_dead());
@@ -650,18 +700,8 @@ fn retail_level_definitions_load_without_render_asset_resources() {
     oct.extend([-1i32, 0, -1, -1, -1, 1].into_iter().flat_map(i32::to_le_bytes));
     oct.extend([0; 100]); // empty collision tables and bounds
     oct.extend((-1i32).to_le_bytes());
-    /// Removed however the test ends.
-    struct TempDir(std::path::PathBuf);
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let directory = TempDir(
-        std::env::temp_dir().join(format!("rizzardry-level-loader-{}", std::process::id())),
-    );
+    let directory = TempDir::new("level-loader");
     let directory = &directory.0;
-    std::fs::create_dir_all(directory).unwrap();
     std::fs::write(directory.join("empty.pvl"), pvl).unwrap();
     std::fs::write(directory.join("empty.oct"), oct).unwrap();
     let files = std::sync::Arc::new(crate::retail::files::RetailFiles::open(directory).unwrap());
@@ -717,26 +757,78 @@ fn an_unborn_group_waits_until_born_and_is_born_once() {
     app.update();
     assert!(is_played(&app, root));
     assert_eq!(monsters(&mut app).len(), 1, "the unborn one is not in the world");
-    assert_eq!(app.world().get::<Unborn>(root).unwrap().0.len(), 1);
+    let world = app.world_mut();
+    let unborn = world.query_filtered::<Entity, With<Unborn>>().single(world).unwrap();
     let root = revisit(&mut app);
     assert_eq!(monsters(&mut app).len(), 1);
-    assert_eq!(app.world().get::<Unborn>(root).unwrap().0.len(), 1, "it waits across a revisit");
+    assert!(app.world().get::<Unborn>(unborn).is_some(), "it waits across a revisit");
     for _ in 0..2 {
-        app.world_mut().write_message(Birth(2));
+        app.world_mut().write_message(Birth(0));
         app.update();
-        let born: Vec<_> = monsters(&mut app).into_iter().filter(|m| m.location == 8).collect();
+        let born: Vec<_> =
+            monsters(&mut app).into_iter().filter(|m| m.placement == Some(8)).collect();
         assert_eq!(born.len(), 1, "born once");
     }
     let world = app.world_mut();
     let (_, membership) = world
         .query::<(&Monster, &GroupMember)>()
         .iter(world)
-        .find(|(m, _)| m.location == 8)
+        .find(|(m, _)| m.placement == Some(8))
         .unwrap();
-    assert_eq!(world.get::<MonsterGroup>(membership.0).unwrap().authored, 2);
-    let root = revisit(&mut app);
+    assert_eq!(membership.0, unborn);
+    assert_eq!(world.get::<MonsterGroup>(unborn).unwrap().authored, Some(2));
+    assert_eq!(revisit(&mut app), root);
     assert_eq!(monsters(&mut app).len(), 2, "born for good");
-    assert!(app.world().get::<Unborn>(root).unwrap().0.is_empty());
+}
+
+#[test]
+fn two_generators_on_arrival_share_one_encounter_slot() {
+    use crate::content::items::Dice;
+    use crate::content::level::{EncounterEntry, EncounterLimits, EncounterTable, Generator};
+    use crate::game::world::encounters::{Encounter, plugin};
+
+    let mut app = app();
+    app.init_resource::<crate::game::difficulty::Difficulty>()
+        .init_resource::<avian3d::collider_tree::ColliderTrees>();
+    plugin(&mut app);
+    with_data(&mut app);
+    {
+        let mut content = app.world_mut().resource_mut::<Catalogs>();
+        content.species.0[0].group_size = Dice { count: 0, sides: 1, base: 1 };
+        content.species.0[0].display_level = 1;
+    }
+    let level = test_level(&mut app, floor());
+    let world = app.world_mut();
+    {
+        let mut definitions = world.resource_mut::<Assets<LevelDefinition>>();
+        let mut definition = definitions.get_mut(&level.definition).unwrap();
+        definition.encounters.limits =
+            EncounterLimits { most: 1, fewest: 1, largest_budget: 1, ..default() };
+        definition.encounters.generators = [100.0, 200.0]
+            .map(|x| Generator {
+                enabled: true,
+                interval: 60,
+                position: Vec3::X * x,
+                table: Some(0),
+                ..default()
+            })
+            .into();
+        definition.encounters.tables = [EncounterTable {
+            entries: [3, 7, 20, 70]
+                .map(|rarity| EncounterEntry { rarity, challenge: 1, ..default() })
+                .into(),
+            ..default()
+        }]
+        .into();
+    }
+    let game = Entry::NewGame(vec![new_member(world)]);
+    let root = world.spawn(Destination::new(level, default(), game)).id();
+    app.update();
+    assert!(is_played(&app, root));
+    let world = app.world_mut();
+    world.run_schedule(FixedPostUpdate);
+    assert_eq!(world.query::<&Encounter>().iter(world).count(), 1);
+    assert_eq!(monsters(&mut app).len(), 2, "one placed monster and one generated");
 }
 
 /// What is in a level is itself when the party returns, not a copy rebuilt from
@@ -744,23 +836,33 @@ fn an_unborn_group_waits_until_born_and_is_born_once() {
 /// laid on it, an item with what is known of it, a container with what is left
 /// in it.
 #[test]
-fn what_is_in_a_level_is_itself_when_the_party_returns() {
+fn revisiting_keeps_the_same_world_and_ages_its_timed_effects() {
     use crate::content::items::ItemId;
     use crate::game::actors::spells::{LaidOn, Turns};
     use crate::game::characters::{Condition, Lasting};
     use crate::game::items::{Item, Known, Lying, Stowed, Stows};
     use crate::game::world::containers::Container;
+    use crate::game::world::hostility::SetStance;
+    use crate::game::world::identify::{GroupMember, MonsterGroup};
     let (mut app, level) = playing();
     let monster =
         app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    app.world_mut()
-        .get_mut::<crate::game::characters::Conditions>(monster)
-        .unwrap()
-        .afflict(Condition::Blind, Lasting::Indefinite);
-    let spell = app.world_mut().spawn((Turns(3), LaidOn(monster))).id();
+    let world = app.world_mut();
+    let conditions = &mut *world.get_mut::<crate::game::characters::Conditions>(monster).unwrap();
+    conditions.afflict(Condition::Hexed, Lasting::Indefinite);
+    conditions.afflict(Condition::Afraid, Lasting::Rounds(3));
+    conditions.afflict(Condition::Blind, Lasting::Rounds(9));
+    let group = world.get::<GroupMember>(monster).unwrap().0;
+    let provoked = SetStance { stance: Stance::Hostile, at: 7 };
+    let mut group_entity = world.entity_mut(group);
+    group_entity.insert(provoked);
+    let mut knowledge = group_entity.get_mut::<MonsterGroup>().unwrap();
+    knowledge.identified = true;
+    knowledge.counted = true;
+    let brief = world.spawn((Turns(3), LaidOn(monster))).id();
+    let spell = world.spawn((Turns(9), LaidOn(monster))).id();
     let known = Known { identified: true, spell: false, curse: true };
-    let item = app
-        .world_mut()
+    let item = world
         .spawn((
             Item(ItemId(1)),
             known,
@@ -769,49 +871,28 @@ fn what_is_in_a_level_is_itself_when_the_party_returns() {
             Transform::from_xyz(1.0, 0.0, 2.0),
         ))
         .id();
-    let chest = app.world_mut().spawn((Container(None), LevelOwned(level))).id();
-    let coin = app.world_mut().spawn((Item(ItemId(2)), Stowed(chest))).id();
+    let chest = world.spawn((Container(None), LevelOwned(level))).id();
+    let coin = world.spawn((Item(ItemId(2)), Stowed(chest))).id();
 
-    leave(&mut app);
-    assert_eq!(come_back(&mut app), level);
-    let world = app.world();
-    assert!(
-        world.get::<crate::game::characters::Conditions>(monster).unwrap().has(Condition::Blind)
-    );
-    assert_eq!(world.get::<LaidOn>(spell), Some(&LaidOn(monster)));
-    assert_eq!(world.get::<Turns>(spell), Some(&Turns(3)));
-    assert_eq!(world.get::<Known>(item), Some(&known));
-    assert_eq!(world.get::<Stows>(chest).unwrap().iter().collect::<Vec<_>>(), [coin]);
-}
-
-/// A level that was away owes those in it the time that passed: ten game
-/// minutes are five aging ticks, off what ails a monster and off the spells
-/// laid on it.
-#[test]
-fn a_level_that_was_away_ages_what_ails_and_what_is_laid() {
-    use crate::game::actors::spells::{LaidOn, Turns};
-    use crate::game::characters::{Condition, Lasting};
-    let (mut app, level) = playing();
-    let monster =
-        app.world_mut().query_filtered::<Entity, With<Monster>>().single(app.world()).unwrap();
-    let mut ailing =
-        app.world_mut().get_mut::<crate::game::characters::Conditions>(monster).unwrap();
-    ailing.afflict(Condition::Afraid, Lasting::Rounds(3));
-    ailing.afflict(Condition::Blind, Lasting::Rounds(9));
-    let brief = app.world_mut().spawn((Turns(3), LaidOn(monster))).id();
-    let lasting = app.world_mut().spawn((Turns(9), LaidOn(monster))).id();
     leave(&mut app);
     app.world_mut().resource_mut::<crate::game::time::GameClock>().ms += 10 * 60_000;
     assert_eq!(come_back(&mut app), level);
     let world = app.world();
-    let conditions = &world.get::<crate::game::characters::Conditions>(monster).unwrap();
-    assert!(!conditions.has(Condition::Afraid) && conditions.has(Condition::Blind));
+    assert_eq!(world.get::<LaidOn>(spell), Some(&LaidOn(monster)));
+    assert_eq!(world.get::<Turns>(spell), Some(&Turns(4)));
     assert!(world.get_entity(brief).is_err(), "it wore off while the party was away");
-    assert_eq!(world.get::<Turns>(lasting), Some(&Turns(4)));
+    let conditions = world.get::<crate::game::characters::Conditions>(monster).unwrap();
+    assert!(conditions.has(Condition::Hexed));
+    assert!(!conditions.has(Condition::Afraid));
+    assert_eq!(conditions.lasting(Condition::Blind), Some(Lasting::Rounds(4)));
+    assert_eq!(world.get::<GroupMember>(monster).unwrap().0, group);
+    let knowledge = world.get::<MonsterGroup>(group).unwrap();
+    assert!(knowledge.identified && knowledge.counted);
+    assert_eq!(world.get::<SetStance>(group), Some(&provoked));
+    assert_eq!(world.get::<Known>(item), Some(&known));
+    assert_eq!(world.get::<Stows>(chest).unwrap().iter().collect::<Vec<_>>(), [coin]);
 }
 
-/// What a level that is set aside takes part in, with the real physics and
-/// navigation libraries: nothing, and everything again once it wakes.
 mod set_aside_in_the_libraries {
     use avian3d::prelude::*;
     use bevy::prelude::*;

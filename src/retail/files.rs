@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::path::normalize;
+use super::path::{normalize, normalized};
 use super::slf::{SlfArchive, SlfError};
 
 const BASE_LIBRARIES: [&str; 6] = [
@@ -72,8 +72,13 @@ impl RetailFiles {
                 } else if kind.is_file() {
                     let relative = path.strip_prefix(&root).expect("walked below the root");
                     let Ok(name) = normalize(&relative.to_string_lossy()) else { continue };
-                    if let Some(previous) = loose.insert(name, path.clone()) {
-                        return Err(RetailFilesError::CaseCollision(previous, path));
+                    match loose.entry(name) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(path);
+                        }
+                        std::collections::btree_map::Entry::Occupied(slot) => {
+                            return Err(RetailFilesError::CaseCollision(slot.get().clone(), path));
+                        }
                     }
                 }
             }
@@ -119,24 +124,36 @@ impl RetailFiles {
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        normalize(name).is_ok_and(|name| self.files.contains_key(&name))
+        normalized(name).is_ok_and(|name| self.files.contains_key(name.as_ref()))
     }
 
     /// Whether any indexed file lies below `name`.
     pub fn is_directory(&self, name: &str) -> bool {
-        let Ok(name) = normalize(name) else { return name.trim_matches(['/', '\\']).is_empty() };
+        let Ok(name) = normalized(name) else { return name.trim_matches(['/', '\\']).is_empty() };
         let prefix = format!("{name}/");
-        self.files.range(prefix.clone()..).next().is_some_and(|(key, _)| key.starts_with(&prefix))
+        self.files
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&prefix))
     }
 
     /// The names directly below a directory, as full retail names.
     pub fn list_directory(&self, name: &str) -> Vec<String> {
-        let prefix = match normalize(name) {
+        let prefix = match normalized(name) {
             Ok(name) => format!("{name}/"),
             Err(_) => String::new(),
         };
         let mut children: Vec<String> = Vec::new();
-        let keys = self.files.range(prefix.clone()..).map(|(key, _)| key);
+        let keys = self
+            .files
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .map(|(key, _)| key);
         for key in keys.take_while(|key| key.starts_with(&prefix)) {
             let rest = &key[prefix.len()..];
             let child = match rest.find('/') {
@@ -156,7 +173,7 @@ impl RetailFiles {
 
     /// Read a whole file; `None` if the name is not in the namespace.
     pub fn read(&self, name: &str) -> Option<io::Result<Vec<u8>>> {
-        let location = self.files.get(&normalize(name).ok()?)?;
+        let location = self.files.get(normalized(name).ok()?.as_ref())?;
         Some(match location {
             Location::Loose(path) => std::fs::read(path),
             Location::Archive { archive, offset, length } => (|| {

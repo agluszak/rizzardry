@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 
 use super::{MainScreenArt, layer};
-use crate::presentation::automap::OpenAutomap;
 use crate::presentation::party_view::PartyCamera;
+use crate::presentation::screen::OpenWorldView;
 use crate::presentation::screen_art::{absolute, picture};
 
 pub fn panel(art: &MainScreenArt) -> impl SceneList {
@@ -29,8 +29,8 @@ pub fn panel(art: &MainScreenArt) -> impl SceneList {
         -- @layer() RadarBlips
         -- @{rim} RadarRim UiTransform
         -- disc_area bevy::ui_widgets::Button bevy::input_focus::tab_navigation::TabIndex(0) crate::presentation::retail_controls::FocusRing
-        on(|_: On<Activate>, mut open: MessageWriter<OpenAutomap>| {
-                open.write(OpenAutomap);
+        on(|_: On<Activate>, mut open: MessageWriter<OpenWorldView>| {
+                open.write(OpenWorldView::Automap);
             })
     }
 }
@@ -53,59 +53,24 @@ pub(super) struct RadarBlip(Entity);
 #[relationship_target(relationship = RadarBlip, linked_spawn)]
 pub(super) struct RadarView(Entity);
 
-/// One class of radar blip's colours (retail `g_radar_blip_colors`); retail
-/// has two more classes (unseen, missile) not drawn yet.
-#[derive(Clone, Copy)]
-struct BlipColours {
-    /// More than 3 m below the party.
-    below: Color,
-    /// Within 3 m of the party's height.
-    level: Color,
-    /// More than 3 m above the party.
-    above: Color,
-}
-
-impl BlipColours {
-    /// The colour for a blip `height` metres above the party.
-    fn at(self, height: f32) -> Color {
-        match height {
-            h if h.abs() < 3.0 => self.level,
-            h if h > 0.0 => self.above,
-            _ => self.below,
-        }
-    }
-}
-
-const NEUTRAL_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.5, 0.5, 0.0),
-    level: Color::srgb(0.7, 0.7, 0.0),
-    above: Color::srgb(1.0, 1.0, 0.0),
-};
-const HOSTILE_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.5, 0.0, 0.0),
-    level: Color::srgb(0.7, 0.0, 0.0),
-    above: Color::srgb(1.0, 0.0, 0.0),
-};
-const FRIENDLY_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.0, 0.5, 0.0),
-    level: Color::srgb(0.0, 0.7, 0.0),
-    above: Color::srgb(0.0, 1.0, 0.0),
-};
-const ITEM_BLIPS: BlipColours = BlipColours {
-    below: Color::srgb(0.5, 0.5, 0.5),
-    level: Color::srgb(0.7, 0.7, 0.7),
-    above: Color::srgb(1.0, 1.0, 1.0),
-};
-
-/// A monster's blip class by its own stance (retail
-/// `g_radar_disposition_class`).
-fn blip_class(stance: Option<crate::game::world::hostility::Stance>) -> BlipColours {
+/// Retail's blip colours: the hue is the blip's class, and its height
+/// changes all channels' brightness by the same factor.
+fn blip_colour(stance: Option<crate::game::world::hostility::Stance>, height: f32) -> Color {
     use crate::game::world::hostility::Stance;
-    match stance.unwrap_or_default() {
-        Stance::Neutral => NEUTRAL_BLIPS,
-        Stance::Hostile => HOSTILE_BLIPS,
-        Stance::Friendly => FRIENDLY_BLIPS,
-    }
+    let [r, g, b] = match stance {
+        Some(Stance::Neutral) => [1., 1., 0.],
+        Some(Stance::Hostile) => [1., 0., 0.],
+        Some(Stance::Friendly) => [0., 1., 0.],
+        None => [1., 1., 1.],
+    };
+    let brightness = if height.abs() < 3.0 {
+        0.7
+    } else if height > 0.0 {
+        1.0
+    } else {
+        0.5
+    };
+    Color::srgb(r * brightness, g * brightness, b * brightness)
 }
 
 /// Pixels from the radar's centre to the party's radius.
@@ -197,22 +162,29 @@ pub fn update_radar(
     monsters: Query<(
         Entity,
         (&crate::game::world::population::Monster, &crate::game::characters::Vitals),
-        (&crate::game::actors::Level, Option<&crate::game::world::population::Camouflage>),
+        &crate::game::actors::Level,
         crate::game::world::ActorPose,
         Option<&crate::game::world::navigation::Walker>,
         Has<crate::game::combat::Combatant>,
         &crate::game::world::level::LevelOwned,
     )>,
+    content: Option<Res<crate::game::data::Catalogs>>,
     views: Query<&RadarView>,
     mut blips: Query<(Entity, &mut Node, &mut BackgroundColor, &mut Visibility), With<RadarBlip>>,
     (mut items, obstacles): (
         Query<
-            (Entity, Has<crate::game::items::Hidden>, &GlobalTransform, &mut RadarItem),
+            (
+                Entity,
+                Has<crate::game::items::Hidden>,
+                crate::game::world::ActorPose,
+                &mut RadarItem,
+            ),
             With<crate::game::items::Lying>,
         >,
         WorldObstacles,
     ),
-    sides: Query<&crate::game::world::hostility::Side>,
+    allegiances: Query<crate::game::world::hostility::Allegiances>,
+    sides: crate::game::world::hostility::Sides,
     (search, battle, levels): (
         Option<Res<crate::game::world::search::Search>>,
         Option<Res<crate::game::combat::Battle>>,
@@ -220,9 +192,9 @@ pub fn update_radar(
     ),
 ) {
     let (position, body, effects, roster) = *party;
+    // North stays put while the view turns.
+    let rotation = Rot2::radians(body.yaw);
     for mut rim in &mut rims {
-        // North stays put while the view turns.
-        let rotation = Rot2::radians(body.yaw);
         if rim.rotation != rotation {
             rim.rotation = rotation;
         }
@@ -239,8 +211,9 @@ pub fn update_radar(
         if let Ok(view) = views.get(target)
             && let Ok((_, mut node, mut color, mut visibility)) = blips.get_mut(view.0)
         {
-            if (node.left, node.top) != (px(at.x), px(at.y)) {
-                (node.left, node.top) = (px(at.x), px(at.y));
+            let position = (px(at.x), px(at.y));
+            if (node.left, node.top) != position {
+                (node.left, node.top) = position;
             }
             color.set_if_neq(BackgroundColor(colour));
             visibility.set_if_neq(Visibility::Inherited);
@@ -262,50 +235,58 @@ pub fn update_radar(
         searching: search.as_ref().is_some_and(|s| s.on(battle.is_some())),
     };
     let shadow_hound = laid.has(effects, crate::content::spells::SpellId::SHADOW_HOUND);
-    for (entity, monster, (level, camouflage), at, walker, in_combat, owner) in &monsters {
+    for (entity, monster, level, at, walker, in_combat, owner) in &monsters {
         let Some(roster) = roster else { continue };
-        let feet = crate::game::world::navigation::feet(at.translation(), walker);
-        if !levels.contains(owner.0) || !view.in_range(monster, feet) {
+        if !levels.contains(owner.0) {
             continue;
         }
+        let position_of_monster = at.translation();
+        let feet = crate::game::world::navigation::feet(position_of_monster, walker);
+        let Some(gap) = view.gap(monster, feet) else { continue };
         if !xray
-            && !view.sees(
+            && !view.sees_at_gap(
                 members.iter_many(roster.iter()).matched(),
                 shadow_hound,
-                monster,
-                (*level, camouflage.copied()),
+                monster.0,
+                (
+                    *level,
+                    content
+                        .as_ref()
+                        .and_then(|c| c.species.kind(monster.0.species))
+                        .map_or(0, |kind| kind.camouflage),
+                ),
                 feet,
+                gap,
                 in_combat,
                 &obstacles,
             )
         {
             continue;
         }
-        let delta = at.translation() - position.0;
-        let class = blip_class(sides.get(entity).ok().map(|side| side.own()));
+        let delta = position_of_monster - position.0;
+        let stance = allegiances.get(entity).map(|side| sides.own(&side)).unwrap_or_default();
         let at = blip_position(delta, body.yaw, false) - Vec2::ONE;
-        show(entity, at, class.at(delta.y));
+        show(entity, at, blip_colour(Some(stance), delta.y));
     }
     // Items: once the eye has had them in sight, within the far clip.
     for (entity, hidden, at, mut known) in &mut items {
         if hidden {
             continue;
         }
-        let delta = at.translation() - position.0;
+        let to = at.translation();
+        let delta = to - position.0;
         if delta.length() > far {
             continue;
         }
         if !known.seen {
-            let to = at.translation();
-            let in_sight = obstacles.clear(eye, to);
-            if !xray && !in_sight {
+            if !xray && !obstacles.clear(eye, to) {
                 continue;
             }
             known.seen = true;
         }
         // Retail makes a find's blip glow between `below` and `above`;
         // here it shows `above`.
-        let colour = if known.glow.is_some() { ITEM_BLIPS.above } else { ITEM_BLIPS.at(delta.y) };
+        let colour = if known.glow.is_some() { Color::WHITE } else { blip_colour(None, delta.y) };
         let at = blip_position(delta, body.yaw, true) - Vec2::ONE;
         show(entity, at, colour);
     }

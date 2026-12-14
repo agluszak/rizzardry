@@ -47,11 +47,7 @@ pub enum ScriptStep {
     Face(ScriptPlace),
     Teleport(ScriptPlace),
     /// Say a quote of its own lines, heard as it stands.
-    Say {
-        quote: Option<u16>,
-        waits: bool,
-    },
-    /// Begin talking with the party, with a quote if one is given.
+    Say(Option<u16>),
     Talk {
         quote: Option<u16>,
     },
@@ -169,7 +165,7 @@ impl MonsterScript {
             "WALKTO" => ScriptStep::WalkTo { place: place()?, waits },
             "FACE" => ScriptStep::Face(place()?),
             "TELEPORT" => ScriptStep::Teleport(place()?),
-            "SAY" => ScriptStep::Say { quote, waits },
+            "SAY" => ScriptStep::Say(quote),
             "NPCINTERACTION" => ScriptStep::Talk { quote },
             "IF" => {
                 let negated = argument.is_some_and(|word| word.eq_ignore_ascii_case("NOT"));

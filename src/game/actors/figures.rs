@@ -12,7 +12,7 @@ use enumset::EnumSet;
 use super::sources::{Abilities, Drained, Frame, Nature, Traits};
 use super::spells::{Laid, SpellChanges};
 use super::time::Mending;
-use super::{Attributes, Level, Mastery, Reduction, Resistances, Skills, UsableSkills};
+use super::{Attributes, Level, Reduction, Resistances, Skills, UsableSkills};
 use crate::content::characters::{Attribute, Realm, Skill, Trait};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Training, Vitals, scale_by_level, trained_stamina,
@@ -20,34 +20,46 @@ use crate::game::characters::{
 };
 use crate::game::items::Redressed;
 use crate::game::items::{Burden, Items};
-use crate::game::magic::castable::Repertoire;
+use crate::game::magic::castable::{SpellbookInputs, Spellbooks};
 use crate::game::magic::{SpellPoints, max_points};
 
 /// One who trained has the traits of their race and the profession they
-/// follow now, the level of all their professions together, and the level
-/// in the one followed now as their mastery.
+/// follow now, and the level of all their professions together.
 pub(super) fn follow_calling(
-    mut trained: Query<(&Calling, &Birth, &mut Traits, &mut Level, &mut Mastery), Changed<Calling>>,
+    mut trained: Query<(&Calling, &Birth, &mut Traits, &mut Level), Changed<Calling>>,
 ) {
-    for (calling, birth, mut traits, mut level, mut mastery) in &mut trained {
+    for (calling, birth, mut traits, mut level) in &mut trained {
         traits.set_if_neq(Traits(traits_of(birth.race, calling)));
         level.set_if_neq(Level(u32::from(calling.level())));
-        mastery.set_if_neq(Mastery(calling.mastery()));
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn attributes(
     laid: Laid,
-    mut actors: Query<(Entity, &Abilities, &Conditions, &Traits, &Mastery, &mut Attributes)>,
+    mut actors: Query<(
+        Entity,
+        &Abilities,
+        &Conditions,
+        &Traits,
+        &Level,
+        Option<&Calling>,
+        &mut Attributes,
+    )>,
     changed: Query<
         Entity,
-        Or<(Changed<Abilities>, Changed<Conditions>, Changed<Traits>, Changed<Calling>)>,
+        Or<(
+            Changed<Abilities>,
+            Changed<Conditions>,
+            Changed<Traits>,
+            Changed<Calling>,
+            Changed<Level>,
+        )>,
     >,
     mut spells: SpellChanges,
 ) {
     let affected = spells.for_actor();
-    for (actor, base, conditions, traits, mastery, mut written) in &mut actors {
+    let mut party_bonuses = bevy::ecs::entity::EntityHashMap::default();
+    for (actor, base, conditions, traits, level, calling, mut written) in &mut actors {
         if !changed.contains(actor) && !affected(actor) {
             continue;
         }
@@ -55,14 +67,13 @@ pub(super) fn attributes(
         // conditions are never eased (`Gameplay Mods.cpp:417`).
         written.set_if_neq(Attributes::affected(
             base,
-            &laid.for_actor(actor),
+            &laid.for_actor_with_party(actor, &mut party_bonuses),
             conditions,
-            (traits, mastery.0),
+            (traits, level.mastery(calling)),
         ));
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn skills(
     mut trained: Query<
         (&Training, &Calling, &Conditions, &mut Skills),
@@ -76,34 +87,43 @@ pub(super) fn skills(
 
 /// The skills one who trained may use (retail `IsCharacterSkillAvailable`)
 /// follow their calling, abilities, traits and the spells they know.
-#[allow(clippy::type_complexity)]
 pub(super) fn usable_skills(
-    mut trained: Query<
-        (&Calling, &Abilities, &Traits, &Repertoire, &mut UsableSkills),
-        Or<(Changed<Calling>, Changed<Abilities>, Changed<Traits>, Changed<Repertoire>)>,
-    >,
+    mut trained: Query<(
+        Entity,
+        Ref<Calling>,
+        Ref<Abilities>,
+        Ref<Traits>,
+        SpellbookInputs,
+        &mut UsableSkills,
+    )>,
+    spells: Spellbooks,
 ) {
-    for (calling, abilities, traits, learned, mut written) in &mut trained {
-        let trained = (calling, abilities, traits.0);
-        let usable = EnumSet::all()
-            .iter()
-            .filter(|&skill| crate::game::magic::skill_available(trained, learned, skill))
-            .collect();
+    for (actor, calling, abilities, traits, input, mut written) in &mut trained {
+        let changed = calling.is_changed() || abilities.is_changed() || traits.is_changed();
+        let Some(known) = spells.summarize(actor, input, changed) else { continue };
+        let trained = (&*calling, &*abilities, traits.0);
+        let usable = crate::game::magic::available_skills(trained, &known);
         written.set_if_neq(UsableSkills(usable));
     }
 }
 
 /// The most spell points each realm can hold, by the spells learned
 /// ([`crate::game::magic::max_points`]); what is spent stays spent.
-#[allow(clippy::type_complexity)]
 pub(super) fn spell_points(
-    mut casters: Query<
-        (&Repertoire, &Level, &Attributes, &Skills, &mut SpellPoints),
-        Or<(Changed<Repertoire>, Changed<Level>, Changed<Attributes>, Changed<Skills>)>,
-    >,
+    mut casters: Query<(
+        Entity,
+        SpellbookInputs,
+        Ref<Level>,
+        Ref<Attributes>,
+        Ref<Skills>,
+        &mut SpellPoints,
+    )>,
+    spells: Spellbooks,
 ) {
-    for (learned, level, a, skills, mut points) in &mut casters {
-        let most = max_points(level.0, a[Attribute::Piety], |skill| skills[skill], learned);
+    for (actor, input, level, a, skills, mut points) in &mut casters {
+        let changed = level.is_changed() || a.is_changed() || skills.is_changed();
+        let Some(known) = spells.summarize(actor, input, changed) else { continue };
+        let most = max_points(level.0, a[Attribute::Piety], |skill| skills[skill], &known);
         if EnumSet::<Realm>::all().iter().any(|realm| points.most(realm) != most[realm]) {
             points.set_most(most);
         }
@@ -135,103 +155,141 @@ pub(super) fn maxima(
     }
 }
 
-#[allow(clippy::type_complexity)]
-pub(super) fn resistances(
+/// Refresh the defenses and recovery of a body together; they share the
+/// same training and worn items, and read the same spell relationships.
+pub(super) fn defenses(
     mut actors: Query<(
         Entity,
-        (&Nature, &Traits),
-        Option<(&Calling, &UsableSkills, &Skills)>,
-        &Attributes,
-        &mut Resistances,
+        (&Nature, &Traits, &Level, &Attributes),
+        (Option<&Calling>, &UsableSkills, &Skills, &Abilities, Option<&Burden>),
+        (Ref<Vitals>, Ref<Conditions>, Option<Ref<crate::game::combat::turn::Waited>>),
+        (&mut Resistances, &mut Reduction, &mut Mending),
+        (&mut super::ArmourParts, &mut super::HitPlaces, &mut super::Armour),
+        Option<&mut super::arm::Arms>,
     )>,
     changed: Query<
         (),
         Or<(
             Changed<Nature>,
             Changed<Traits>,
+            Changed<Level>,
             Changed<Calling>,
             Changed<UsableSkills>,
             Changed<Skills>,
             Changed<Attributes>,
+            Changed<Abilities>,
+            Changed<Burden>,
         )>,
     >,
     (items, mut redressed): (Items, Redressed),
     laid: Laid,
     mut spells: SpellChanges,
+    mut stopped_waiting: RemovedComponents<crate::game::combat::turn::Waited>,
 ) {
+    let no_longer_waiting: bevy::ecs::entity::EntityHashSet = stopped_waiting.read().collect();
+    let catalog_changed = items.catalog_changed();
     let dressed = redressed.wearers();
     let affected = spells.for_actor();
-    for (entity, (nature, traits), trained, a, mut written) in &mut actors {
-        if !changed.contains(entity) && !dressed.contains(&entity) && !affected(entity) {
+    let mut party_bonuses = bevy::ecs::entity::EntityHashMap::default();
+    for (
+        entity,
+        (nature, traits, level, a),
+        (calling, usable, skills, abilities, burden),
+        (vitals, conditions, waited),
+        (mut resistances, mut reduction, mut mending),
+        armour,
+        arms,
+    ) in &mut actors
+    {
+        let redressed = catalog_changed || dressed.contains(&entity);
+        let body_changed = changed.contains(entity) || redressed;
+        let spells_changed = affected(entity);
+        let protection_changed = body_changed
+            || spells_changed
+            || vitals.is_changed()
+            || conditions.is_changed()
+            || waited.as_ref().is_some_and(|waited| waited.is_changed())
+            || no_longer_waiting.contains(&entity)
+            || armour.0.is_changed()
+            || armour.1.is_changed();
+        let refresh_hands = arms.as_ref().is_some_and(|arms| {
+            calling.is_some() && burden.is_some() && (body_changed || arms.is_added())
+        });
+        if !protection_changed && !refresh_hands {
+            continue;
+        }
+        let mut equipment = EnumMap::<crate::game::inventory::EquipSlot, Option<_>>::default();
+        for (slot, item) in items.in_use(entity) {
+            if equipment[slot].is_none() {
+                equipment[slot] = Some((item, items.definition_and_charges(item)));
+            }
+        }
+        let worn =
+            |slot| equipment[slot].and_then(|(_, data)| data.map(|(definition, _)| definition));
+        if refresh_hands && let (Some(arms), Some(calling), Some(burden)) = (arms, calling, burden)
+        {
+            super::arm::write_hands(
+                arms,
+                (a, skills, calling, abilities, traits, burden),
+                |slot| {
+                    let (item, definition) = equipment[slot]?;
+                    definition.map(|(definition, charges)| (item, definition, charges))
+                },
+            );
+        }
+        if !protection_changed {
+            continue;
+        }
+        let spells = laid.for_actor_with_party(entity, &mut party_bonuses);
+        super::armour::protection(
+            (a, skills, calling.map(|calling| (calling, abilities)), nature, burden),
+            (&vitals, &conditions, traits, waited.is_some()),
+            armour,
+            worn,
+            &spells,
+            redressed,
+        );
+        if !body_changed && !spells_changed {
             continue;
         }
         use crate::game::characters::resistance;
-        let trained = EnumMap::from_fn(|realm: Realm| {
-            trained.map_or(0, |(calling, usable, skills)| {
+        let iron_will = usable.0.contains(Skill::IronWill).then(|| skills[Skill::IronWill]);
+        let trained_resistance = EnumMap::from_fn(|realm: Realm| {
+            calling.map_or(0, |calling| {
                 resistance::trained(
                     realm,
                     skills[realm.skill()],
-                    usable.0.contains(Skill::IronWill).then(|| skills[Skill::IronWill]),
+                    iron_will,
                     calling.profession.row().resistance,
                     (a[Attribute::Intelligence], a[Attribute::Piety]),
                 )
             })
         });
-        let own =
-            resistance::resistances(&nature.resistance, &trained, a[Attribute::Vitality], |slot| {
-                items.worn_definition(entity, slot)
-            });
-        let mut wards = Vec::new();
+        let own = resistance::resistances(
+            &nature.resistance,
+            &trained_resistance,
+            a[Attribute::Vitality],
+            worn,
+        );
+        let mut wards = EnumSet::new();
         if traits.has(Trait::AndroidConditionImmunity) {
             use Condition::*;
             wards.extend([Afraid, Diseased, Irritated, Nauseated, Poisoned, Asleep]);
         }
         if traits.has(Trait::Fearless) {
-            wards.push(Condition::Afraid);
+            wards.insert(Condition::Afraid);
         }
         if traits.has(Trait::MentalConditionImmunity) {
             wards.extend([Condition::Insane, Condition::Turncoat]);
         }
-        let spells = laid.for_actor(entity);
-        written.set_if_neq(Resistances {
+        resistances.set_if_neq(Resistances {
             base: own.map(|_, resistance| resistance.base),
             realms: EnumMap::from_fn(|realm| {
                 (own[realm].total + spells.resistance[realm]).min(100)
             }),
             wards,
         });
-    }
-}
-
-/// Damage reduction from nature, training and spells.
-pub(super) fn reduction(
-    laid: Laid,
-    mut actors: Query<(
-        Entity,
-        &Nature,
-        &Traits,
-        Option<(&Calling, &UsableSkills, &Attributes, &Skills)>,
-        &mut Reduction,
-    )>,
-    changed: Query<
-        (),
-        Or<(
-            Changed<Nature>,
-            Changed<Traits>,
-            Changed<Calling>,
-            Changed<UsableSkills>,
-            Changed<Attributes>,
-            Changed<Skills>,
-        )>,
-    >,
-    mut spells: SpellChanges,
-) {
-    let affected = spells.for_actor();
-    for (actor, nature, traits, trained, mut reduction) in &mut actors {
-        if !changed.contains(actor) && !affected(actor) {
-            continue;
-        }
-        let trained = trained.map_or(0, |(calling, usable, a, skills)| {
+        let trained = calling.map_or(0, |calling| {
             trained_reduction(
                 traits.0,
                 calling.scale(15.0) as i32,
@@ -239,9 +297,37 @@ pub(super) fn reduction(
                 a[Attribute::Vitality],
             )
         });
-        reduction.set_if_neq(Reduction(
-            (nature.reduction + trained + laid.for_actor(actor).reduction).min(100),
-        ));
+        reduction.set_if_neq(Reduction((nature.reduction + trained + spells.reduction).min(100)));
+        if !body_changed {
+            continue;
+        }
+        let mut worn = [0; 3];
+        for protection in equipment
+            .values()
+            .flatten()
+            .filter_map(|(_, data)| data.map(|(definition, _)| definition))
+        {
+            for (sum, &bonus) in worn.iter_mut().zip(&protection.regeneration) {
+                *sum += i32::from(bonus);
+            }
+        }
+        let scale = level.mastery(calling);
+        let scaled = |ability, value| traits.has(ability).then(|| scale_by_level(scale, value));
+        let mut magic_rate = 1.0;
+        if traits.has(Trait::FastMagicRecovery) {
+            magic_rate *= 1.25;
+        }
+        if traits.has(Trait::LizardmanMagicRecovery) {
+            magic_rate *= 0.75;
+        }
+        mending.set_if_neq(Mending {
+            health: nature.mending.0 + worn[0],
+            stamina: nature.mending.1 + worn[1],
+            magic: worn[2],
+            hale: scaled(Trait::HealthRegeneration, 16.67),
+            tireless: scaled(Trait::StaminaRegeneration, 3.3),
+            magic_rate,
+        });
     }
 }
 
@@ -312,45 +398,5 @@ pub(super) fn initiative(
             trained_initiative((level.0, training), a, skills, burden.load)
         });
         initiative.set_if_neq(super::Initiative(nature.initiative + trained));
-    }
-}
-
-#[allow(clippy::type_complexity)]
-pub(super) fn mending(
-    mut actors: Query<(Entity, &Nature, &Traits, &Mastery, &mut Mending)>,
-    changed: Query<(), Or<(Changed<Nature>, Changed<Traits>, Changed<Mastery>)>>,
-    (items, mut redressed): (Items, Redressed),
-) {
-    let dressed = redressed.wearers();
-    for (entity, nature, traits, mastery, mut written) in &mut actors {
-        if !changed.contains(entity) && !dressed.contains(&entity) {
-            continue;
-        }
-        let mut worn = [0; 3];
-        for (_, item) in items.in_use(entity) {
-            if let Some(protection) = items.definition(item) {
-                for (sum, &bonus) in worn.iter_mut().zip(&protection.regeneration) {
-                    *sum += i32::from(bonus);
-                }
-            }
-        }
-        let scale = mastery.0;
-        let scaled = |ability, value| traits.has(ability).then(|| scale_by_level(scale, value));
-        let mut magic_rate = 1.0;
-        if traits.has(Trait::FastMagicRecovery) {
-            magic_rate *= 1.25;
-        }
-        if traits.has(Trait::LizardmanMagicRecovery) {
-            magic_rate *= 0.75;
-        }
-        written.set_if_neq(Mending {
-            health: nature.mending.0 + worn[0],
-            stamina: nature.mending.1 + worn[1],
-            magic: worn[2],
-            breathes: nature.breathes,
-            hale: scaled(Trait::HealthRegeneration, 16.67),
-            tireless: scaled(Trait::StaminaRegeneration, 3.3),
-            magic_rate,
-        });
     }
 }

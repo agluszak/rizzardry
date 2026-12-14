@@ -53,94 +53,87 @@ pub fn load_notice_art(mut commands: Commands, assets: Res<AssetServer>) {
         .insert_resource(NoticeArt { font: assets.load("retail://data/fonts/wiz_text_font.sti") });
 }
 
-/// The text box's channels, the first line each shows, and which one it
-/// shows (retail `g_message_storage`, `text_lines`, `text_line_cursor`).
+#[derive(Debug, Default)]
+struct Channel {
+    lines: Vec<String>,
+    first: usize,
+}
+
+impl Channel {
+    fn end(&self) -> usize {
+        self.lines.len().saturating_sub(SCROLL_WINDOW)
+    }
+}
+
+/// Each channel owns its own lines and cursor.
 #[derive(Resource, Debug, Default)]
 pub struct TextLog {
-    channels: [Vec<String>; 3],
-    scroll: [usize; 3],
+    channels: [Channel; 3],
     selected: usize,
 }
 
-/// The Dialog channel.
 const DIALOG: usize = 2;
 
 impl TextLog {
+    fn shown(&self) -> &Channel {
+        &self.channels[self.selected]
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }
 
-    /// Show a channel; the Dialog channel shows its last lines (retail
-    /// `TextBoxChannelTabRegionEvent`).
+    /// The Dialog channel opens at its last lines.
     pub fn select(&mut self, channel: usize) {
         self.selected = channel;
         if channel == DIALOG {
-            self.scroll_to(self.channels[channel].len().max(VISIBLE_LINES) - VISIBLE_LINES);
+            self.scroll_to(self.shown().lines.len().saturating_sub(VISIBLE_LINES));
         }
     }
 
-    /// The shown channel's lines from its first shown one.
     pub fn visible(&self) -> &[String] {
-        let lines = &self.channels[self.selected];
-        let first = self.scroll[self.selected].min(lines.len());
+        let Channel { lines, first } = self.shown();
+        let first = (*first).min(lines.len());
         &lines[first..(first + VISIBLE_LINES).min(lines.len())]
     }
 
-    /// Whether the shown channel can scroll up, and down.
     pub fn can_scroll(&self) -> (bool, bool) {
-        let count = self.channels[self.selected].len();
-        let first = self.scroll[self.selected];
-        (first > 0, first + SCROLL_WINDOW < count)
+        let channel = self.shown();
+        (channel.first > 0, channel.first < channel.end())
     }
 
-    /// Where the scroll thumb sits, 0 at the top to 1 at the end, when the
-    /// text overflows (retail: `scroll × 40 / (lines − visible)`).
+    /// Retail thumb position within the scrollable range.
     pub fn thumb(&self) -> Option<f32> {
-        let count = self.channels[self.selected].len();
-        (count > SCROLL_WINDOW)
-            .then(|| self.scroll[self.selected] as f32 / (count - SCROLL_WINDOW) as f32)
+        let channel = self.shown();
+        let end = channel.end();
+        (end > 0).then_some(channel.first as f32 / end as f32)
     }
 
-    /// Map the pointer's retail track position to the selected channel's line.
     pub fn scroll_thumb(&mut self, position: u32) {
-        let range = self.channels[self.selected].len().max(SCROLL_WINDOW) - SCROLL_WINDOW;
-        self.scroll_to(range * position.min(46) as usize / 47);
+        self.scroll_to(self.shown().end() * position.min(46) as usize / 47);
     }
 
-    /// Retail `ScrollTextBoxUp`.
     pub fn scroll_up(&mut self, lines: usize) {
-        let first = &mut self.scroll[self.selected];
-        *first -= lines.min(*first);
+        self.scroll_to(self.shown().first.saturating_sub(lines));
     }
 
-    /// Retail `ScrollTextBoxDown`: no further than the scroll window from
-    /// the end.
     pub fn scroll_down(&mut self, lines: usize) {
-        let count = self.channels[self.selected].len();
-        let first = &mut self.scroll[self.selected];
-        if *first + SCROLL_WINDOW < count {
-            *first = (*first + lines).min(count - SCROLL_WINDOW);
-        }
+        self.scroll_to(self.shown().first + lines);
     }
 
-    /// Retail `ScrollTextBoxTo`, which leaves a box that fits alone.
     pub fn scroll_to(&mut self, line: usize) {
-        let count = self.channels[self.selected].len();
-        if count > SCROLL_WINDOW {
-            self.scroll[self.selected] = line.min(count - SCROLL_WINDOW);
-        }
+        let channel = &mut self.channels[self.selected];
+        channel.first = line.min(channel.end());
     }
 
-    /// End: the last line, less the scroll window (retail
-    /// `ScrollDialogueTextBoxToLine`).
     pub fn scroll_to_end(&mut self) {
-        self.scroll_to(self.channels[self.selected].len().max(SCROLL_WINDOW) - SCROLL_WINDOW);
+        self.scroll_to(self.shown().end());
     }
 
-    /// Del empties the shown channel (retail `ResetEditorStatusLine`).
     pub fn clear(&mut self) {
-        self.channels[self.selected].clear();
-        self.scroll[self.selected] = 0;
+        let channel = &mut self.channels[self.selected];
+        channel.lines.clear();
+        channel.first = 0;
     }
 
     fn push(&mut self, channel: usize, text: &str, font: Option<&SpriteSheet>) {
@@ -149,20 +142,15 @@ impl TextLog {
             Some(font) => wrap(font, text, WRAP_WIDTH),
             None => vec![text.to_owned()],
         };
+        let Channel { lines, first } = &mut self.channels[channel];
         for line in wrapped {
-            let lines = &mut self.channels[channel];
-            let first = &mut self.scroll[channel];
             if lines.len() == MAX_LINES {
                 lines.remove(0);
-                *first -= (*first).min(1);
+                *first = first.saturating_sub(1);
             }
             lines.push(line);
-            // Each new line brings the last seven into view, unless the box
-            // is scrolled further down (retail `AdvanceNoticeLine`).
-            let shown = lines.len();
-            if shown > VISIBLE_LINES && shown - VISIBLE_LINES > *first {
-                *first = shown - VISIBLE_LINES;
-            }
+            // New text follows the last seven unless the cursor was lower.
+            *first = (*first).max(lines.len().saturating_sub(VISIBLE_LINES));
         }
     }
 }
@@ -236,45 +224,42 @@ const UNAWARE: usize = 0x207;
 /// `AnnounceMonsterAttack` without verbose messages): the attacker, the
 /// verb, "at" or "upon" where the mode takes it, the target, and the swings
 /// when more than one ("Ragnar Swings at Crab", "Crab Claws Pippa 2x").
-fn announce(
-    string: &impl Fn(usize) -> String,
+fn announce<'a>(
+    string: impl Fn(usize) -> &'a str,
     attacker: &str,
     target: &str,
     how: Announcement,
     (swings, surprise): (u32, crate::game::combat::attack::Surprise),
 ) -> String {
-    // Retail `g_attack_flag_name_ids`: each mode's noun, then its verb.
-    let verb = |mode: AttackMode| string(0x51f + 2 * mode as usize + 1);
-    let preposition = |mode: AttackMode| match mode {
-        AttackMode::Swing | AttackMode::Thrust | AttackMode::Throw => string(AT),
-        AttackMode::Berserk => string(UPON),
-        _ => String::new(),
-    };
-    let (word, preposition) = match how {
-        Announcement::Mode(mode) => (verb(mode), preposition(mode)),
-        Announcement::Monster { word, mode, named } => (
-            match word {
-                AttackWord::Verb => verb(mode),
-                word => string(word.text_id()),
-            },
-            if named { preposition(mode) } else { String::new() },
-        ),
-    };
-    let swings = if swings > 1 { format!(" {swings}x") } else { String::new() };
-    // A backstab or an ambush says so instead of the verb; a blow from
-    // behind says so after the target (retail strings 0x204 and 0x207).
+    use std::fmt::Write as _;
+    let mut line = format!("{attacker} ");
     if surprise.natural {
-        return format!("{attacker} {} {target}{swings}", string(SNEAKS));
+        let _ = write!(line, "{} {target}", string(SNEAKS));
+    } else {
+        let (mode, word, named) = match how {
+            Announcement::Mode(mode) => (mode, AttackWord::Verb, true),
+            Announcement::Monster { word, mode, named } => (mode, word, named),
+        };
+        let verb =
+            if word == AttackWord::Verb { 0x51f + 2 * mode as usize + 1 } else { word.text_id() };
+        let _ = write!(line, "{} ", string(verb));
+        let preposition = match mode {
+            AttackMode::Swing | AttackMode::Thrust | AttackMode::Throw if named => string(AT),
+            AttackMode::Berserk if named => string(UPON),
+            _ => "",
+        };
+        if !preposition.is_empty() {
+            let _ = write!(line, "{preposition} ");
+        }
+        line.push_str(target);
+        if surprise.unaware {
+            let _ = write!(line, " {}", string(UNAWARE));
+        }
     }
-    let unaware = if surprise.unaware { format!(" {}", string(UNAWARE)) } else { String::new() };
-    // `string` trims, so the preposition's own trailing space is restored.
-    let preposition = if preposition.is_empty() { preposition } else { format!("{preposition} ") };
-    format!("{attacker} {word} {preposition}{target}{unaware}{swings}")
-}
-
-/// A condition as notices name it.
-fn condition_word(condition: crate::game::characters::Condition) -> String {
-    format!("{condition:?}").to_lowercase()
+    if swings > 1 {
+        let _ = write!(line, " {swings}x");
+    }
+    line
 }
 
 /// A member's skill improving, wherever it was practised.
@@ -309,7 +294,7 @@ fn effect_line(names: &super::names::ActorNames, effect: crate::game::hits::Effe
             format!("{} takes {amount} damage.", victim(v))
         }
         Effect::Inflicted { victim: v, condition } => {
-            format!("{} is {}.", victim(v), condition_word(condition))
+            format!("{} is {}.", victim(v), super::screen_art::condition_word(condition))
         }
         Effect::Refreshed { victim: v, amount } => {
             format!("{} regains {amount} stamina.", victim(v))
@@ -318,7 +303,7 @@ fn effect_line(names: &super::names::ActorNames, effect: crate::game::hits::Effe
             format!("{} regains {amount} spell points.", victim(v))
         }
         Effect::Cured { victim: v, condition } => {
-            format!("{} is no longer {}.", victim(v), condition_word(condition))
+            format!("{} is no longer {}.", victim(v), super::screen_art::condition_word(condition))
         }
         Effect::GoldLost { amount } => format!("The party loses {amount} gold."),
         Effect::Destroyed { class, amount } => format!("{amount} {class:?} items are destroyed."),
@@ -335,11 +320,12 @@ fn effect_line(names: &super::names::ActorNames, effect: crate::game::hits::Effe
 
 /// What a cast or an item use tells the player. Retail's own strings for
 /// these are not mapped yet; the wording is plain.
-fn magic_lines(
+fn tell_magic(
     news: &crate::game::magic::casting::MagicNews,
     names: &super::names::ActorNames,
     spells: &crate::content::spells::SpellCatalog,
-) -> Vec<String> {
+    notices: &mut Notices,
+) {
     use crate::game::magic::Outcome;
     use crate::game::magic::casting::MagicNews;
     use crate::game::magic::may::Refusal;
@@ -360,23 +346,30 @@ fn magic_lines(
                 Refusal::NoTarget => "has no target in reach",
                 Refusal::PlayedBadly => "fails to play it",
             };
-            vec![format!("{} {why}.", name(*caster))]
+            notices.post(&format!("{} {why}.", name(*caster)));
         }
-        MagicNews::Landed { effects } => effects.iter().map(|&e| effect_line(e)).collect(),
-        MagicNews::Astray { caster } => vec![format!("{}'s spell goes astray!", name(*caster))],
+        MagicNews::Landed { effects } => {
+            for &effect in effects {
+                notices.post(&effect_line(effect));
+            }
+        }
+        MagicNews::Astray { caster } => {
+            notices.post(&format!("{}'s spell goes astray!", name(*caster)))
+        }
         MagicNews::Done(report) => {
             let spell = &spells[report.spell].name;
-            let mut lines = vec![match &report.item {
+            notices.post(&match &report.item {
                 Some(item) => format!("{} uses {item}.", name(report.caster)),
                 None => format!("{} casts {spell} ({}).", name(report.caster), report.power),
-            }];
+            });
             match report.outcome {
-                Outcome::Fizzled => lines.push("The spell fizzles.".into()),
-                Outcome::Backfired => lines.push("The spell backfires!".into()),
+                Outcome::Fizzled => notices.post("The spell fizzles."),
+                Outcome::Backfired => notices.post("The spell backfires!"),
                 Outcome::Cast => {}
             }
-            lines.extend(report.effect.map(effect_line));
-            lines
+            if let Some(effect) = report.effect {
+                notices.post(&effect_line(effect));
+            }
         }
     }
 }
@@ -385,7 +378,7 @@ fn magic_lines(
 /// Retail `AdjustFactionDisposition`'s notice: "%s standing %s." with the
 /// faction's name (`g_faction_name_ids`, whose two spare factions reuse the
 /// first name) and whether it worsened or improved.
-fn faction_line(news: &FactionNews, string: &impl Fn(usize) -> String) -> String {
+fn faction_line(news: &FactionNews, strings: &GameStrings) -> String {
     const NAMES: usize = 0x5a1;
     const WORSENED: usize = 0x245;
     const IMPROVED: usize = 0x246;
@@ -394,9 +387,9 @@ fn faction_line(news: &FactionNews, string: &impl Fn(usize) -> String) -> String
         Ok(faction @ 0..=18) => NAMES + faction,
         _ => NAMES,
     };
-    string(CHANGED).replacen("%s", &string(name), 1).replacen(
+    strings.get(CHANGED).replacen("%s", strings.get(name), 1).replacen(
         "%s",
-        &string(if news.improved { IMPROVED } else { WORSENED }),
+        strings.get(if news.improved { IMPROVED } else { WORSENED }),
         1,
     )
 }
@@ -466,9 +459,7 @@ fn post_magic(
 ) {
     let spells = &content.spells;
     for news in magic.read() {
-        for line in magic_lines(news, &names, spells) {
-            notices.post(&line);
-        }
+        tell_magic(news, &names, spells, &mut notices);
     }
 }
 
@@ -497,9 +488,8 @@ fn post_factions(
     strings: GameStrings,
     mut notices: Notices,
 ) {
-    let string = |index| strings.get(index).to_owned();
     for news in factions.read() {
-        notices.post(&faction_line(news, &string));
+        notices.post(&faction_line(news, &strings));
     }
 }
 
@@ -614,7 +604,6 @@ fn post_items(mut items: MessageReader<ItemNews>, strings: GameStrings, mut noti
             }
             ItemNews::SwapsBlocked => string(0x1f6),
             ItemNews::AllSwapped => string(0x1ed),
-            ItemNews::SwapWhileAttacking { member } => string(0x1f7).replace("%s", member),
             // Retail's notices of a swap, run on from the member's name.
             ItemNews::WeaponSets { member, what } => {
                 use crate::game::inventory::weapon_sets::SwapNews;
@@ -675,7 +664,7 @@ fn post_locks(
             | LockNews::Trapped { .. }
             | LockNews::NotInCombat
             | LockNews::Tumbler { .. }
-            | LockNews::Inspected { .. }
+            | LockNews::Inspected
             | LockNews::ComponentDisarmed { .. } => continue,
         };
         notices.post(&text);
@@ -686,7 +675,9 @@ fn post_camp(mut camp: MessageReader<CampNews>, strings: GameStrings, mut notice
     let string = |index| strings.get(index).to_owned();
     for news in camp.read() {
         let text = match news {
-            CampNews::Started { forced: false } => string(CAMPING_FOR).replace("%d", "8"),
+            CampNews::Started { forced: false } => {
+                string(CAMPING_FOR).replace("%d", &crate::game::camp::REST_HOURS.to_string())
+            }
             CampNews::Started { forced: true } => string(FORCED_TO_CAMP),
             CampNews::Moving => string(MOVING),
             CampNews::InCombat => string(NOT_IN_COMBAT),
@@ -758,10 +749,11 @@ fn post_combat(
                 names.name(*monster).map(|name| string(0x23a).replacen("%s", &name, 1))
             }
             SummonFails => Some(string(0x26a)),
-            Attack { attacker, target, how, swings, surprise } => names
-                .name(*attacker)
-                .zip(names.name(*target))
-                .map(|(a, t)| announce(&string, &a, &t, *how, (*swings, *surprise))),
+            Attack { attacker, target, how, swings, surprise } => {
+                names.name(*attacker).zip(names.name(*target)).map(|(a, t)| {
+                    announce(|index| strings.get(index), &a, &t, *how, (*swings, *surprise))
+                })
+            }
             Fumble { attacker, victim } => names
                 .name(*attacker)
                 .zip(names.name(*victim))

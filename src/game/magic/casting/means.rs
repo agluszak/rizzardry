@@ -9,9 +9,9 @@ use bevy::prelude::*;
 
 use super::{MagicChoice, Outcome, Report, Source, pay};
 use crate::content::characters::{Realm, Skill};
-use crate::content::items::UseType;
-use crate::content::spells::{PowerChoice, SpellDefinition, Working};
-use crate::game::actors::{CanFight, KeepsAlchemy, Laid, Skills, UsableSkills};
+use crate::content::items::{ItemDefinition, UseType};
+use crate::content::spells::{SpellDefinition, Working};
+use crate::game::actors::{CanFight, Laid, Skills, UsableSkills};
 use crate::game::characters::{
     Birth, Calling, Condition, Conditions, Profession, Training, Vitals,
 };
@@ -39,7 +39,6 @@ pub fn goes_again((stamina, pool): (u32, &SpellPoints), spell: &SpellDefinition)
 /// whether a failure passes without notice, how likely a blind aim holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Powered {
-    pub power: u32,
     pub strength: Strength,
     failure: u32,
     quiet: bool,
@@ -69,20 +68,15 @@ pub struct PlayedBadly {
 #[derive(SystemParam)]
 pub struct Means<'w, 's> {
     known: Query<'w, 's, &'static Learned>,
-    slots: Query<'w, 's, &'static crate::game::combat::monster::slot::Slots>,
+    monsters: Query<'w, 's, &'static crate::game::world::population::Monster>,
+    content: Res<'w, crate::game::data::Catalogs>,
     learned_casters: Query<'w, 's, LearnedCaster>,
     monster_casters: Query<
         'w,
         's,
         (&'static crate::game::actors::Level, &'static crate::game::world::population::SpellBudget),
     >,
-    #[allow(clippy::type_complexity)]
-    casters: Query<
-        'w,
-        's,
-        (Has<CanFight>, Has<PartyMember>, &'static Conditions, Has<KeepsAlchemy>, &'static Skills),
-    >,
-    #[allow(clippy::type_complexity)]
+    casters: Query<'w, 's, (Has<CanFight>, Has<PartyMember>, &'static Conditions, &'static Skills)>,
     users: Query<
         'w,
         's,
@@ -106,18 +100,22 @@ pub struct Means<'w, 's> {
 impl Means<'_, '_> {
     pub(super) fn pay_and_report(
         &self,
-        (caster, choice, spell): (Entity, MagicChoice, &SpellDefinition),
+        (caster, source, item, spell): (Entity, Source, Option<&ItemDefinition>, &SpellDefinition),
         (power, outcome): (u32, Outcome),
         rng: &mut GameRng,
         commands: &mut Commands,
     ) -> Report {
-        let stamina = self.toll(caster, choice, spell, power, rng);
-        commands.run_system_cached_with(pay, (caster, choice.castable, power, stamina));
+        let stamina = self.toll(caster, item, spell, power, rng);
+        let points = spell
+            .realm
+            .filter(|_| matches!(source, Source::Learned(_)))
+            .map(|realm| (realm, spell.cost * power));
+        commands.run_system_cached_with(pay, (caster, stamina, points));
         Report {
             caster,
             spell: spell.id,
             power,
-            item: self.name(choice.castable),
+            item: item.map(|item| item.name.clone()),
             outcome,
             effect: None,
         }
@@ -140,7 +138,7 @@ impl Means<'_, '_> {
     }
 
     /// The item it is, if it is one.
-    pub fn item(&self, source: Source) -> Option<&crate::content::items::ItemDefinition> {
+    pub(super) fn item(&self, source: Source) -> Option<&ItemDefinition> {
         self.held.casts(source.item()?)
     }
 
@@ -155,121 +153,118 @@ impl Means<'_, '_> {
     /// item still there, carried by the caster or pooled; casting a spell at
     /// some power, or played; one its user may set off; with a charge left;
     /// a spell the game resolves; at a moment it suits.
-    pub fn refusal(
+    pub(super) fn allowed(
         &self,
         caster: Entity,
         choice: MagicChoice,
-        spell: &SpellDefinition,
-    ) -> Option<Refusal> {
-        let (learned, slot) = match choice.castable {
-            Source::Learned(spell)
-                if self.known.get(caster).is_ok_and(|known| known.0.contains(&spell)) =>
-            {
-                (true, false)
-            }
-            Source::Monster(spell)
-                if self
-                    .slots
-                    .get(caster)
-                    .is_ok_and(|slots| slots.0.iter().any(|&(id, _)| id == spell)) =>
-            {
-                (false, true)
-            }
-            Source::Item(_) => (false, false),
-            _ => return Some(Refusal::NoItem),
+        (spell, has_rules): (&SpellDefinition, bool),
+        context: UseContext,
+        item: Option<crate::game::magic::castable::CastingItem<'_>>,
+    ) -> Result<Option<u32>, Refusal> {
+        let source = choice.castable;
+        let kind =
+            self.monsters.get(caster).ok().and_then(|body| self.content.species.kind(body.species));
+        let known = match source {
+            Source::Learned(id) => self.known.get(caster).is_ok_and(|known| known.0.contains(&id)),
+            Source::Monster(id) => kind.is_some_and(|kind| {
+                spell.id == id
+                    && kind.magic.spells.contains(&Some(id))
+                    && crate::game::combat::monster::slot::playable(spell)
+            }),
+            Source::Item(_) => true,
         };
-        let Ok((can_fight, member, conditions, natural, skills)) = self.casters.get(caster) else {
-            return Some(Refusal::CannotAct);
-        };
-        let keeps = natural || (member && skills[Skill::Alchemy] > 0);
-        let silenced = silenced(spell, conditions, keeps);
-        if slot {
-            return if !can_fight {
-                Some(Refusal::CannotAct)
-            } else if silenced {
-                Some(Refusal::Silenced)
-            } else if !resolvable(spell) {
-                Some(Refusal::Unsupported)
-            } else {
-                None
-            };
+        if !known {
+            return Err(Refusal::NoItem);
         }
-        let context = self.context();
-        let suits = |repeats| {
-            may::suits(
+        let Ok((can_fight, member, conditions, skills)) = self.casters.get(caster) else {
+            return Err(Refusal::CannotAct);
+        };
+        let monster = matches!(source, Source::Monster(_));
+        if !can_fight || (!monster && !member) {
+            return Err(Refusal::CannotAct);
+        }
+        let natural =
+            kind.is_some_and(|kind| crate::game::magic::castable::keeps_alchemy(kind.kind));
+        let silenced =
+            silenced(spell, conditions, natural || (member && skills[Skill::Alchemy] > 0));
+        let mut maximum = None;
+        match source {
+            Source::Learned(_) => {
+                if silenced {
+                    return Err(Refusal::Silenced);
+                }
+                if choice.power == 0 {
+                    return Err(Refusal::CannotUse);
+                }
+                let power = self.pools.get(caster).map_or(0, |points| affordable(spell, points));
+                if power == 0 {
+                    return Err(Refusal::NoSpellPoints);
+                }
+                maximum = Some(power);
+            }
+            Source::Monster(_) if silenced => return Err(Refusal::Silenced),
+            Source::Item(entity) => {
+                self.item_refusal(caster, (entity, item), context, silenced)?;
+            }
+            _ => {}
+        }
+        if !has_rules && spell.facts.working.is_none() {
+            Err(Refusal::Unsupported)
+        } else if !monster
+            && !may::suits(
                 spell,
                 context,
                 self.occasion.occupied(),
                 self.occasion.camped(),
                 self.occasion.spoken_to(),
                 self.occasion.unsteady(),
-                repeats,
+                choice.repeats(spell),
             )
-        };
-        if learned {
-            let repeats = choice.power == power::AUTO && spell.power == PowerChoice::ChosenOrRepeat;
-            return if !can_fight || !member {
-                Some(Refusal::CannotAct)
-            } else if silenced {
-                Some(Refusal::Silenced)
-            } else if choice.power == 0 {
-                Some(Refusal::CannotUse)
-            } else if self
-                .pools
-                .get(caster)
-                .ok()
-                .is_none_or(|points| affordable(spell, points) == 0)
-            {
-                Some(Refusal::NoSpellPoints)
-            } else if !resolvable(spell) {
-                Some(Refusal::Unsupported)
-            } else if !suits(repeats) {
-                Some(Refusal::WrongTime)
-            } else {
-                None
-            };
+        {
+            Err(Refusal::WrongTime)
+        } else {
+            Ok(maximum)
         }
-        if !can_fight || !member {
-            return Some(Refusal::CannotAct);
-        }
-        let item = choice.castable.item().expect("an item source");
+    }
+
+    fn item_refusal(
+        &self,
+        caster: Entity,
+        (item, casts): (Entity, Option<crate::game::magic::castable::CastingItem<'_>>),
+        context: UseContext,
+        silenced: bool,
+    ) -> Result<(), Refusal> {
         let held = &self.held;
         let pooled = held.pooled(item);
-        let there = (pooled || held.bearer(item) == Some(caster)) && held.id(item).is_some();
-        let casts = held.casts(item).filter(|_| there);
-        let instrument = casts.is_some_and(|casts| casts.use_type == UseType::Instrument);
-        let worn = held.slot(item).is_some_and(|slot| slot.is_active());
-        let user = |definition: &crate::content::items::ItemDefinition| {
-            self.users.get(caster).is_ok_and(|(user, attributes, skills)| {
-                may::activates(definition, worn, user, attributes, skills)
-            })
-        };
+        let carried = held.carried_at(item);
+        let owns_it = pooled || carried.is_some_and(|(bearer, _)| bearer == caster);
+        let there = owns_it && casts.is_some();
+        let casts = casts.filter(|_| there);
         if pooled && context == UseContext::Combat {
-            Some(Refusal::CannotUse)
-        } else if conditions.has(Condition::Silenced)
-            && (instrument || !there)
-            && may::silence_stops(spell, keeps)
-        {
-            Some(Refusal::Silenced)
-        } else if !there {
-            Some(Refusal::NoItem)
-        } else if let Some(casts) = casts
-            && (casts.spell.expect("item casts a spell").power != 0
-                || matches!(casts.use_type, UseType::Instrument | UseType::Gadget))
-            && user(casts)
-        {
-            if held.charges(item) == Some(0) {
-                Some(Refusal::NoCharges)
-            } else if !resolvable(spell) {
-                Some(Refusal::Unsupported)
-            } else if !suits(false) {
-                Some(Refusal::WrongTime)
-            } else {
-                None
-            }
-        } else {
-            Some(Refusal::CannotUse)
+            return Err(Refusal::CannotUse);
         }
+        if silenced
+            && (!there || casts.is_some_and(|(item, ..)| item.use_type == UseType::Instrument))
+        {
+            return Err(Refusal::Silenced);
+        }
+        if !there {
+            return Err(Refusal::NoItem);
+        }
+        let (casts, _, _, charges) = casts.ok_or(Refusal::CannotUse)?;
+        let worn = carried.is_some_and(
+            |(_, at)| matches!(at, crate::game::items::CarriedAt::Worn(slot) if slot.is_active()),
+        );
+        let admissible = self.users.get(caster).is_ok_and(|(user, attributes, skills)| {
+            may::activates(casts, worn, user, attributes, skills)
+        });
+        if !admissible
+            || (casts.spell.expect("item casts a spell").power == 0
+                && !matches!(casts.use_type, UseType::Instrument | UseType::Gadget))
+        {
+            return Err(Refusal::CannotUse);
+        }
+        if charges == Some(0) { Err(Refusal::NoCharges) } else { Ok(()) }
     }
 
     /// Its power and how it goes off (section 3).
@@ -288,7 +283,8 @@ impl Means<'_, '_> {
         &self,
         caster: Entity,
         choice: MagicChoice,
-        spell: &SpellDefinition,
+        (spell, item_def): (&SpellDefinition, Option<&ItemDefinition>),
+        (maximum, row): (Option<u32>, Option<&crate::game::hits::definitions::SpellRow>),
         rng: &mut GameRng,
     ) -> Result<Powered, PlayedBadly> {
         let pace = self.pace();
@@ -307,20 +303,32 @@ impl Means<'_, '_> {
                 let (level, budget) = self.monster_casters.get(caster).map_err(unavailable)?;
                 (level.0 as i32, 0, budget.0)
             };
+            let learned_failure =
+                trained.as_ref().map(|trained| trained.failure_for(spell, figure));
             let fails = |power| {
-                trained.as_ref().map_or_else(
+                learned_failure.as_ref().map_or_else(
                     || roll::spell_failure(budget, spell, power),
-                    |trained| trained.failure(spell, power),
+                    |failure| failure(power),
                 )
             };
-            let points = self.pools.get(caster).ok().filter(|_| learned);
-            let affordable = points
-                .map_or(crate::content::spells::MAX_POWER, |points| affordable(spell, points));
+            let affordable = maximum.unwrap_or_else(|| {
+                if learned {
+                    self.pools.get(caster).map_or(crate::content::spells::MAX_POWER, |points| {
+                        affordable(spell, points)
+                    })
+                } else {
+                    crate::content::spells::MAX_POWER
+                }
+            });
             // Only a member's roll is paced by the round (retail
             // `ScaleByCombatPace` takes a party slot).
-            let paced = |chance| match self.casters.get(caster) {
-                Ok((_, true, ..)) => roll::paced(chance, pace),
-                _ => chance,
+            let member = self.casters.get(caster).is_ok_and(|(_, member, ..)| member);
+            let mut tried = [None; crate::content::spells::MAX_POWER as usize];
+            let mut failure = |power: u32| {
+                *tried[power as usize - 1].get_or_insert_with(|| {
+                    let chance = fails(power);
+                    if member { roll::paced(chance, pace) } else { chance }
+                })
             };
             let power = match choice.power {
                 power::AUTO => {
@@ -331,14 +339,12 @@ impl Means<'_, '_> {
                         _ => None,
                     };
                     let victim = choice.aim.body().and_then(|aimed| self.victims.get(aimed).ok());
-                    let row = crate::game::hits::definitions::row(spell);
-                    let failure = std::array::from_fn(|power| paced(fails(power as u32 + 1)));
                     power::auto(
                         spell,
                         (row.and_then(|row| row.restores), row.map_or(&[], |row| &row.outlasts)),
                         victim,
                         affordable,
-                        failure,
+                        &mut failure,
                         identify,
                     )
                 }
@@ -349,14 +355,13 @@ impl Means<'_, '_> {
                 false => 0,
             };
             return Ok(Powered {
-                power,
                 strength: power::strength(figure, power, boost, spell),
-                failure: paced(fails(power.clamp(1, 7))) + harder,
+                failure: failure(power.clamp(1, 7)) + harder,
                 quiet: false,
             });
         }
         let item = choice.castable.item().expect("an item source");
-        let casts = self.held.casts(item).ok_or(PlayedBadly { stamina: 0, trains: None })?;
+        let casts = item_def.ok_or(PlayedBadly { stamina: 0, trains: None })?;
         let Ok(((calling, _), _, skills)) = self.users.get(caster) else {
             return Err(PlayedBadly { stamina: 0, trains: None });
         };
@@ -364,23 +369,14 @@ impl Means<'_, '_> {
         let power = match casts.use_type {
             UseType::Instrument | UseType::Gadget => {
                 let unpaced = Pace { difficulty: Difficulty::Normal, moment: 0 };
-                let chances = std::array::from_fn(|power| {
-                    roll::item(
-                        calling,
-                        skills,
-                        (casts.use_type, true),
-                        spell,
-                        power as u32 + 1,
-                        unpaced,
-                    )
-                    .0
-                });
-                power::played(rng, chances)
+                power::played(rng, |power| {
+                    roll::item(calling, skills, (casts.use_type, true), spell, power, unpaced).0
+                })
             }
             _ => casts.spell.expect("item casts a spell").power,
         };
         if power == 0 {
-            let stamina = self.toll(caster, choice, spell, 0, rng);
+            let stamina = self.toll(caster, item_def, spell, 0, rng);
             return Err(PlayedBadly { stamina, trains: casts.use_type.skill() });
         }
         let figure = match casts.use_type {
@@ -391,7 +387,6 @@ impl Means<'_, '_> {
         let (failure, quiet) =
             roll::item(calling, skills, (casts.use_type, identified), spell, power, pace);
         Ok(Powered {
-            power,
             strength: power::strength(i32::from(figure), power, 0, spell),
             failure,
             quiet,
@@ -401,19 +396,14 @@ impl Means<'_, '_> {
     pub(super) fn bad_performance(
         &self,
         caster: Entity,
-        choice: MagicChoice,
         bad: PlayedBadly,
         commands: &mut Commands,
     ) {
-        commands.run_system_cached_with(super::pay, (caster, choice.castable, 0, bad.stamina));
+        commands.run_system_cached_with(pay, (caster, bad.stamina, None));
         if let Some(skill) = bad.trains {
             commands.trigger(crate::game::characters::Practise { member: caster, skill, usage: 1 });
         }
         commands.trigger(super::Refused { caster, refusal: Refusal::PlayedBadly });
-    }
-
-    pub(super) fn name(&self, castable: Source) -> Option<String> {
-        Some(self.item(castable)?.name.clone())
     }
 
     /// What a cast tires its caster by (section 7): a member's toll scaled by
@@ -422,17 +412,22 @@ impl Means<'_, '_> {
     pub fn toll(
         &self,
         caster: Entity,
-        choice: MagicChoice,
+        item: Option<&ItemDefinition>,
         spell: &SpellDefinition,
         power: u32,
         rng: &mut GameRng,
     ) -> u32 {
-        let used = self.item(choice.castable).map(|casts| casts.use_type);
-        let diseased =
-            self.casters.get(caster).is_ok_and(|(_, _, c, ..)| c.has(Condition::Diseased));
-        let toll = cost::stamina(rng, used, spell, power, diseased);
-        match (self.burdens.get(caster), self.casters.get(caster)) {
-            (Ok(burden), Ok((_, _, conditions, ..))) => {
+        let used = item.map(|casts| casts.use_type);
+        let conditions = self.casters.get(caster).ok().map(|(_, _, conditions, ..)| conditions);
+        let toll = cost::stamina(
+            rng,
+            used,
+            spell,
+            power,
+            conditions.is_some_and(|c| c.has(Condition::Diseased)),
+        );
+        match (self.burdens.get(caster), conditions) {
+            (Ok(burden), Some(conditions)) => {
                 let slowed = conditions.has(Condition::Slowed);
                 burden.load.scale_fatigue(toll, slowed, self.laid.for_actor(caster).stride > 0.0)
             }
@@ -446,11 +441,11 @@ impl Means<'_, '_> {
     pub fn practice(
         &self,
         caster: Entity,
-        choice: MagicChoice,
+        item: Option<&ItemDefinition>,
         spell: &SpellDefinition,
         power: u32,
     ) -> Vec<(Skill, u32)> {
-        let used = self.item(choice.castable).map(|casts| casts.use_type);
+        let used = item.map(|casts| casts.use_type);
         self.trained.get(caster).map_or_else(
             |_| Vec::new(),
             |(calling, training, usable)| {
@@ -471,13 +466,10 @@ pub fn resolvable(spell: &SpellDefinition) -> bool {
 /// effect the game resolves. The cast itself checks what the party is doing.
 pub fn usable_item(
     (user, attributes, skills): ((&Calling, &Birth), &crate::game::actors::Attributes, &Skills),
-    item: Entity,
-    held: &Items,
+    (definition, worn, charges): (&ItemDefinition, bool, Option<u16>),
     spell: &SpellDefinition,
 ) -> bool {
-    let worn = held.slot(item).is_some_and(|slot| slot.is_active());
-    held.casts(item)
-        .is_some_and(|definition| may::activates(definition, worn, user, attributes, skills))
-        && held.charges(item) != Some(0)
+    may::activates(definition, worn, user, attributes, skills)
+        && charges != Some(0)
         && resolvable(spell)
 }

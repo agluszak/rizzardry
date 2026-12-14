@@ -4,10 +4,9 @@
 //! the speaker's answer is [`super::workings::speak`], made to happen to the
 //! conversation.
 
-use super::casting::{MagicNews, Worked};
+use super::casting::{MagicNews, Report};
 use super::may::Refusal;
 use super::reach::Aim;
-use super::reach::Marked;
 use super::workings::{self, Reply};
 use crate::content::characters::{Attribute, Realm};
 use crate::game::actors::{Attributes, Level, Resistances};
@@ -16,23 +15,22 @@ use crate::game::difficulty::Difficulty;
 use crate::game::hits::Effect;
 use crate::game::npcs::Npc;
 use crate::game::npcs::People;
-use crate::game::npcs::conversation::{Continue, Conversation, Script};
+use crate::game::npcs::conversation::{Conversation, Script, carry_on};
 use crate::game::rng::GameRng;
-use crate::game::world::hostility::Allegiances;
+use crate::game::world::hostility::{Sides, StandingBody};
 use crate::game::world::level::{InPlay, LevelOwned};
 use crate::game::world::population::Monster;
 use bevy::prelude::*;
 
 /// Charm and Mindread are cast at the living body of the one the party is
 /// talking with, in the level played.
-#[allow(clippy::type_complexity)]
 pub(super) fn mark(
     In(aim): In<Aim>,
     conversation: Option<Single<&Conversation>>,
     people: People,
     bodies: Query<(&Vitals, &LevelOwned), With<Monster>>,
     played: Query<(), With<InPlay>>,
-) -> Result<Marked, Refusal> {
+) -> Result<Entity, Refusal> {
     let speaker =
         conversation.and_then(|conversation| people.body(conversation.actor)).filter(|&body| {
             bodies
@@ -40,7 +38,7 @@ pub(super) fn mark(
                 .is_ok_and(|(vitals, level)| !vitals.is_dead() && played.contains(level.0))
         });
     match aim {
-        Aim::Body(aimed) if speaker == Some(aimed) => Ok(Marked::Body(aimed)),
+        Aim::Body(aimed) if speaker == Some(aimed) => Ok(aimed),
         _ => Err(Refusal::NoTarget),
     }
 }
@@ -49,18 +47,17 @@ pub(super) fn mark(
 /// save charms them by the cast's amount or opens their mind; a backfire may be
 /// noticed.
 pub(super) fn cast(
-    In((worked, mindread)): In<(Worked, bool)>,
+    In((body, mut report, strength, mindread)): In<(Entity, Report, super::Strength, bool)>,
     conversation: Single<(Entity, &mut Conversation, &mut Script)>,
     mut speakers: Query<&mut Npc>,
-    minds: Query<(&Level, &Resistances, &Attributes, Allegiances)>,
+    minds: Query<(&Level, &Resistances, &Attributes, StandingBody)>,
     difficulty: Res<Difficulty>,
+    sides: Sides,
     mut rng: ResMut<GameRng>,
     mut news: MessageWriter<MagicNews>,
     mut commands: Commands,
 ) -> Result {
     let (talk, mut conversation, mut script) = conversation.into_inner();
-    let Worked { mut report, strength, marked } = worked;
-    let Marked::Body(body) = marked else { return Ok(()) };
     let mut npc = speakers.get_mut(conversation.actor)?;
     let (level, resistances, attributes, standing) = minds.get(body)?;
     let spoken = workings::speak(
@@ -70,7 +67,7 @@ pub(super) fn cast(
         *difficulty,
         (level.0, resistances.realms[Realm::Mental]),
         (attributes[Attribute::Senses], attributes[Attribute::Intelligence]),
-        standing.stance(),
+        standing.stance(&sides),
         (conversation.charm(), npc.mindread_refusals),
     );
     npc.mindread_refusals = spoken.refusals;
@@ -81,7 +78,7 @@ pub(super) fn cast(
         Reply::Quote(quote) => script.say(quote),
         Reply::Charmed(amount) => conversation.charmed(amount),
     }
-    commands.trigger(Continue { conversation: talk });
+    commands.run_system_cached_with(carry_on, talk);
     news.write(MagicNews::Done(report));
     Ok(())
 }

@@ -92,7 +92,7 @@ pub fn speak(
                 let amount = strength.power * CHARM_PER_POWER;
                 let amount = defences::resist(
                     rng,
-                    amount + amount * strength.boost / 100,
+                    crate::game::magic::power::boosted(amount, strength.boost),
                     resistance.min(100),
                     level,
                     strength.against,
@@ -198,7 +198,7 @@ pub fn element(index: usize) -> Realm {
 /// The level of a lock or trap spell: the power raised by the boost, held at
 /// seven.
 pub fn level(strength: Strength) -> u32 {
-    (strength.power + strength.power * strength.boost / 100).min(HIGHEST_LEVEL)
+    (crate::game::magic::power::boosted(strength.power, strength.boost)).min(HIGHEST_LEVEL)
 }
 
 /// Per mille that Knock Knock moves each tumbler it reaches, by level.
