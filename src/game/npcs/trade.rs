@@ -40,13 +40,6 @@ impl Shelf {
             Self::Kind(definition.id)
         }
     }
-
-    fn includes(self, item: Entity, held: &Items) -> bool {
-        match self {
-            Self::Bundle(bundle) => item == bundle,
-            Self::Kind(id) => held.id(item) == Some(id),
-        }
-    }
 }
 
 /// A merchant's shelves, in the order its stock came in. Each row points
@@ -63,16 +56,6 @@ pub fn shelves<'a>(held: &'a Items, merchant: Entity) -> Vec<(Entity, &'a ItemDe
         shelves[row].2 += held.units(item);
     }
     shelves
-}
-
-fn stock_for<'a>(
-    held: &'a Items,
-    merchant: Entity,
-    first: Entity,
-    item: &ItemDefinition,
-) -> impl Iterator<Item = Entity> + 'a {
-    let shelf = Shelf::of(first, item);
-    held.stowed(merchant).iter().copied().filter(move |&e| shelf.includes(e, held))
 }
 
 /// Put `units` of an item on a merchant's shelves: ammunition come from the
@@ -276,13 +259,22 @@ impl Pricing<'_, '_> {
                 if item.merchant_cannot_sell {
                     return Err(TradeError::Unavailable);
                 }
-                let units = stock_for(&self.held, merchant, of, item)
-                    .map(|e| {
-                        let units = self.held.units(e);
-                        stock(e, units);
-                        units
-                    })
-                    .sum();
+                let units = if item.class == EquipClass::Ammunition {
+                    let units = self.held.units(of);
+                    stock(of, units);
+                    units
+                } else {
+                    self.held
+                        .stowed(merchant)
+                        .iter()
+                        .copied()
+                        .filter_map(|entity| {
+                            let units = self.held.units_of(entity, id)?;
+                            stock(entity, units);
+                            Some(units)
+                        })
+                        .sum()
+                };
                 (item, units, true)
             }
             TradeSource::Party(source) => {

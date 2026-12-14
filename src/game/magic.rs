@@ -44,25 +44,25 @@ use crate::game::combat::Battle;
 use crate::game::rng::GameRng;
 
 /// Skill eligibility combines profile rules with the actual learned spell set.
-pub(crate) fn skill_available(
+pub(crate) fn available_skills(
     (calling, abilities, traits): (&Calling, &crate::game::actors::Abilities, EnumSet<Trait>),
     known: &EnumMap<Realm, castable::Known>,
-    skill: Skill,
-) -> bool {
+) -> EnumSet<Skill> {
     let can_use = |skill| crate::game::characters::skill_available(calling, abilities, skill);
-    if skill as usize >= Skill::Wizardry as usize
-        && (skill as usize) < Skill::PowerStrike as usize
-        && traits.contains(Trait::CannotLearn)
-    {
-        return false;
-    }
-    if let Some(realm) = skill.realm() {
-        if !calling.profession.row().books.iter().any(|book| can_use(book.skill())) {
-            return false;
-        }
-        return known[realm].count > 0;
-    }
-    can_use(skill)
+    let may_cast = calling.profession.row().books.iter().any(|book| can_use(book.skill()));
+    let cannot_learn = traits.contains(Trait::CannotLearn);
+    EnumSet::<Skill>::all()
+        .iter()
+        .filter(|&skill| {
+            if skill as usize >= Skill::Wizardry as usize
+                && (skill as usize) < Skill::PowerStrike as usize
+                && cannot_learn
+            {
+                return false;
+            }
+            skill.realm().map_or_else(|| can_use(skill), |realm| may_cast && known[realm].count > 0)
+        })
+        .collect()
 }
 
 /// An actor's spell points, realm by realm: the most each can hold, a
@@ -307,6 +307,9 @@ pub(crate) fn max_points(
     skill: impl Fn(Skill) -> u32,
     known: &EnumMap<Realm, castable::Known>,
 ) -> EnumMap<Realm, u32> {
+    if known.values().all(|realm| realm.count == 0) {
+        return EnumMap::default();
+    }
     let mut books = enum_map::EnumMap::from_fn(|book: Spellbook| skill(book.skill())).into_array();
     books.sort_unstable_by(|a, b| b.cmp(a));
     let weight =

@@ -52,6 +52,7 @@ pub struct HitPlace {
     pub chance: u32,
     /// What covers it, beyond the parts.
     pub cover: i32,
+    slot: Option<EquipSlot>,
 }
 
 /// The places of a body where a blow can land.
@@ -116,7 +117,12 @@ pub fn born(race: Race) -> impl Bundle {
     parts.0[ArmourPart::Race] = race.row().armour;
     let places = BODY
         .iter()
-        .map(|row| HitPlace { part: Some(row.part), chance: row.chance, cover: 0 })
+        .map(|row| HitPlace {
+            part: Some(row.part),
+            chance: row.chance,
+            cover: 0,
+            slot: Some(row.slot),
+        })
         .collect();
     let trunk = BODY.iter().position(|row| row.part == BodyPart::Body).unwrap_or(0);
     (parts, HitPlaces { places, trunk })
@@ -130,7 +136,12 @@ pub fn of_species(kind: &crate::content::species::Species) -> impl Bundle {
     let places = kind
         .places
         .iter()
-        .map(|place| HitPlace { part: None, chance: u32::from(place.chance), cover: place.cover })
+        .map(|place| HitPlace {
+            part: None,
+            chance: u32::from(place.chance),
+            cover: place.cover,
+            slot: None,
+        })
         .collect();
     (parts, HitPlaces { places, trunk: kind.trunk }, Against(kind.against))
 }
@@ -210,11 +221,8 @@ pub(super) fn protection<'a>(
     let pierced = if about { spells.penetration } else { 0 };
     for i in 0..places.places.len() {
         let place = places.places[i];
-        let cover = if let Some(part) = place.part {
-            BODY.iter()
-                .find(|row| row.part == part)
-                .and_then(|row| worn(row.slot))
-                .map_or(0, |protection| protection.armor_class_bonus)
+        let cover = if let Some(slot) = place.slot {
+            worn(slot).map_or(0, |protection| protection.armor_class_bonus)
         } else {
             place.cover
         };

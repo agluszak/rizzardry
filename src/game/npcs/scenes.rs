@@ -106,7 +106,7 @@ pub(super) fn picked(
     } else if table
         .wears
         .iter()
-        .all(|&item| held.carried(member).any(|carried| held.id(carried) == Some(ItemId(item))))
+        .all(|&item| held.possessions(member).any(|carried| held.id(carried) == Some(ItemId(item))))
     {
         for earlier in &chosen {
             commands.entity(earlier).remove::<(Chosen, Pining)>();
@@ -134,10 +134,11 @@ pub(super) fn pine(
     let table = &FACTS.chosen;
     let spared =
         matches!(story::one_of_kind(table.spared_by, &people, &content), Some((_, Some(_))));
+    let away = !table.spared_in.iter().any(|path| level.path.starts_with(path.as_str()));
     for (member, character, mut conditions) in &mut pining {
         if spared {
             commands.entity(member).remove::<Pining>();
-        } else if !table.spared_in.iter().any(|path| level.path.starts_with(path.as_str())) {
+        } else if away {
             commands.entity(member).remove::<Pining>();
             conditions.afflict(Condition::Infatuated, Lasting::Indefinite);
             if character.gender == Gender::Male {

@@ -23,6 +23,8 @@ pub struct View {
     pub body: Entity,
     pub stance: Stance,
     pub seen: bool,
+    pub gap: f32,
+    feet: Vec3,
 }
 
 impl Views {
@@ -36,12 +38,16 @@ pub(crate) struct Perception<'w, 's> {
     eyesight: super::sight::Eyesight<'w, 's>,
     standings: Query<'w, 's, StandingBody>,
     sides: Sides<'w, 's>,
+    places: crate::game::actors::Places<'w, 's>,
 }
 
 impl Perception<'_, '_> {
     pub(crate) fn view(&self, monster: Entity, bodies: impl Iterator<Item = Entity>) -> Views {
         let Some(mine) = self.standings.get(monster).ok() else { return Views(Vec::new()) };
         let mine = mine.standing(&self.sides);
+        let from = self.places.of(monster);
+        let far = self.eyesight.far();
+        let sees_party = self.eyesight.sees_party(monster);
         Views(
             bodies
                 .filter_map(|body| {
@@ -51,7 +57,10 @@ impl Perception<'_, '_> {
                     } else {
                         hostility::between(mine, theirs.standing(&self.sides))
                     };
-                    Some(View { body, stance, seen: self.eyesight.makes_out(monster, body) })
+                    let to = self.places.of(body);
+                    let seen =
+                        self.eyesight.makes_out_at(monster, &from, body, &to, far, sees_party);
+                    Some(View { body, stance, seen, gap: from.gap(&to), feet: to.feet })
                 })
                 .collect(),
         )
@@ -75,13 +84,11 @@ pub(crate) struct Aiming<'w, 's> {
 }
 
 impl Aiming<'_, '_> {
-    fn propose(
+    fn worthwhile(
         &self,
-        aims: &mut Vec<Aim>,
         (spell, breath, caster): (&SpellDefinition, bool, Entity),
-        at: Aim,
         bodies: impl Iterator<Item = Entity>,
-    ) {
+    ) -> bool {
         let works = (!breath).then(|| crate::game::hits::definitions::row(spell)).flatten();
         let (mut total, mut felt) = (0usize, 0usize);
         for body in bodies {
@@ -91,35 +98,32 @@ impl Aiming<'_, '_> {
                     self.sides.own(&side) == Stance::Neutral && !vitals.is_dead()
                 })
             {
-                return;
+                return false;
             }
             total += 1;
             if self.bodies.get(body).is_ok_and(|body_state| {
-                works
-                    .is_none_or(|works| works.worthwhile(body_state, self.laid.has(body, spell.id)))
+                works.is_none_or(|works| {
+                    works.worthwhile(body_state, || self.laid.has(body, spell.id))
+                })
             }) {
                 felt += 1;
             }
         }
-        if felt != 0 && felt >= total.div_ceil(2) {
-            aims.push(at);
-        }
+        felt != 0 && felt >= total.div_ceil(2)
     }
 }
 
 impl Aiming<'_, '_> {
+    /// Visit viable aims in candidate order, stopping when the caller accepts one.
     pub(crate) fn aims(
         &self,
-        spell: &SpellDefinition,
-        breath: bool,
-        monster: Entity,
+        (spell, breath, monster): (&SpellDefinition, bool, Entity),
         viewed: &Views,
-    ) -> Vec<Aim> {
-        let mut aims = Vec::new();
+        mut accept: impl FnMut(Aim) -> bool,
+    ) -> bool {
+        let cast = (spell, breath, monster);
         let range = spell.reach.metres();
-        let mut propose = |aim, body| {
-            self.propose(&mut aims, (spell, breath, monster), aim, std::iter::once(body));
-        };
+        let mut propose = |aim, body| self.worthwhile(cast, std::iter::once(body)) && accept(aim);
         match spell.targeting {
             Targeting::Caster => propose(Aim::Body(monster), monster),
             Targeting::Ally | Targeting::Enemy => {
@@ -128,60 +132,39 @@ impl Aiming<'_, '_> {
                 } else {
                     Stance::Hostile
                 };
-                let from = self.places.of(monster);
-                for View { body, stance, .. } in viewed.iter().filter(|view| view.seen) {
-                    if stance == side && from.gap(&self.places.of(body)) <= range {
-                        propose(Aim::Body(body), body);
-                    }
-                }
-            }
-            Targeting::Cone | Targeting::Radius => {
-                self.areas(&mut aims, (spell, breath, monster), viewed);
-            }
-            Targeting::EnemyGroup => {
-                self.groups(&mut aims, (spell, breath, monster), viewed, range);
-            }
-            Targeting::AllEnemies => {
-                let from = self.places.of(monster);
-                let mut reachable = false;
-                let foes: Vec<_> = viewed
+                viewed
                     .iter()
-                    .filter(|view| view.stance == Stance::Hostile)
-                    .map(|view| {
-                        reachable |= !reachable
-                            && view.seen
-                            && from.gap(&self.places.of(view.body)) <= range;
-                        view.body
-                    })
-                    .collect();
-                if reachable {
-                    self.propose(&mut aims, (spell, breath, monster), Aim::Ahead, foes.into_iter());
-                }
+                    .filter(|v| v.seen && v.stance == side && v.gap <= range)
+                    .any(|v| propose(Aim::Body(v.body), v.body))
             }
-            _ => {}
+            Targeting::Cone | Targeting::Radius => self.areas(cast, viewed, accept),
+            Targeting::EnemyGroup => self.groups(cast, viewed, range, accept),
+            Targeting::AllEnemies => {
+                let foes = || viewed.iter().filter(|v| v.stance == Stance::Hostile);
+                foes().any(|v| v.seen && v.gap <= range)
+                    && self.worthwhile(cast, foes().map(|v| v.body))
+                    && accept(Aim::Ahead)
+            }
+            _ => false,
         }
-        aims
     }
 
     fn areas(
         &self,
-        aims: &mut Vec<Aim>,
         (spell, breath, monster): (&SpellDefinition, bool, Entity),
         viewed: &Views,
-    ) {
+        mut accept: impl FnMut(Aim) -> bool,
+    ) -> bool {
         let range = spell.reach.metres();
-        let budget = self.budgets.get(monster).map_or(0, |budget| budget.0);
-        let radius = blast_radius(spell, super::spell::comfortable(budget, spell));
-        let from = self.places.of(monster);
-        let targets = viewed.iter().filter_map(|view| {
-            if !view.seen || view.stance != Stance::Hostile {
-                return None;
-            }
-            let there = self.places.of(view.body);
-            (from.gap(&there) <= range).then_some((view.body, there.feet))
+        let radius = (spell.targeting == Targeting::Radius).then(|| {
+            let budget = self.budgets.get(monster).map_or(0, |budget| budget.0);
+            blast_radius(spell, super::spell::comfortable(budget, spell))
         });
+        let from = self.places.of(monster);
+        let targets =
+            viewed.iter().filter(|v| v.seen && v.stance == Stance::Hostile && v.gap <= range);
         let mut alive = None;
-        for (foe, target) in targets {
+        for View { body: foe, feet: target, .. } in targets {
             let alive = alive.get_or_insert_with(|| {
                 self.living
                     .iter()
@@ -190,26 +173,29 @@ impl Aiming<'_, '_> {
                     .collect::<Vec<_>>()
             });
             let taken = alive.iter().filter_map(|(body, there)| {
-                let hits = match spell.targeting {
-                    Targeting::Radius => blast_hits(target, target, radius, there, &self.obstacles),
-                    _ => {
+                let hits = match radius {
+                    Some(radius) => blast_hits(target, target, radius, there, &self.obstacles),
+                    None => {
                         from.gap(there) <= range
                             && in_cone(target - from.eye, there.feet - from.eye)
                     }
                 };
                 hits.then_some(*body)
             });
-            self.propose(aims, (spell, breath, monster), Aim::Body(foe), taken);
+            if self.worthwhile((spell, breath, monster), taken) && accept(Aim::Body(foe)) {
+                return true;
+            }
         }
+        false
     }
 
     fn groups(
         &self,
-        aims: &mut Vec<Aim>,
         (spell, breath, monster): (&SpellDefinition, bool, Entity),
         viewed: &Views,
         range: f32,
-    ) {
+        mut accept: impl FnMut(Aim) -> bool,
+    ) -> bool {
         let sees_party = self.making_out.contains(monster);
         let group_of = |body: Entity| match self.groups.get(body) {
             Ok((Some(group), _)) => Some((group.0, false)),
@@ -221,16 +207,14 @@ impl Aiming<'_, '_> {
         for foe in viewed.iter().filter(|v| v.stance == Stance::Hostile) {
             let Some((group, party)) = group_of(foe.body) else { continue };
             if Some(group) != own && (!party || sees_party) {
-                groups.entry(group).or_default().push(foe.body);
+                groups.entry(group).or_default().push(foe);
             }
         }
-        let from = self.places.of(monster);
-        for (_, members) in groups {
-            if let Some(&first) =
-                members.iter().find(|&&body| from.gap(&self.places.of(body)) <= range)
-            {
-                self.propose(aims, (spell, breath, monster), Aim::Body(first), members.into_iter());
-            }
-        }
+        groups.into_iter().any(|(_, members)| {
+            members.iter().find(|v| v.gap <= range).map(|v| v.body).is_some_and(|first| {
+                self.worthwhile((spell, breath, monster), members.into_iter().map(|v| v.body))
+                    && accept(Aim::Body(first))
+            })
+        })
     }
 }

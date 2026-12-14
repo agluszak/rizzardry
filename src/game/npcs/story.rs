@@ -1372,7 +1372,7 @@ impl Readings<'_, '_> {
                 (*at_least..=*at_most).contains(&held)
             }
             Reading::EveryoneHas(item) => self.party.1.iter().all(|member| {
-                self.held.carried(member).any(|held| self.held.id(held) == Some(ItemId(*item)))
+                self.held.possessions(member).any(|held| self.held.id(held) == Some(ItemId(*item)))
             }),
             Reading::Friendly(faction) => factions.band(*faction as i32) == Stance::Friendly,
             Reading::Joined(npc) => {

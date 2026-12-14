@@ -234,8 +234,15 @@ impl DialogueScript {
         })
     }
     pub fn topic(&self, text: &str) -> Option<u16> {
-        self.quotes.iter().position(|q| q.operations.iter().any(|op| matches!(op,
-            DialogueOp::Keywords(words) if words.iter().any(|w| w.eq_ignore_ascii_case(text.trim())))))
+        let text = text.trim();
+        self.quotes
+            .iter()
+            .position(|q| {
+                q.operations.iter().any(|op| {
+                    matches!(op,
+            DialogueOp::Keywords(words) if words.iter().any(|w| w.eq_ignore_ascii_case(text)))
+                })
+            })
             .map(|i| i as u16)
     }
 }

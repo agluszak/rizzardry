@@ -391,15 +391,18 @@ impl SpellRow {
             &crate::game::characters::Vitals,
             &crate::game::characters::Conditions,
         ),
-        enchanted: bool,
+        mut is_enchanted: impl FnMut() -> bool,
     ) -> bool {
+        let mut enchanted = None;
         let worth = |effect: &EffectSpec| match &effect.kind {
             EffectKind::Heal => Some(victim.health.missing() > 0),
             EffectKind::Refresh => Some(victim.stamina.missing() > 0),
             EffectKind::Afflict { condition, .. } if !effect.landed => {
                 Some(!conditions.has(*condition))
             }
-            EffectKind::SpellEnchant | EffectKind::Enchant(_) => Some(!enchanted),
+            EffectKind::SpellEnchant | EffectKind::Enchant(_) => {
+                Some(!*enchanted.get_or_insert_with(&mut is_enchanted))
+            }
             EffectKind::Cure { conditions: cures, .. } => {
                 Some(cures.iter().any(|&c| conditions.has(c)))
             }

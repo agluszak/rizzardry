@@ -101,10 +101,7 @@ pub(super) fn usable_skills(
         let changed = calling.is_changed() || abilities.is_changed() || traits.is_changed();
         let Some(known) = spells.summarize(actor, input, changed) else { continue };
         let trained = (&*calling, &*abilities, traits.0);
-        let usable = EnumSet::all()
-            .iter()
-            .filter(|&skill| crate::game::magic::skill_available(trained, &known, skill))
-            .collect();
+        let usable = crate::game::magic::available_skills(trained, &known);
         written.set_if_neq(UsableSkills(usable));
     }
 }

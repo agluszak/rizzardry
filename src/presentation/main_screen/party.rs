@@ -32,24 +32,15 @@ pub struct PortraitSlots<'w, 's> {
     npcs: Query<'w, 's, (), With<crate::game::npcs::Npc>>,
 }
 impl PortraitSlots<'_, '_> {
-    fn entries(&self) -> impl Iterator<Item = (usize, Entity)> + '_ {
-        let group = |rpc, start, count| {
-            self.roster
-                .iter()
-                .filter(move |&member| self.npcs.contains(member) == rpc)
-                .take(count)
-                .enumerate()
-                .map(move |(slot, member)| (start + slot, member))
-        };
-        group(true, 0, 2).chain(group(false, 2, 6))
-    }
-
-    fn member(&self, slot: usize) -> Option<Entity> {
-        self.entries().find_map(|(index, member)| (index == slot).then_some(member))
-    }
-
-    fn slot(&self, member: Entity) -> Option<usize> {
-        self.entries().find_map(|(slot, actor)| (actor == member).then_some(slot))
+    fn entries(&self) -> [Option<Entity>; 8] {
+        let mut slots = [None; 8];
+        let (mut rpc, mut pc) = (0..2, 2..8);
+        for member in self.roster.iter() {
+            if let Some(slot) = if self.npcs.contains(member) { rpc.next() } else { pc.next() } {
+                slots[slot] = Some(member);
+            }
+        }
+        slots
     }
 }
 
@@ -144,13 +135,14 @@ pub(super) fn build_party_parts(
     roots: Query<(Entity, &PartySlot)>,
 ) {
     let closed = layout.mode == LayoutMode::Closed;
+    let slots = slots.entries();
     for (entity, &MemberArt(member), _) in &views {
-        if slots.slot(member).is_none() || !members.contains(member) {
+        if !slots.contains(&Some(member)) || !members.contains(member) {
             commands.entity(entity).despawn();
         }
     }
     for (root, &PartySlot(slot)) in &roots {
-        let Some(member) = slots.member(slot).filter(|e| members.contains(*e)) else {
+        let Some(member) = slots[slot].filter(|e| members.contains(*e)) else {
             continue;
         };
         if let Some((wrapper, _, parent)) = views.iter().find(|(_, art, _)| art.0 == member) {
@@ -277,12 +269,16 @@ pub(super) fn draw_party(
     )>,
 ) {
     let closed = layout.mode == LayoutMode::Closed;
+    let chosen = selected.member(&slots.roster);
+    let slots = slots.entries();
     for (&PartyPart(part), parent, mut node, mut visible, picture, label, image_node) in &mut parts
     {
         let shown = if let Ok(&SlotPortrait(slot)) = portraits.get(parent.parent()) {
-            slots.member(slot).map(|member| (slot, member))
+            slots[slot].map(|member| (slot, member))
         } else {
-            art.get(parent.parent()).ok().and_then(|art| Some((slots.slot(art.0)?, art.0)))
+            art.get(parent.parent())
+                .ok()
+                .and_then(|art| Some((slots.iter().position(|&slot| slot == Some(art.0))?, art.0)))
         };
         let Some((slot, member)) = shown else {
             visible.set_if_neq(Visibility::Hidden);
@@ -294,6 +290,22 @@ pub(super) fn draw_party(
             visible.set_if_neq(Visibility::Hidden);
             continue;
         };
+        if !closed
+            && !matches!(
+                part,
+                Part::Bars
+                    | Part::Health
+                    | Part::Stamina
+                    | Part::HealthEmpty
+                    | Part::StaminaEmpty
+                    | Part::Alive
+                    | Part::HitPoints
+                    | Part::Selection
+            )
+        {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         let at = part.at(slot, closed);
         let mut shown = true;
         let mut source = None;
@@ -302,8 +314,7 @@ pub(super) fn draw_party(
         let image = |path: &str, frame| (crate::content::paths::retail(path), frame);
         let dead = vitals.is_dead();
         let worn = |slot| held.worn_definition(entity, slot);
-        let two_handed = worn(EquipSlot::Primary).is_some_and(|d| d.two_handed);
-        let condition = condition_icon(vitals, conditions);
+        let two_handed = || worn(EquipSlot::Primary).is_some_and(|d| d.two_handed);
         match part {
             Part::Portrait => {
                 let name = if dead { &skull(birth.race)[1..] } else { &identity.portrait };
@@ -352,12 +363,12 @@ pub(super) fn draw_party(
             Part::Hands => {
                 source = Some(image(
                     "data/main interface/main_column_info_normal.sti",
-                    if two_handed { 2 } else { 0 },
+                    if two_handed() { 2 } else { 0 },
                 ))
             }
             Part::MainHand | Part::OffHand => {
                 let off = matches!(part, Part::OffHand);
-                shown = !dead && !(off && two_handed);
+                shown = !dead && !(off && two_handed());
                 let hand = if off { EquipSlot::Secondary } else { EquipSlot::Primary };
                 let item = worn(hand);
                 source = Some(super::super::screen_art::hand_art(birth.race, off, item));
@@ -379,7 +390,7 @@ pub(super) fn draw_party(
                 let plug = if slot.is_multiple_of(2) { "leftplug" } else { "rightplug" };
                 source = Some(image(
                     &if matches!(part, Part::Condition) {
-                        condition
+                        condition_icon(vitals, conditions)
                             .as_ref()
                             .map(|c| format!("data/icons/conditions/{c}.sti"))
                             .unwrap_or_else(|| format!("data/main interface/{plug}.sti"))
@@ -390,11 +401,11 @@ pub(super) fn draw_party(
                 ));
             }
             Part::ConditionRim(_) => {
-                shown = condition.is_some();
+                shown = dead || conditions.worst().is_some();
                 source = Some(image("data/main interface/condition_highlight.sti", 0));
             }
             Part::Selection => {
-                shown = Some(entity) == selected.member(&slots.roster);
+                shown = Some(entity) == chosen;
                 source = Some(image(
                     if closed {
                         "data/main interface/charselect.sti"
@@ -405,18 +416,6 @@ pub(super) fn draw_party(
                 ));
             }
         }
-        shown &= closed
-            || matches!(
-                part,
-                Part::Bars
-                    | Part::Health
-                    | Part::Stamina
-                    | Part::HealthEmpty
-                    | Part::StaminaEmpty
-                    | Part::Alive
-                    | Part::HitPoints
-                    | Part::Selection
-            );
         visible.set_if_neq(visible_if(shown));
         if let Some(mut picture) = picture
             && let Some((path, frame)) = source
@@ -467,16 +466,21 @@ pub fn place_party_buttons(
     portraits: Query<&SlotPortrait>,
     mut empty: Query<(&ChildOf, &mut Visibility), With<EmptySlot>>,
 ) {
+    let slots = slots.entries();
     for (parent, mut visible) in &mut empty {
         let Ok(slot) = portraits.get(parent.parent()) else { continue };
-        visible.set_if_neq(if slots.member(slot.0).is_none_or(|e| !members.contains(e)) {
+        visible.set_if_neq(if slots[slot.0].is_none_or(|e| !members.contains(e)) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
     }
     for (parent, mut node) in &mut buttons {
-        let Some(slot) = art.get(parent.parent()).ok().and_then(|art| slots.slot(art.0)) else {
+        let Some(slot) = art
+            .get(parent.parent())
+            .ok()
+            .and_then(|art| slots.iter().position(|&slot| slot == Some(art.0)))
+        else {
             continue;
         };
         let next = slot_button_node(slot, layout.mode == LayoutMode::Closed);
@@ -733,9 +737,14 @@ pub fn play_splats(
     mut pictures: Query<&mut Picture>,
     mut numbers: Query<(&mut Visibility, &mut BitmapText), With<SplatNumber>>,
 ) {
+    let slots = slots.entries();
     for (entity, mut splat, mut node, parts) in &mut splats {
         splat.timer.tick(time.delta());
-        let Some(slot) = slots.slot(splat.actor).filter(|_| !splat.timer.is_finished()) else {
+        let Some(slot) = slots
+            .iter()
+            .position(|&slot| slot == Some(splat.actor))
+            .filter(|_| !splat.timer.is_finished())
+        else {
             commands.entity(entity).despawn();
             continue;
         };

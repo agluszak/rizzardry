@@ -43,14 +43,56 @@ pub struct Eyesight<'w, 's> {
 }
 
 impl Eyesight<'_, '_> {
+    pub fn sees(&self, watcher: Entity, watched: Entity) -> bool {
+        self.sees_at(
+            watcher,
+            &self.places.of(watcher),
+            watched,
+            &self.places.of(watched),
+            self.far(),
+        )
+    }
+
+    fn sees_at(
+        &self,
+        watcher: Entity,
+        from: &crate::game::actors::Place,
+        watched: Entity,
+        to: &crate::game::actors::Place,
+        far: f32,
+    ) -> bool {
+        let level = *self.levels.get(watched).expect("a body has a level");
+        self.sees_hidden(watcher, from, to, Hidden::alone(level), far)
+    }
+
+    pub fn makes_out(&self, watcher: Entity, watched: Entity) -> bool {
+        if self.members.contains(watched) {
+            self.sees_party(watcher)
+        } else {
+            watched == watcher || self.sees(watcher, watched)
+        }
+    }
+
     /// Whether a monster makes out a body (`docs/rules/monsters.md` section
     /// 5): a member if its eyes make out the party (`MakesOutParty`), a
     /// monster if its eyes make it out, itself always.
-    pub fn makes_out(&self, monster: Entity, body: Entity) -> bool {
-        match self.members.contains(body) {
-            true => self.making_out.contains(monster),
-            false => body == monster || self.sees(monster, body),
+    pub fn makes_out_at(
+        &self,
+        monster: Entity,
+        from: &crate::game::actors::Place,
+        body: Entity,
+        to: &crate::game::actors::Place,
+        far: f32,
+        sees_party: bool,
+    ) -> bool {
+        if self.members.contains(body) {
+            return sees_party;
         }
+        body == monster || self.sees_at(monster, from, body, to, far)
+    }
+
+    pub fn sees_party(&self, monster: Entity) -> bool {
+        self.making_out.contains(monster)
     }
 
     /// How far the level lets one see: its far clip.
@@ -83,18 +125,6 @@ impl Eyesight<'_, '_> {
             (to, hidden),
             far,
             &self.obstacles,
-        )
-    }
-
-    /// Whether a body's eyes make out a monster, which hides by its level.
-    pub fn sees(&self, watcher: Entity, watched: Entity) -> bool {
-        let level = self.levels.get(watched).expect("a body has a level");
-        self.sees_hidden(
-            watcher,
-            &self.places.of(watcher),
-            &self.places.of(watched),
-            Hidden::alone(*level),
-            self.far(),
         )
     }
 }

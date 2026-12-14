@@ -52,21 +52,22 @@ pub(in crate::game::combat) struct Specials<'w, 's> {
 }
 
 impl Specials<'_, '_> {
-    pub(in crate::game::combat) fn breath_aims(
+    fn breath_aims(
         &self,
         monster: Entity,
         views: &Views,
         aiming: &Aiming,
-    ) -> Vec<crate::game::magic::reach::Aim> {
+        accept: impl FnMut(crate::game::magic::reach::Aim) -> bool,
+    ) -> bool {
         let Some(spell) = self
             .content
             .spells
             .get(SpellId::SPECIAL_ATTACK_CONE)
             .filter(|spell| super::slot::aimed(spell))
         else {
-            return Vec::new();
+            return false;
         };
-        aiming.aims(spell, true, monster, views)
+        aiming.aims((spell, true, monster), views, accept)
     }
 
     pub(in crate::game::combat) fn can_breathe(
@@ -80,7 +81,7 @@ impl Specials<'_, '_> {
                 let attack = &self.content.species[monster_body.species].special;
                 ready(attack, cooldown, vitals, conditions)
                     && !summons(attack)
-                    && !self.breath_aims(monster, views, aiming).is_empty()
+                    && self.breath_aims(monster, views, aiming, |_| true)
             },
         )
     }
@@ -103,7 +104,11 @@ impl Specials<'_, '_> {
             (gap <= Reach::Long.metres() && standing.stance(&self.sides) != Stance::Friendly)
                 .then_some(monster)?
         } else {
-            let aims = self.breath_aims(monster, views, aiming);
+            let mut aims = Vec::new();
+            self.breath_aims(monster, views, aiming, |aim| {
+                aims.push(aim);
+                false
+            });
             if aims.is_empty() {
                 return None;
             }

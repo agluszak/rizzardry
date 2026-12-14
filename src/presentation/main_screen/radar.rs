@@ -192,9 +192,9 @@ pub fn update_radar(
     ),
 ) {
     let (position, body, effects, roster) = *party;
+    // North stays put while the view turns.
+    let rotation = Rot2::radians(body.yaw);
     for mut rim in &mut rims {
-        // North stays put while the view turns.
-        let rotation = Rot2::radians(body.yaw);
         if rim.rotation != rotation {
             rim.rotation = rotation;
         }
@@ -211,8 +211,9 @@ pub fn update_radar(
         if let Ok(view) = views.get(target)
             && let Ok((_, mut node, mut color, mut visibility)) = blips.get_mut(view.0)
         {
-            if (node.left, node.top) != (px(at.x), px(at.y)) {
-                (node.left, node.top) = (px(at.x), px(at.y));
+            let position = (px(at.x), px(at.y));
+            if (node.left, node.top) != position {
+                (node.left, node.top) = position;
             }
             color.set_if_neq(BackgroundColor(colour));
             visibility.set_if_neq(Visibility::Inherited);
@@ -236,15 +237,17 @@ pub fn update_radar(
     let shadow_hound = laid.has(effects, crate::content::spells::SpellId::SHADOW_HOUND);
     for (entity, monster, level, at, walker, in_combat, owner) in &monsters {
         let Some(roster) = roster else { continue };
-        let feet = crate::game::world::navigation::feet(at.translation(), walker);
-        if !levels.contains(owner.0) || !view.in_range(monster, feet) {
+        if !levels.contains(owner.0) {
             continue;
         }
+        let position_of_monster = at.translation();
+        let feet = crate::game::world::navigation::feet(position_of_monster, walker);
+        let Some(gap) = view.gap(monster, feet) else { continue };
         if !xray
-            && !view.sees(
+            && !view.sees_at_gap(
                 members.iter_many(roster.iter()).matched(),
                 shadow_hound,
-                monster,
+                monster.0,
                 (
                     *level,
                     content
@@ -253,13 +256,14 @@ pub fn update_radar(
                         .map_or(0, |kind| kind.camouflage),
                 ),
                 feet,
+                gap,
                 in_combat,
                 &obstacles,
             )
         {
             continue;
         }
-        let delta = at.translation() - position.0;
+        let delta = position_of_monster - position.0;
         let stance = allegiances.get(entity).map(|side| sides.own(&side)).unwrap_or_default();
         let at = blip_position(delta, body.yaw, false) - Vec2::ONE;
         show(entity, at, blip_colour(Some(stance), delta.y));
@@ -269,14 +273,13 @@ pub fn update_radar(
         if hidden {
             continue;
         }
-        let delta = at.translation() - position.0;
+        let to = at.translation();
+        let delta = to - position.0;
         if delta.length() > far {
             continue;
         }
         if !known.seen {
-            let to = at.translation();
-            let in_sight = obstacles.clear(eye, to);
-            if !xray && !in_sight {
+            if !xray && !obstacles.clear(eye, to) {
                 continue;
             }
             known.seen = true;

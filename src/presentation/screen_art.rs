@@ -416,7 +416,9 @@ pub fn display_if(node: &mut Mut<Node>, shown: bool) {
 /// Point a picture at the sheet on `path`, loading it only when the path
 /// changes rather than every frame.
 pub fn show_sheet(picture: &mut Mut<Picture>, assets: &AssetServer, path: String) {
-    if picture.sheet.path().is_none_or(|current| current.to_string() != path) {
+    if picture.sheet.path().is_none_or(|current| {
+        bevy::asset::AssetPath::try_parse(&path).map_or(true, |next| *current != next)
+    }) {
         picture.sheet = assets.load(path);
     }
 }

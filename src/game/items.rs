@@ -407,6 +407,11 @@ impl Items<'_, '_> {
         })
     }
 
+    /// The items a member carries, when slot order does not matter.
+    pub(crate) fn possessions(&self, member: Entity) -> impl Iterator<Item = Entity> + '_ {
+        self.carriers.get(member).into_iter().flat_map(Carries::iter)
+    }
+
     /// Everything a member carries: what they wear, then their pack in order.
     pub fn carried(&self, member: Entity) -> impl Iterator<Item = Entity> + '_ {
         let worn = self.wearing(member).map(|(_, item)| item);
@@ -527,6 +532,11 @@ impl Items<'_, '_> {
     /// How many an item stands for.
     pub fn units(&self, item: Entity) -> u32 {
         self.items.get(item).map_or(0, |(_, count, ..)| u32::from(Count::units(count)))
+    }
+
+    pub(crate) fn units_of(&self, item: Entity, id: ItemId) -> Option<u32> {
+        let (&Item(actual), count, ..) = self.items.get(item).ok()?;
+        (actual == id).then(|| u32::from(Count::units(count)))
     }
 
     /// What an item weighs, all of it.
@@ -795,25 +805,73 @@ pub(crate) fn buy(world: &mut World, party: Entity, sources: &[(Entity, u16)]) -
         if definition.quantity == QuantityKind::Stack { definition.stack_limit.into() } else { 0 };
     let rows = world.get::<Pool>(party).map_or(&[][..], |pool| &pool.0);
     let mut free = POOL_LIMIT.saturating_sub(rows.len());
-    let mut room: u32 = rows
+    // Pool rows are tried from the top. Newly inserted rows go on top too.
+    let mut room: Vec<_> = rows
         .iter()
-        .filter_map(|&row| matching_stack(world, row, StackKey { id, identified: true }))
-        .map(|count| space(limit, count.of) as u32)
-        .sum();
-    for &(_, amount) in sources {
-        let into = room.min(amount as u32);
-        room -= into;
-        if into < amount as u32 {
+        .rev()
+        .filter_map(|&row| {
+            let count = matching_stack(world, row, StackKey { id, identified: true })?;
+            let room = space(limit, count.of);
+            (room > 0).then_some((Ok(row), room))
+        })
+        .collect();
+    let mut merges = Vec::new();
+    let mut placements = Vec::with_capacity(sources.len());
+    for (index, &(_, amount)) in sources.iter().enumerate() {
+        let start = merges.len();
+        let mut left = amount;
+        while left > 0 {
+            let Some((target, available)) = room.last_mut() else { break };
+            let moved = left.min(*available);
+            merges.push((*target, moved));
+            *available -= moved;
+            left -= moved;
+            if *available == 0 {
+                room.pop();
+            }
+        }
+        if left > 0 {
             if free == 0 {
                 return false;
             }
             free -= 1;
-            room += space(limit, amount - into as u16) as u32;
+            let available = space(limit, left);
+            if available > 0 {
+                room.push((Err(index), available));
+            }
         }
+        placements.push((start..merges.len(), left));
     }
-    for &(source, amount) in sources {
-        let left = fill_pool(world, party, source, amount, None);
-        debug_assert_eq!(left, 0);
+    drop(room);
+    let mut moved_rows = Vec::with_capacity(placements.len());
+    let at = Place::Pool { row: 0 };
+    for (&(source, amount), (into, left)) in sources.iter().zip(placements) {
+        if amount == 0 {
+            moved_rows.push(source);
+            continue;
+        }
+        for &(target, units) in &merges[into] {
+            let target = target.unwrap_or_else(|index| moved_rows[index]);
+            world.get_mut::<Count>(target).unwrap().of += units;
+        }
+        let row = if let Some(mut count) = world.get_mut::<Count>(source) {
+            count.of -= amount - left;
+            if count.of == 0 {
+                world.despawn(source);
+                source
+            } else if left == 0 {
+                source
+            } else if left < count.of {
+                split_at(world, source, left, at, Some(party))
+            } else {
+                put_at(world, source, at, Some(party), false);
+                source
+            }
+        } else {
+            put_at(world, source, at, Some(party), false);
+            source
+        };
+        moved_rows.push(row);
     }
     true
 }
@@ -1039,9 +1097,14 @@ fn fill_pack(
         return receive(world, party, item, amount, [], Some(Place::packed(member, 0)));
     };
     let location = |item| world.get::<CarriedBy>(item).expect("a carried item").at;
-    let packed = carries.pack(location);
-    let dressed: Vec<_> =
-        carries.iter().filter(|&item| matches!(location(item), CarriedAt::Worn(_))).collect();
+    let mut packed = [None; PACK_SLOTS];
+    let mut dressed = Vec::new();
+    for item in carries.iter() {
+        match location(item) {
+            CarriedAt::Packed(slot) => packed[slot] = Some(item),
+            CarriedAt::Worn(_) => dressed.push(item),
+        }
+    }
     let vacant = packed.iter().position(Option::is_none).map(|slot| Place::packed(member, slot));
     receive(
         world,
@@ -1665,7 +1728,7 @@ pub(crate) fn weigh(
         .iter_many_unique_mut(roster.iter())
         .matched()
         .map(|(member, nature, vitals, attributes, burden)| {
-            let weight = items.carried(member).map(|item| items.weight(item)).sum();
+            let weight = items.possessions(member).map(|item| items.weight(item)).sum();
             let capacity = crate::game::characters::capacity(attributes, nature.carry_factor);
             (weight, capacity, !vitals.is_dead(), burden)
         })

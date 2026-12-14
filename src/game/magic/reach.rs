@@ -49,21 +49,26 @@ pub fn ahead(
     reach: f32,
     candidates: impl IntoIterator<Item = (Entity, Vec3, f32)>,
 ) -> Option<Entity> {
-    ahead_candidate(eye, forward, reach, candidates).map(|(entity, ..)| entity)
+    ahead_candidate(eye, forward, reach, candidates, |_| ()).map(|(entity, ..)| entity)
 }
 
-pub(super) fn ahead_candidate(
+pub(super) fn ahead_candidate<K: Ord>(
     eye: Vec3,
     forward: Vec3,
     reach: f32,
     candidates: impl IntoIterator<Item = (Entity, Vec3, f32)>,
+    order: impl Fn(Entity) -> K,
 ) -> Option<(Entity, Vec3, f32)> {
     let forward = forward.with_y(0.0);
     candidates
         .into_iter()
         .filter(|(_, _, distance)| *distance <= reach)
         .map(|candidate @ (_, at, _)| ((at - eye).with_y(0.0).angle_between(forward), candidate))
-        .min_by(|(a, first), (b, next)| a.total_cmp(b).then(first.2.total_cmp(&next.2)))
+        .min_by(|(a, first), (b, next)| {
+            a.total_cmp(b)
+                .then(first.2.total_cmp(&next.2))
+                .then_with(|| order(first.0).cmp(&order(next.0)))
+        })
         .map(|(_, candidate)| candidate)
 }
 

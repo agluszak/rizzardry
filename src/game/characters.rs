@@ -628,12 +628,13 @@ pub fn practise_skill(
         return false;
     }
     let mut improved = false;
+    let base = skill_base(abilities, skill);
     for _ in 0..usage {
         let points = training.0[skill];
         if points >= 100 {
             break;
         }
-        let mut threshold = (100 - points) * skill_base(abilities, skill) / 100;
+        let mut threshold = (100 - points) * base / 100;
         if index >= Skill::PowerStrike as usize {
             threshold /= 2;
         }

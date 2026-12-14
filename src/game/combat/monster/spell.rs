@@ -27,36 +27,27 @@ pub(in crate::game::combat) struct Spells<'w, 's> {
 }
 
 impl Spells<'_, '_> {
-    pub(in crate::game::combat) fn offers<'a>(
-        &'a self,
+    pub(in crate::game::combat) fn can_open(
+        &self,
         monster: Entity,
-        views: &'a Views,
-        aiming: &'a Aiming,
-    ) -> impl Iterator<Item = (u32, &'a SpellDefinition, Vec<crate::game::magic::reach::Aim>)> + 'a
-    {
-        self.casters.get(monster).ok().into_iter().flat_map(move |(body, _, _, conditions)| {
-            self.slots(monster, &self.content.species[body.species], conditions, views, aiming)
+        views: &Views,
+        aiming: &Aiming,
+    ) -> bool {
+        let Ok((body, _, _, conditions)) = self.casters.get(monster) else { return false };
+        self.slots(&self.content.species[body.species], conditions).any(|(_, spell)| {
+            spell.aimed_at_enemies() && aiming.aims((spell, false, monster), views, |_| true)
         })
     }
 
     fn slots<'a>(
         &'a self,
-        monster: Entity,
         kind: &'a crate::content::species::Species,
         conditions: &'a Conditions,
-        views: &'a Views,
-        aiming: &'a Aiming,
-    ) -> impl Iterator<Item = (u32, &'a SpellDefinition, Vec<crate::game::magic::reach::Aim>)> + 'a
-    {
+    ) -> impl Iterator<Item = (u32, &'a SpellDefinition)> + 'a {
         let alchemy = crate::game::magic::castable::keeps_alchemy(kind.kind);
-        super::slot::ready((kind, &self.content.spells))
-            .filter(move |(_, spell)| {
-                kind.magic.chance != 0 && !silenced(spell, conditions, alchemy)
-            })
-            .filter_map(move |(weight, spell)| {
-                let aims = aiming.aims(spell, false, monster, views);
-                (!aims.is_empty()).then_some((weight, spell, aims))
-            })
+        super::slot::ready((kind, &self.content.spells)).filter(move |(_, spell)| {
+            kind.magic.chance != 0 && !silenced(spell, conditions, alchemy)
+        })
     }
 
     pub(super) fn choose(
@@ -71,7 +62,15 @@ impl Spells<'_, '_> {
         let kind = &self.content.species[body.species];
         let mut total = 0;
         let usable: Vec<_> = self
-            .slots(monster, kind, conditions, views, aiming)
+            .slots(kind, conditions)
+            .filter_map(|(weight, spell)| {
+                let mut aims = Vec::new();
+                aiming.aims((spell, false, monster), views, |aim| {
+                    aims.push(aim);
+                    false
+                });
+                (!aims.is_empty()).then_some((weight, spell, aims))
+            })
             .inspect(|(weight, ..)| total += weight)
             .collect();
         let chance = if reach.reaches(gap) { u32::from(kind.magic.chance) } else { 100 };

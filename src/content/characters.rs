@@ -227,7 +227,8 @@ impl Realm {
 impl Skill {
     /// The realm this skill casts in, if it is a realm skill.
     pub fn realm(self) -> Option<Realm> {
-        enumset::EnumSet::<Realm>::all().iter().find(|realm| realm.skill() == self)
+        let index = (self as u8).checked_sub(Self::FireMagic as u8)?;
+        Realm::try_from(index).ok()
     }
 }
 

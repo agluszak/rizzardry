@@ -226,7 +226,7 @@ fn admit_groups(
                     && walker.is_some_and(|walker| walker.speed > 0.0))
         }) || {
             let views = perception.view(fighter, std::iter::once(fighter).chain(living()));
-            spells.offers(fighter, &views, &aiming).any(|(_, spell, _)| spell.aimed_at_enemies())
+            spells.can_open(fighter, &views, &aiming)
                 || special.can_breathe(fighter, &views, &aiming)
         })
     };
@@ -305,7 +305,7 @@ fn open_battle(
     mut rng: ResMut<GameRng>,
 ) {
     let mut joined: Vec<_> = coming.into_iter().collect();
-    joined.sort_by_key(|&monster| {
+    joined.sort_by_cached_key(|&monster| {
         let placement = monsters.get(monster).unwrap().0.placement;
         (placement.is_none(), placement, monster)
     });

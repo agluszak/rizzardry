@@ -33,7 +33,6 @@ pub(in crate::game::combat) struct Guards<'w, 's> {
         ),
     >,
     fellows: Query<'w, 's, (&'static Vitals, &'static Level)>,
-    places: crate::game::actors::Places<'w, 's>,
     content: Res<'w, crate::game::data::Catalogs>,
 }
 
@@ -64,19 +63,18 @@ impl Guards<'_, '_> {
                     && conditions.below(Condition::Blind)
                     && rng.below(100) < intelligence =>
             {
-                let from = self.places.of(monster);
                 viewed
                     .iter()
                     .filter(|view| view.body != monster && view.stance == Stance::Friendly)
-                    .map(|view| view.body)
-                    .filter(|&other| {
-                        self.fellows.get(other).is_ok_and(|(vitals, theirs_level)| {
+                    .filter(|view| {
+                        self.fellows.get(view.body).is_ok_and(|(vitals, theirs_level)| {
                             let health = vitals.health;
-                            from.gap(&self.places.of(other)) <= guards.metres()
+                            view.gap <= guards.metres()
                                 && theirs_level > level
                                 && health.current * 100 / health.max.max(1) < 40
                         })
                     })
+                    .map(|view| view.body)
                     .collect()
             }
             _ => Vec::new(),

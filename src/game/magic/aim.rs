@@ -309,7 +309,7 @@ impl Reaching<'_, '_> {
             })
             .map(|(body, ..)| body)
             .collect();
-        taken.sort_by_key(|&body| self.order_of(body));
+        taken.sort_by_cached_key(|&body| self.order_of(body));
         taken
     }
 
@@ -348,11 +348,13 @@ impl Reaching<'_, '_> {
                 .then_some((body, there.feet, gap))
         };
         let (body, spot, _) = match at {
-            Aim::Ahead => {
-                let mut foes: Vec<_> = self.bodies.iter().filter_map(candidate).collect();
-                foes.sort_by_key(|&(body, ..)| self.order_of(body));
-                super::reach::ahead_candidate(from.eye, from.forward(), f32::INFINITY, foes)?
-            }
+            Aim::Ahead => super::reach::ahead_candidate(
+                from.eye,
+                from.forward(),
+                f32::INFINITY,
+                self.bodies.iter().filter_map(candidate),
+                |body| self.order_of(body),
+            )?,
             _ => candidate(self.bodies.get(at.body()?).ok()?)?,
         };
         Some(About { body: Some(body), spot })
@@ -364,12 +366,14 @@ impl Reaching<'_, '_> {
             Area::Group(first) => {
                 let side = self.stands.get(first).ok().map(|(s, _)| s.stance(&self.sides));
                 let party = self.roster.contains(&first);
-                let group = self.members.get(first).and_then(|m| self.groups.get(m.0));
+                let group = (!party)
+                    .then(|| self.members.get(first).and_then(|m| self.groups.get(m.0)).ok())
+                    .flatten();
                 let mut mates: Vec<_> = self
                     .roster
                     .iter()
                     .filter(|_| party)
-                    .chain(group.into_iter().filter(|_| !party).flat_map(GroupMembers::iter))
+                    .chain(group.into_iter().flat_map(GroupMembers::iter))
                     .filter(|&mate| {
                         mate != first
                             && self.bodies.get(mate).is_ok_and(|(_, vitals, s)| {
@@ -377,7 +381,9 @@ impl Reaching<'_, '_> {
                             })
                     })
                     .collect();
-                mates.sort_by_key(|&mate| self.order_of(mate));
+                if !party {
+                    mates.sort_by_cached_key(|&mate| self.order_of(mate));
+                }
                 mates.insert(0, first);
                 mates
             }

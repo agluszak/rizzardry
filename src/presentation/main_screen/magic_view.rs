@@ -495,6 +495,7 @@ struct Offer<'a> {
         Option<u16>,
     )>,
     state: OfferState,
+    affordable: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -542,27 +543,29 @@ fn glyph(targeting: Targeting) -> char {
     char::from_u32(0xfff0 + index).unwrap_or(' ')
 }
 
+type MagicMember = (
+    (&'static Calling, &'static Birth),
+    &'static Conditions,
+    &'static Attributes,
+    &'static Skills,
+    &'static SpellPoints,
+    &'static Learned,
+);
+
 #[derive(SystemParam)]
 pub(super) struct Sources<'w, 's> {
-    members: Query<
-        'w,
-        's,
-        (
-            (&'static Calling, &'static Birth),
-            &'static Conditions,
-            &'static Attributes,
-            &'static Skills,
-            &'static SpellPoints,
-            &'static Learned,
-        ),
-    >,
+    members: Query<'w, 's, MagicMember>,
     spells: SpellSources<'w, 's>,
     party: Single<'w, 's, Entity, With<PartyRoster>>,
     held: Items<'w, 's>,
 }
 
 impl Sources<'_, '_> {
-    fn candidates(&self, view: &MagicView) -> impl Iterator<Item = Source> + '_ {
+    fn candidates<'a>(
+        &'a self,
+        view: &MagicView,
+        known: &'a Learned,
+    ) -> impl Iterator<Item = Source> + 'a {
         let member = view.caster;
         let carried = view.source_list == SourceList::Carried;
         let pooled = view.source_list == SourceList::Pool;
@@ -577,31 +580,31 @@ impl Sources<'_, '_> {
             .map(Source::Item)
             .chain(
                 learned
-                    .then(|| self.members.get(member).ok().map(|row| row.5))
-                    .flatten()
+                    .then_some(known)
                     .into_iter()
                     .flat_map(|known| known.0.iter().copied().map(Source::Learned)),
             )
     }
 
-    fn offer(&self, view: &MagicView, source: Source, context: UseContext) -> Option<Offer<'_>> {
-        let (user, conditions, attributes, skills, points, known) =
-            self.members.get(view.caster).ok()?;
+    fn offer(
+        &self,
+        view: &MagicView,
+        source: Source,
+        context: UseContext,
+        (user, conditions, attributes, skills, points, _): bevy::ecs::query::QueryItem<
+            '_,
+            '_,
+            MagicMember,
+        >,
+    ) -> Option<Offer<'_>> {
         let (spell, definition) = self.spells.resolve(source)?;
         let mut item_state = None;
+        let mut until = 0;
         let suits = usable_now(spell, context);
         let restricted =
             matches!(context, UseContext::Lock | UseContext::Trap | UseContext::Conversation);
         let state = match source {
             Source::Item(item) if view.items() => {
-                let there = if view.source_list == SourceList::Pool {
-                    self.held.pool(*self.party).contains(&item)
-                } else {
-                    self.held.bearer(item) == Some(view.caster)
-                };
-                if !there {
-                    return None;
-                }
                 let definition = definition?;
                 let (known, count, charges) = self.held.label_parts(item)?;
                 let worn = self.held.slot(item).is_some_and(|slot| slot.is_active());
@@ -617,9 +620,8 @@ impl Sources<'_, '_> {
                 }
                 state
             }
-            Source::Learned(id)
+            Source::Learned(_)
                 if matches!(view.source_list, SourceList::Learned(Some(realm)) if spell.realm == Some(realm))
-                    && known.0.contains(&id)
                     && (!restricted || suits) =>
             {
                 let silenced = silenced(
@@ -627,14 +629,12 @@ impl Sources<'_, '_> {
                     conditions,
                     skills[crate::content::characters::Skill::Alchemy] > 0,
                 );
-                OfferState::for_cast(
-                    silenced,
-                    suits && affordable(spell, points) > 0 && resolvable(spell),
-                )
+                until = affordable(spell, points);
+                OfferState::for_cast(silenced, suits && until > 0 && resolvable(spell))
             }
             _ => return None,
         };
-        Some(Offer { source, spell, item: item_state, state })
+        Some(Offer { source, spell, item: item_state, state, affordable: until })
     }
 
     fn label(offer: &Offer) -> String {
@@ -730,7 +730,8 @@ pub(super) fn draw_magic_view(
     if !fits(target, &occasion) {
         return Ok(());
     }
-    let (_, _, _, _, points, _) = sources.members.get(view.caster)?;
+    let member = sources.members.get(view.caster)?;
+    let (_, _, _, _, points, known) = member;
     // Realms: their points, the chosen one latched; the first with points
     // chosen when none is.
     if let SourceList::Learned(realm) = &mut view.source_list {
@@ -762,8 +763,8 @@ pub(super) fn draw_magic_view(
         }
     }
     let mut offers: Vec<_> = sources
-        .candidates(&view)
-        .filter_map(|source| sources.offer(&view, source, context))
+        .candidates(&view, known)
+        .filter_map(|source| sources.offer(&view, source, context, member))
         .collect();
     if !view.items() {
         // Castable first, then the rest (retail's two passes).
@@ -847,7 +848,7 @@ pub(super) fn draw_magic_view(
             .ok()
             .zip(spell)
             .map(|(trained, spell)| trained.failure_for(spell, trained.level(spell)));
-        let affordable = spell.map_or(0, |spell| affordable(spell, points));
+        let affordable = selected.map_or(0, |offer| offer.affordable);
         for (pip, hovered, mut picture, mut visibility) in &mut pips {
             let index = pip.0 as usize;
             let shown = match (pip.0, spell.map(|s| s.power)) {
@@ -1004,9 +1005,17 @@ fn choose_row(
     let Some(shown) = rows.get(click.entity)?.1 else { return Ok(()) };
     let (mut view, target) = view.into_inner();
     let context = occasion.context();
-    if fits(target, &occasion)
+    let member = sources.members.get(view.caster)?;
+    let there = match (view.source_list, shown) {
+        (SourceList::Pool, Source::Item(item)) => sources.held.pool(*sources.party).contains(&item),
+        (SourceList::Carried, Source::Item(item)) => sources.held.bearer(item) == Some(view.caster),
+        (SourceList::Learned(_), Source::Learned(id)) => member.5.0.contains(&id),
+        _ => false,
+    };
+    if there
+        && fits(target, &occasion)
         && sources
-            .offer(&view, shown, context)
+            .offer(&view, shown, context, member)
             .is_some_and(|offer| offer.state == OfferState::Ready)
     {
         view.choice = Some(DraftCast { source: shown, power: None, member: None });

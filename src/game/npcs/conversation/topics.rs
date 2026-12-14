@@ -68,10 +68,14 @@ fn whereabouts(name: &str, speaker: &NpcDefinition, region: usize) -> Option<u16
 fn matched(script: &DialogueScript, text: &str, check_whole: bool) -> (Option<u16>, Option<u16>) {
     let words = text.split_whitespace();
     let pair = || {
-        words
-            .clone()
-            .zip(words.clone().skip(1))
-            .find_map(|(a, b)| script.topic(&format!("{a} {b}")))
+        let mut pair = String::new();
+        words.clone().zip(words.clone().skip(1)).find_map(|(a, b)| {
+            pair.clear();
+            pair.push_str(a);
+            pair.push(' ');
+            pair.push_str(b);
+            script.topic(&pair)
+        })
     };
     if let Some(quote) = check_whole.then(|| script.topic(text)).flatten().or_else(pair) {
         return (Some(quote), None);
@@ -108,12 +112,14 @@ pub(super) fn ask(
     let (Some(script), Some(speaker)) = (scripts.get(actor), actors.definition(actor)) else {
         return Ok(());
     };
-    let cleaned: String = ask
-        .text
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '\'')
-        .collect();
-    let cleaned = cleaned.trim();
+    let allowed = |c: char| c.is_alphanumeric() || c.is_whitespace() || c == '\'';
+    let clean;
+    let cleaned = if ask.text.chars().all(allowed) {
+        ask.text.trim()
+    } else {
+        clean = ask.text.chars().filter(|&c| allowed(c)).collect::<String>();
+        clean.trim()
+    };
     if cleaned.is_empty() {
         return Ok(());
     }
@@ -121,10 +127,13 @@ pub(super) fn ask(
         commands.trigger(Invite { conversation });
         return Ok(());
     }
-    let region = actors
-        .level()
-        .and_then(|(_, level)| LevelInfo::for_path(&level.path))
-        .map_or(0, |level| usize::from(level.band));
+    let where_to = |name| {
+        let region = actors
+            .level()
+            .and_then(|(_, level)| LevelInfo::for_path(&level.path))
+            .map_or(0, |level| usize::from(level.band));
+        Some(whereabouts(name, speaker, region).unwrap_or(NOWHERE))
+    };
     let wheres = WHERE_IS.asks_where.iter().any(|way| begins(cleaned, way));
     let own = match (ask.where_is, wheres) {
         (true, false) => script.topic(&format!("Where is {cleaned}")),
@@ -138,12 +147,10 @@ pub(super) fn ask(
         // The original drops nine letters whichever way it was asked, so
         // only `where is` leaves the name whole.
         None if wheres => {
-            let name: String = cleaned.chars().skip(9).collect();
-            (Some(whereabouts(&name, speaker, region).unwrap_or(NOWHERE)), None)
+            let at = cleaned.char_indices().nth(9).map_or(cleaned.len(), |(at, _)| at);
+            (where_to(&cleaned[at..]), None)
         }
-        None if ask.where_is => {
-            (Some(whereabouts(cleaned, speaker, region).unwrap_or(NOWHERE)), None)
-        }
+        None if ask.where_is => (where_to(cleaned), None),
         None => matched(script, cleaned, false),
     };
     talk.conversation.transcript.push(TranscriptLine::Question(ask.text.clone()));
