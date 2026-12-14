@@ -16,6 +16,7 @@ use crate::content::items::EquipClass;
 use crate::content::spells::SpellId;
 use crate::game::characters::Condition;
 use crate::game::party::roster::PartyMember;
+use definitions::Whom;
 use effects::Strike;
 
 /// What a deed did to one victim.
@@ -156,8 +157,14 @@ impl Deed {
 /// takes the effects directly and owns their presentation.
 pub(crate) fn strike_now(world: &mut World, strike: Strike, victim: Entity) -> Result<Vec<Effect>> {
     let mut report = Impact::default();
-    let (specs, _) = strike.effects(world.resource::<crate::game::data::Catalogs>());
-    effects::land(world, &strike, &specs, victim, &mut report)?;
+    let specs = strike.effects(world.resource::<crate::game::data::Catalogs>());
+    effects::land(
+        world,
+        &strike,
+        specs.filter(|spec| spec.on != Whom::Party),
+        victim,
+        &mut report,
+    )?;
     Ok(report.effects)
 }
 
@@ -241,14 +248,16 @@ fn land_on(
     if victims.is_empty() {
         return Ok(());
     }
-    let (specs, party) = strike.effects(world.resource::<crate::game::data::Catalogs>());
+    let (specs, party): (Vec<_>, Vec<_>) = strike
+        .effects(world.resource::<crate::game::data::Catalogs>())
+        .partition(|spec| spec.on != Whom::Party);
     for victim in victims {
         if world.get::<Disabled>(victim).is_some()
             || world.get::<crate::game::characters::Vitals>(victim).is_none()
         {
             continue;
         }
-        effects::land(world, strike, &specs, victim, report)?;
+        effects::land(world, strike, specs.iter().map(std::borrow::Cow::as_ref), victim, report)?;
         if !report.party_reached && world.get::<PartyMember>(victim).is_some() {
             report.party_reached = true;
             if !party.is_empty() {

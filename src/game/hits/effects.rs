@@ -1,12 +1,14 @@
 //! Deed rows land in order, accounting for the result of the previous row.
 
+use std::borrow::{Borrow, Cow};
+
 use super::Impact;
 use bevy::ecs::system::{InMut, InRef};
 use bevy::prelude::*;
 
 use super::applied::{self, Outcome};
 use super::defences;
-use super::definitions::{self, EffectKind, EffectSpec, Rows, Whom};
+use super::definitions::{self, EffectKind, EffectSpec, Rows};
 use super::{Damaged, Effect};
 use crate::content::characters::{Attribute, Skill};
 use crate::content::items::EquipClass;
@@ -45,16 +47,17 @@ impl Strike {
 pub(super) fn land(
     world: &mut World,
     strike: &Strike,
-    specs: &[EffectSpec],
+    specs: impl IntoIterator<Item = impl Borrow<EffectSpec>>,
     victim: Entity,
     report: &mut Impact,
 ) -> Result {
     let mut previous = None;
     for spec in specs {
         let alive = world.get::<Vitals>(victim).is_some_and(|vitals| !vitals.is_dead());
-        if let Some(outcome) = world
-            .run_system_cached_with(land_row, (strike, spec, (victim, previous), &mut *report))?
-        {
+        if let Some(outcome) = world.run_system_cached_with(
+            land_row,
+            (strike, spec.borrow(), (victim, previous), &mut *report),
+        )? {
             previous = Some(outcome);
         }
         if alive && world.get::<Vitals>(victim).is_some_and(Vitals::is_dead) {
@@ -66,14 +69,15 @@ pub(super) fn land(
 }
 
 impl Strike {
-    pub(super) fn effects(self, content: &Catalogs) -> (Vec<EffectSpec>, Vec<EffectSpec>) {
+    pub(super) fn effects(
+        self,
+        content: &Catalogs,
+    ) -> impl Iterator<Item = Cow<'static, EffectSpec>> + use<> {
         self.rows
             .effects(content, self.strength.power)
             .iter()
-            .cloned()
-            .chain(self.rows.appended(self.strength.power))
-            .filter_map(|row| applied::for_blow(row, self.rows.blow()))
-            .partition(|row| row.on != Whom::Party)
+            .filter_map(move |row| applied::for_blow(row, self.rows.blow()))
+            .chain(self.rows.appended(self.strength.power).map(Cow::Owned))
     }
 
     fn spell(self, content: &Catalogs) -> Option<&SpellDefinition> {
@@ -127,7 +131,7 @@ fn land_row(
     if applied::waits(spec, previous) {
         return Ok(Some(Outcome::Missed));
     }
-    let spec = spec.clone().pick(&mut rng);
+    let spec = spec.pick(&mut rng);
     let spell = strike.spell(&content);
     let rolled = strike.magnitude(&spec, spell, &mut rng);
     let stance = sides.stance(&side, &conditions);
@@ -151,7 +155,7 @@ fn land_row(
         }
     };
     use EffectKind as K;
-    let kind = spec.kind;
+    let kind = &spec.kind;
     let nothing = Effect::Nothing { victim };
     let effect = match kind {
         K::Harm => {
@@ -165,7 +169,7 @@ fn land_row(
             Effect::Damaged { victim, amount }
         }
         K::Sap | K::Slay => {
-            let amount = if kind == K::Sap {
+            let amount = if *kind == K::Sap {
                 vitals.drain_health(&mut conditions, &mut drained, magnitude, strike.by)
             } else {
                 vitals.slay(strike.by)
@@ -197,6 +201,7 @@ fn land_row(
             Effect::Raised { victim }
         }
         K::Afflict { condition, poison, indefinite } => {
+            let (condition, poison, indefinite) = (*condition, *poison, *indefinite);
             let Some(lasting) = applied::afflicts(condition, stance, indefinite, magnitude) else {
                 return Ok(Some(Outcome::Missed));
             };
@@ -215,8 +220,8 @@ fn land_row(
             commands.entity(victim).insert(Swallowed(by));
             Effect::Inflicted { victim, condition: Condition::Missing }
         }
-        K::Cure { conditions: ref cures, outright } => {
-            defences::cure(&mut rng, &mut conditions, cures, strike.strength, outright)
+        K::Cure { conditions: cures, outright } => {
+            defences::cure(&mut rng, &mut conditions, cures, strike.strength, *outright)
                 .map_or(Effect::Nothing { victim }, |condition| Effect::Cured { victim, condition })
         }
         K::Cleanse => {
@@ -265,7 +270,7 @@ fn land_row(
         K::Enchant(_) | K::SpellEnchant => {
             let strength = strike.strength;
             let definition = if let K::Enchant(id) = kind {
-                &content.spells[id]
+                &content.spells[*id]
             } else {
                 spell.expect("the spell's own row")
             };
@@ -295,7 +300,7 @@ fn land_row(
 pub(super) fn lands_on_party(
     (InRef(strike), InRef(specs), InMut(report)): (
         InRef<Strike>,
-        InRef<[EffectSpec]>,
+        InRef<[Cow<'static, EffectSpec>]>,
         InMut<Impact>,
     ),
     party: Single<(Entity, &mut PartyInventory, &PartyRoster)>,

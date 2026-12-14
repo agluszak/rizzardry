@@ -3,6 +3,7 @@
 //! tables under `assets/tables/`; a row that says "the spell's own" is read
 //! against the spell as it lands.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -411,45 +412,49 @@ impl SpellRow {
 
 impl EffectSpec {
     /// Prismic's either-or settled into the effect it is this time.
-    pub fn pick(mut self, rng: &mut GameRng) -> Self {
+    pub fn pick(&self, rng: &mut GameRng) -> Cow<'_, Self> {
+        let mut spec = Cow::Borrowed(self);
         if let EffectKind::AfflictAny(conditions) = &self.kind {
             let condition = conditions[rng.below(conditions.len() as u32) as usize];
-            self.save = Some(condition_save(condition));
-            self.kind = EffectKind::Afflict { condition, poison: 0, indefinite: false };
+            let spec = spec.to_mut();
+            spec.save = Some(condition_save(condition));
+            spec.kind = EffectKind::Afflict { condition, poison: 0, indefinite: false };
         }
         if let EffectKind::OneOf(choices) = &self.kind {
             let roll = rng.below(100);
             let chosen = crate::game::rng::weighted(roll, choices.iter().map(|c| c.weight));
-            if let Some(choice) = chosen.map(|index| choices[index].clone()) {
+            if let Some(choice) = chosen.map(|index| &choices[index]) {
+                let spec = spec.to_mut();
                 if let EffectKind::Afflict { condition, .. } = choice.kind {
-                    self.save = Some(condition_save(condition));
+                    spec.save = Some(condition_save(condition));
                 }
-                self.roll = Some(choice.roll);
-                self.kind = choice.kind;
+                spec.roll = Some(choice.roll);
+                spec.kind = choice.kind.clone();
             }
         }
-        if self.kind == EffectKind::SpellPrismic {
+        if spec.kind == EffectKind::SpellPrismic {
             let roll = rng.below(100);
+            let spec = spec.to_mut();
             if roll >= 50 {
-                self.roll = Some(Roll::SpellDice);
-                self.kind = EffectKind::Harm;
+                spec.roll = Some(Roll::SpellDice);
+                spec.kind = EffectKind::Harm;
             } else {
                 let pick = crate::game::rng::weighted(roll, AFFLICTIONS.iter().map(|&(_, w)| w))
                     .and_then(|index| AFFLICTIONS[index].0);
-                self.roll = Some(Roll::SpellRounds);
-                self.kind = match pick {
+                spec.roll = Some(Roll::SpellRounds);
+                spec.kind = match pick {
                     Some(condition) => {
-                        self.save = Some(condition_save(condition));
+                        spec.save = Some(condition_save(condition));
                         EffectKind::Afflict { condition, poison: 0, indefinite: false }
                     }
                     None => {
-                        self.save = Some(DEATH_SAVE);
+                        spec.save = Some(DEATH_SAVE);
                         EffectKind::Slay
                     }
                 };
             }
         }
-        self
+        spec
     }
 }
 

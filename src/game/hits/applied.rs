@@ -4,6 +4,8 @@
 //! back, what heat burns. Each a function of the facts it is about and nothing
 //! else; a rule that rolls takes the random-number generator.
 
+use std::borrow::Cow;
+
 use super::definitions::{Blow, EffectKind, EffectSpec, Whom};
 use crate::content::items::{AttackEffects, Dice};
 use crate::content::species::MonsterKind;
@@ -21,24 +23,25 @@ pub enum Outcome {
 }
 
 /// Resolve weapon-specific rows once when a strike is made.
-pub(super) fn for_blow(spec: EffectSpec, blow: Option<Blow>) -> Option<EffectSpec> {
+pub(super) fn for_blow(
+    spec: &'static EffectSpec,
+    blow: Option<Blow>,
+) -> Option<Cow<'static, EffectSpec>> {
     if spec.by_monsters && !blow.is_some_and(|b| b.by_monster) {
         return None;
     }
-    let Some(effect) = spec.weapon else { return Some(spec) };
+    let Some(effect) = spec.weapon else { return Some(Cow::Borrowed(spec)) };
     let weapon: AttackEffects = blow?.effects;
     let chance = weapon.chances[effect];
-    let kind = match spec.kind {
-        EffectKind::Afflict { condition: Condition::Poisoned, indefinite, .. } => {
-            EffectKind::Afflict {
-                condition: Condition::Poisoned,
-                poison: weapon.strength,
-                indefinite,
-            }
-        }
-        kind => kind,
-    };
-    (chance > 0).then_some(EffectSpec { chance: Some(chance), kind, ..spec })
+    if chance == 0 {
+        return None;
+    }
+    let mut spec = spec.clone();
+    if let EffectKind::Afflict { condition: Condition::Poisoned, poison, .. } = &mut spec.kind {
+        *poison = weapon.strength;
+    }
+    spec.chance = Some(chance);
+    Some(Cow::Owned(spec))
 }
 
 /// Whether a row is for this victim: not a row for members on a monster, nor a

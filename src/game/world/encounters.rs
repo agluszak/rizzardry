@@ -188,16 +188,19 @@ fn choose_entry<'a>(
         EncounterTime::Day => !night,
     };
     let mut candidates = Vec::new();
-    let mut fallback = Vec::new();
+    let mut preferred = false;
     for entry in table.entries.iter().filter(|entry| timely(entry.time)) {
         let off = (1.0 - f32::from(entry.challenge) / party_level).abs();
         if off < 0.5 && rarity_class(f32::from(entry.rarity) * (1.0 - off * 1.8)) == drawn {
+            if !preferred {
+                candidates.clear();
+                preferred = true;
+            }
             candidates.push(entry);
-        } else if candidates.is_empty() && entry.rarity == drawn {
-            fallback.push(entry);
+        } else if !preferred && entry.rarity == drawn {
+            candidates.push(entry);
         }
     }
-    let candidates = if candidates.is_empty() { fallback } else { candidates };
     match candidates[..] {
         [] => None,
         [only] => Some(only),

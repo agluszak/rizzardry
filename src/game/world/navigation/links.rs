@@ -58,16 +58,13 @@ pub struct DoorLink {
 }
 
 impl DoorLink {
-    /// The doorway of a door whose closed shape covers `points` (world
-    /// space): crossed along its thinnest horizontal axis, at its floor.
-    pub fn around(points: impl IntoIterator<Item = Vec3>) -> Option<Self> {
-        let (min, max) = points.into_iter().fold(None, |bounds: Option<(Vec3, Vec3)>, p| {
-            Some(bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))))
-        })?;
+    /// A closed door's world-space bounds, crossed along its thinnest
+    /// horizontal axis at its floor.
+    pub fn from_bounds(min: Vec3, max: Vec3) -> Self {
         let size = max - min;
         let across = if size.x < size.z { Vec3::X * size.x } else { Vec3::Z * size.z };
         let centre = ((min + max) / 2.0).with_y(min.y);
-        Some(DoorLink { centre, half_thickness: across / 2.0 })
+        Self { centre, half_thickness: across / 2.0 }
     }
 
     /// The doorway crossing for walkers of `radius`: from a radius (and a

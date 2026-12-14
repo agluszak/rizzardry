@@ -53,32 +53,22 @@ pub fn trimesh(
 /// closed shape (each part at its first pose), for walkers' links while it
 /// is open.
 pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, door: bool) {
-    let initialized: Vec<_> = prop
-        .parts
-        .iter()
-        .map(|part| {
-            let at = part.keys.first().copied().unwrap_or(part.transform);
-            (part, at)
-        })
-        .collect();
-    let doorway = door
-        .then(|| {
-            DoorLink::around(initialized.iter().flat_map(|(part, at)| {
-                part.collision.vertices.iter().map(move |&v| at.transform_point(v))
-            }))
-        })
-        .flatten();
     entity.insert((
         Name::new(prop.name.clone()),
         Prop { definition: index },
         PropMotion { last: prop.last_frame() as f32, ..default() },
         Transform::default(),
     ));
-    if let Some(doorway) = doorway {
-        entity.insert(doorway);
-    }
+    let mut bounds: Option<(Vec3, Vec3)> = None;
     entity.with_children(|parts| {
-        for (part_index, (part, at)) in initialized.into_iter().enumerate() {
+        for (part_index, part) in prop.parts.iter().enumerate() {
+            let at = part.keys.first().copied().unwrap_or(part.transform);
+            if door {
+                for &vertex in &part.collision.vertices {
+                    let p = at.transform_point(vertex);
+                    bounds = Some(bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))));
+                }
+            }
             let mut part_entity = parts.spawn((PropPart { part: part_index }, at));
             // Only a camera-facing walk-through sprite has no fixed shape.
             if prop.face_camera && !prop.collidable {
@@ -106,6 +96,9 @@ pub fn build_prop(entity: &mut EntityCommands, index: usize, prop: &PropModel, d
             }
         }
     });
+    if let Some((min, max)) = bounds {
+        entity.insert(DoorLink::from_bounds(min, max));
+    }
 }
 
 /// Where a prop is along its path and where it is heading.

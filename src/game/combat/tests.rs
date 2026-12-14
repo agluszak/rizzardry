@@ -219,6 +219,46 @@ fn an_ordered_melee_attack_lands_and_costs_stamina() {
 }
 
 #[test]
+fn a_poisoned_blow_damages_then_poisons_only_a_surviving_target() {
+    use crate::content::items::{AttackEffect, AttackEffects};
+    use crate::game::characters::{Condition, Conditions};
+    use crate::game::hits::{
+        Effect,
+        definitions::{Blow, Rows},
+        effects::Strike,
+    };
+    use crate::game::magic::Strength;
+
+    let (mut app, _, _) = app();
+    let world = app.world_mut();
+    let fight = world.spawn(Battle::default()).id();
+    let survivor = monster(world, fight, 1.0);
+    let killed = monster(world, fight, 1.0);
+    let mut effects = AttackEffects { strength: 8, ..default() };
+    effects.chances[AttackEffect::Poison] = 100;
+    let hit = |world: &mut World, victim, damage| {
+        let strike = Strike::new(
+            Rows::Blow(Blow { damage, effects, by_monster: false }),
+            Strength { against: 100, ..default() },
+            None,
+        );
+        hits::strike_now(world, strike, victim).unwrap()
+    };
+
+    world.insert_resource(GameRng::seeded(5));
+    assert_eq!(
+        hit(world, survivor, 5),
+        [
+            Effect::Damaged { victim: survivor, amount: 5 },
+            Effect::Inflicted { victim: survivor, condition: Condition::Poisoned },
+        ],
+    );
+    assert_eq!(world.get::<Conditions>(survivor).unwrap().poison, 8);
+    assert_eq!(hit(world, killed, 20), [Effect::Damaged { victim: killed, amount: 20 }]);
+    assert!(!world.get::<Conditions>(killed).unwrap().has(Condition::Poisoned));
+}
+
+#[test]
 fn fallback_swaps_to_the_other_weapons_and_strikes_in_one_step() {
     use crate::content::items::{EquipClass, ItemDefinition, ItemId};
     use crate::game::inventory::EquipSlot;
