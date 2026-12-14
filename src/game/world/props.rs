@@ -157,12 +157,16 @@ pub(super) fn animate_props(
     definitions: super::level::PlayedLevel,
     mut parts: Query<(&PropPart, &mut Transform)>,
 ) {
+    let seconds = time.delta_secs();
+    if seconds == 0.0 {
+        return;
+    }
     for (prop, owner, mut motion, children) in &mut props {
         if !motion.is_moving() {
             continue;
         }
         let Some(model) = prop.model(owner, &definitions) else { continue };
-        let step = model.frames_per_second * time.delta_secs();
+        let step = model.frames_per_second * seconds;
         motion.frame = if motion.target > motion.frame {
             (motion.frame + step).min(motion.target)
         } else {
@@ -172,7 +176,7 @@ pub(super) fn animate_props(
             if let Ok((part, mut transform)) = parts.get_mut(*child) {
                 let keys = &model.parts[part.part].keys;
                 if !keys.is_empty() {
-                    *transform = pose(keys, motion.frame);
+                    transform.set_if_neq(pose(keys, motion.frame));
                 }
             }
         }

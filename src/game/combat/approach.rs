@@ -59,6 +59,13 @@ pub fn steer_moves(
     for (entity, (monster, vitals, arms, can_fight), at, walker, mut target, movement) in
         &mut walkers
     {
+        if !can_fight || movement.remaining <= 0.0 {
+            commands.entity(entity).remove::<CombatMove>();
+            if *target != AgentTarget3d::None {
+                *target = AgentTarget3d::None;
+            }
+            continue;
+        }
         let (needs_move, heading) = match movement.goal {
             MoveGoal::Retreat(point) => (true, AgentTarget3d::Point(point)),
             MoveGoal::Party => {
@@ -76,24 +83,25 @@ pub fn steer_moves(
             MoveGoal::Attack(entity) => {
                 let needed = targets.get(entity).is_ok_and(
                     |(target, target_vitals, target_at, target_walker)| {
+                        if target_vitals.is_dead() {
+                            return false;
+                        }
                         let here =
                             crate::game::world::navigation::feet(at.translation(), Some(walker));
                         let there = crate::game::world::navigation::feet(
                             target_at.translation(),
                             target_walker,
                         );
-                        !target_vitals.is_dead()
-                            && !close::arrived(
-                                arms.longest().unwrap_or(crate::content::species::Reach::Touch),
-                                monster.gap(here, target, there),
-                            )
+                        !close::arrived(
+                            arms.longest().unwrap_or(crate::content::species::Reach::Touch),
+                            monster.gap(here, target, there),
+                        )
                     },
                 );
                 (needed, AgentTarget3d::Entity(entity))
             }
         };
-        let continues = can_fight && movement.remaining > 0.0 && needs_move;
-        let heading = if !continues {
+        let heading = if !needs_move {
             commands.entity(entity).remove::<CombatMove>();
             AgentTarget3d::None
         } else {

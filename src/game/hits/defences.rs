@@ -189,7 +189,7 @@ pub fn defend(
         && row.save.is_some()
         && let Some(condition) = affliction
     {
-        resisted = resistances.wards.contains(&condition);
+        resisted = resistances.wards.contains(condition);
     }
     if resisted { Defended::Resisted { saved } } else { Defended::Through(magnitude) }
 }
@@ -319,7 +319,7 @@ mod tests {
     /// even if no realm gave a save; one that allows no save is not.
     #[test]
     fn a_ward_resists_an_affliction_that_allows_a_save() {
-        let warded = Resistances { wards: vec![Condition::Poisoned], ..Default::default() };
+        let warded = Resistances { wards: Condition::Poisoned.into(), ..Default::default() };
         let allows = EffectSpec { save: Some(6), ..row(poison()) };
         assert_eq!(
             defended(&allows, 5, WEAK, (false, &warded, (&[], false)), 0),

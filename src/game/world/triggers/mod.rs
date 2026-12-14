@@ -174,7 +174,11 @@ pub struct DeviceNames(HashMap<String, Entity>);
 
 impl DeviceNames {
     pub fn named(&self, name: &str) -> Option<Entity> {
-        self.0.get(&name.to_ascii_lowercase()).copied()
+        if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            self.0.get(&name.to_ascii_lowercase()).copied()
+        } else {
+            self.0.get(name).copied()
+        }
     }
 }
 

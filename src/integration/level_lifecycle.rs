@@ -122,7 +122,7 @@ fn test_level(app: &mut App, collision: CollisionMesh) -> Level {
         monsters: vec![crab],
         ..default()
     });
-    Level { path: "levels/test/test.pvl".into(), definition: geometry, messages: None }
+    Level { path: "levels/test/test.pvl".into(), definition: geometry, messages: None, info: None }
 }
 
 /// A Human Fighter to found a new game's party.

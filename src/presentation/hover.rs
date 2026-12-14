@@ -157,10 +157,11 @@ pub fn show_tooltip(
         node.reborrow().map_unchanged(|node| &mut node.height).set_if_neq(desired.height);
         visible.set_if_neq(Visibility::Inherited);
         for child in children.iter() {
-            if let Ok(mut label) = labels.get_mut(child)
-                && label.value != value
-            {
-                label.value = value.clone();
+            if let Ok(mut label) = labels.get_mut(child) {
+                if label.value != value {
+                    label.value = value;
+                }
+                break;
             }
         }
     } else {

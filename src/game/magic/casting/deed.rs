@@ -70,18 +70,23 @@ pub fn cast(
     let refuse = |commands: &mut Commands, refusal| commands.trigger(Refused { caster, refusal });
 
     // Section 2: whether it may be cast.
-    if let Some(refusal) = means.refusal(caster, choice, spell, item_def) {
-        return refuse(&mut commands, refusal);
-    }
-    if spell.facts.working.is_some() {
+    let row = crate::game::hits::definitions::row(spell);
+    let context = means.context();
+    let maximum = match means.allowed(caster, choice, (spell, row.is_some()), context, item_def) {
+        Ok(maximum) => maximum,
+        Err(refusal) => return refuse(&mut commands, refusal),
+    };
+    if let Some(working) = spell.facts.working {
         let id = spell.id;
-        commands.queue(move |world: &mut World| super::utility(world, caster, choice, id));
+        let reach = spell.reach.metres();
+        commands.queue(move |world: &mut World| {
+            super::utility(world, caster, choice, (id, working, reach), maximum)
+        });
         return;
     }
     // In a fight a potion or food is taken by its user: it is at them.
     let by_user = item_def.is_some_and(|casts| {
-        matches!(casts.use_type, UseType::Potion | UseType::Food)
-            && means.context() == UseContext::Combat
+        matches!(casts.use_type, UseType::Potion | UseType::Food) && context == UseContext::Combat
     });
     let kind = if by_user { Targeting::Caster } else { spell.targeting };
     let aiming = kind.aiming();
@@ -114,7 +119,7 @@ pub fn cast(
     let Some(mut about) = about else { return refuse(&mut commands, Refusal::NoTarget) };
 
     // Section 3: its power.
-    let powered = match means.power(caster, choice, (spell, item_def), &mut rng) {
+    let powered = match means.power(caster, choice, (spell, item_def), (maximum, row), &mut rng) {
         Ok(powered) => powered,
         Err(bad) => return means.bad_performance(caster, bad, &mut commands),
     };
@@ -226,7 +231,7 @@ pub fn cast(
         }
         false => powered.strength,
     };
-    let Some(row) = crate::game::hits::definitions::row(spell) else {
+    let Some(row) = row else {
         spend(&mut commands);
         return;
     };
@@ -243,14 +248,22 @@ pub fn cast(
     });
     let strike = Strike::new(rows, strength, Some(caster));
     let practice = means.practice(caster, item_def, spell, power);
-    let owner_side = if owner == caster {
-        side
-    } else {
-        standings.get(owner).ok().map(|standing| standing.stance(&sides))
-    };
     let figure = |spell: &_| levels.get(owner).map_or(0, |owned| owned.for_spell(spell));
-    let against = Against::opposing(owner_side, backfired);
-    let bursts = Bursts::of(spell, strength, Some(owner), figure, against, &content);
+    let bursts = Bursts::of(
+        spell,
+        strength,
+        Some(owner),
+        figure,
+        || {
+            let owner_side = if owner == caster {
+                side
+            } else {
+                standings.get(owner).ok().map(|standing| standing.stance(&sides))
+            };
+            Against::opposing(owner_side, backfired)
+        },
+        &content,
+    );
     let turns = (spell.aimed_at_enemies() && !backfired).then_some(TurnsBack { from, aim });
     let mut deed = commands.spawn((
         LetGo,

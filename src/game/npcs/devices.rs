@@ -87,10 +87,11 @@ pub(super) fn enter(
     (story, factions): (Res<StoryFacts>, Res<Factions>),
     mut commands: Commands,
 ) {
-    if ready.read().count() == 0 {
+    if ready.is_empty() {
         return;
     }
-    let rows = LevelInfo::for_path(&level.path).and_then(|info| GATES.get(info.location));
+    ready.clear();
+    let rows = level.info.and_then(|info| GATES.get(info.location));
     for case in rows.into_iter().flat_map(|rows| &rows.enter) {
         if readings.answer(&case.when, None, &story, &factions) != 0 {
             commands.spawn(Due::now(case.then.clone()));
@@ -103,9 +104,9 @@ pub(super) fn enter(
 pub struct Gate(&'static [Case]);
 
 impl Gate {
-    pub(crate) fn for_device(path: &str, name: &str) -> Option<Self> {
-        let gates = GATES.get(LevelInfo::for_path(path)?.location)?;
-        Some(Self(gates.devices.get(&name.to_ascii_lowercase())?))
+    pub(crate) fn on_level(info: Option<&LevelInfo>) -> impl Fn(&str) -> Option<Self> {
+        let gates = info.and_then(|info| GATES.get(info.location));
+        move |name| Some(Self(gates?.devices.get(name)?))
     }
 
     /// Its first matching case decides what the device and story do.

@@ -248,13 +248,13 @@ pub(super) fn defenses(
             a[Attribute::Vitality],
             worn,
         );
-        let mut wards = Vec::new();
+        let mut wards = EnumSet::new();
         if traits.has(Trait::AndroidConditionImmunity) {
             use Condition::*;
             wards.extend([Afraid, Diseased, Irritated, Nauseated, Poisoned, Asleep]);
         }
         if traits.has(Trait::Fearless) {
-            wards.push(Condition::Afraid);
+            wards.insert(Condition::Afraid);
         }
         if traits.has(Trait::MentalConditionImmunity) {
             wards.extend([Condition::Insane, Condition::Turncoat]);

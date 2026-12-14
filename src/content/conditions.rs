@@ -1,6 +1,6 @@
 /// Retail's conditions, mildest first. Death is not one of them here: a
 /// member is dead exactly when their health is 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[derive(enumset::EnumSetType, Debug, PartialOrd, Ord, serde::Deserialize)]
 pub enum Condition {
     Drained,
     Diseased,

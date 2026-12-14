@@ -153,13 +153,14 @@ impl Means<'_, '_> {
     /// item still there, carried by the caster or pooled; casting a spell at
     /// some power, or played; one its user may set off; with a charge left;
     /// a spell the game resolves; at a moment it suits.
-    pub fn refusal(
+    pub(super) fn allowed(
         &self,
         caster: Entity,
         choice: MagicChoice,
-        spell: &SpellDefinition,
+        (spell, has_rules): (&SpellDefinition, bool),
+        context: UseContext,
         item: Option<&ItemDefinition>,
-    ) -> Option<Refusal> {
+    ) -> Result<Option<u32>, Refusal> {
         let source = choice.castable;
         let kind =
             self.monsters.get(caster).ok().and_then(|body| self.content.species.kind(body.species));
@@ -173,42 +174,42 @@ impl Means<'_, '_> {
             Source::Item(_) => true,
         };
         if !known {
-            return Some(Refusal::NoItem);
+            return Err(Refusal::NoItem);
         }
         let Ok((can_fight, member, conditions, skills)) = self.casters.get(caster) else {
-            return Some(Refusal::CannotAct);
+            return Err(Refusal::CannotAct);
         };
         let monster = matches!(source, Source::Monster(_));
         if !can_fight || (!monster && !member) {
-            return Some(Refusal::CannotAct);
+            return Err(Refusal::CannotAct);
         }
         let natural =
             kind.is_some_and(|kind| crate::game::magic::castable::keeps_alchemy(kind.kind));
         let silenced =
             silenced(spell, conditions, natural || (member && skills[Skill::Alchemy] > 0));
-        let context = self.context();
+        let mut maximum = None;
         match source {
             Source::Learned(_) => {
                 if silenced {
-                    return Some(Refusal::Silenced);
+                    return Err(Refusal::Silenced);
                 }
                 if choice.power == 0 {
-                    return Some(Refusal::CannotUse);
+                    return Err(Refusal::CannotUse);
                 }
-                if self.pools.get(caster).ok().is_none_or(|points| affordable(spell, points) == 0) {
-                    return Some(Refusal::NoSpellPoints);
+                let power = self.pools.get(caster).map_or(0, |points| affordable(spell, points));
+                if power == 0 {
+                    return Err(Refusal::NoSpellPoints);
                 }
+                maximum = Some(power);
             }
-            Source::Monster(_) if silenced => return Some(Refusal::Silenced),
+            Source::Monster(_) if silenced => return Err(Refusal::Silenced),
             Source::Item(entity) => {
-                if let Err(why) = self.item_refusal(caster, (entity, item), context, silenced) {
-                    return Some(why);
-                }
+                self.item_refusal(caster, (entity, item), context, silenced)?;
             }
             _ => {}
         }
-        if !resolvable(spell) {
-            Some(Refusal::Unsupported)
+        if !has_rules && spell.facts.working.is_none() {
+            Err(Refusal::Unsupported)
         } else if !monster
             && !may::suits(
                 spell,
@@ -220,9 +221,9 @@ impl Means<'_, '_> {
                 choice.repeats(spell),
             )
         {
-            Some(Refusal::WrongTime)
+            Err(Refusal::WrongTime)
         } else {
-            None
+            Ok(maximum)
         }
     }
 
@@ -277,6 +278,7 @@ impl Means<'_, '_> {
         caster: Entity,
         choice: MagicChoice,
         (spell, item_def): (&SpellDefinition, Option<&ItemDefinition>),
+        (maximum, row): (Option<u32>, Option<&crate::game::hits::definitions::SpellRow>),
         rng: &mut GameRng,
     ) -> Result<Powered, PlayedBadly> {
         let pace = self.pace();
@@ -303,9 +305,15 @@ impl Means<'_, '_> {
                     |failure| failure(power),
                 )
             };
-            let points = self.pools.get(caster).ok().filter(|_| learned);
-            let affordable = points
-                .map_or(crate::content::spells::MAX_POWER, |points| affordable(spell, points));
+            let affordable = maximum.unwrap_or_else(|| {
+                if learned {
+                    self.pools.get(caster).map_or(crate::content::spells::MAX_POWER, |points| {
+                        affordable(spell, points)
+                    })
+                } else {
+                    crate::content::spells::MAX_POWER
+                }
+            });
             // Only a member's roll is paced by the round (retail
             // `ScaleByCombatPace` takes a party slot).
             let member = self.casters.get(caster).is_ok_and(|(_, member, ..)| member);
@@ -325,7 +333,6 @@ impl Means<'_, '_> {
                         _ => None,
                     };
                     let victim = choice.aim.body().and_then(|aimed| self.victims.get(aimed).ok());
-                    let row = crate::game::hits::definitions::row(spell);
                     power::auto(
                         spell,
                         (row.and_then(|row| row.restores), row.map_or(&[], |row| &row.outlasts)),

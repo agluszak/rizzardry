@@ -10,7 +10,6 @@ use serde::Deserialize;
 use super::acts::{Ask, Invite};
 use super::say::carry_on;
 use super::{Dialogue, TranscriptLine};
-use crate::content::levels::LevelInfo;
 use crate::content::npcs::{DialogueScript, NpcDefinition, TopicCategory};
 use crate::game::npcs::access::{NpcActors, Scripts};
 use crate::game::npcs::story::StoryFacts;
@@ -130,7 +129,7 @@ pub(super) fn ask(
     let where_to = |name| {
         let region = actors
             .level()
-            .and_then(|(_, level)| LevelInfo::for_path(&level.path))
+            .and_then(|(_, level)| level.info)
             .map_or(0, |level| usize::from(level.band));
         Some(whereabouts(name, speaker, region).unwrap_or(NOWHERE))
     };

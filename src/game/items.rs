@@ -501,7 +501,7 @@ impl Items<'_, '_> {
     }
 
     pub fn definition(&self, item: Entity) -> Option<&ItemDefinition> {
-        self.catalog.as_ref()?.items.get(self.id(item)?)
+        self.definition_for(self.id(item)?)
     }
 
     pub fn obscurity(&self, item: Entity) -> Option<u8> {
@@ -534,9 +534,18 @@ impl Items<'_, '_> {
         self.items.get(item).map_or(0, |(_, count, ..)| u32::from(Count::units(count)))
     }
 
+    pub(crate) fn id_and_units(&self, item: Entity) -> Option<(ItemId, u32)> {
+        let (&Item(id), count, ..) = self.items.get(item).ok()?;
+        Some((id, u32::from(Count::units(count))))
+    }
+
     pub(crate) fn units_of(&self, item: Entity, id: ItemId) -> Option<u32> {
-        let (&Item(actual), count, ..) = self.items.get(item).ok()?;
-        (actual == id).then(|| u32::from(Count::units(count)))
+        let (actual, units) = self.id_and_units(item)?;
+        (actual == id).then_some(units)
+    }
+
+    pub(crate) fn definition_for(&self, id: ItemId) -> Option<&ItemDefinition> {
+        self.catalog.as_ref()?.items.get(id)
     }
 
     /// What an item weighs, all of it.

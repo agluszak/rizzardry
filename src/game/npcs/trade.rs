@@ -48,12 +48,13 @@ pub fn shelves<'a>(held: &'a Items, merchant: Entity) -> Vec<(Entity, &'a ItemDe
     let mut positions = std::collections::HashMap::new();
     let mut shelves = Vec::new();
     for &item in held.stowed(merchant) {
-        let Some(definition) = held.definition(item) else { continue };
+        let Some((id, units)) = held.id_and_units(item) else { continue };
+        let Some(definition) = held.definition_for(id) else { continue };
         let row = *positions.entry(Shelf::of(item, definition)).or_insert_with(|| {
             shelves.push((item, definition, 0));
             shelves.len() - 1
         });
-        shelves[row].2 += held.units(item);
+        shelves[row].2 += units;
     }
     shelves
 }
@@ -394,9 +395,6 @@ fn maintain(
     mut rng: ResMut<GameRng>,
     mut commands: Commands,
 ) -> Result {
-    let average = crate::game::party::average_level(
-        roster.iter().map(|m| members.get(m).expect("a member")).map(Calling::level),
-    );
     let items = &content.items;
     {
         let merchant = visit.merchant;
@@ -410,29 +408,43 @@ fn maintain(
                 commands.entity(delivery).despawn();
             }
         }
+        let restock = clock.ms - stock.restocked > DAY_MS / 2;
+        let turn_over = clock.ms - stock.maintained >= DAY_MS;
+        if !restock && !turn_over {
+            return Ok(());
+        }
+        let average = crate::game::party::average_level(
+            roster.iter().map(|m| members.get(m).expect("a member")).map(Calling::level),
+        );
         let d = &content.npcs[id.0];
+        let protected = turn_over.then(|| {
+            d.stock
+                .iter()
+                .filter(|r| r.persistent)
+                .map(|r| r.item)
+                .collect::<bevy::platform::collections::HashSet<_>>()
+        });
         let mut have = bevy::platform::collections::HashMap::<ItemId, u32>::default();
-        for &e in held.stowed(merchant) {
-            if let Some(id) = held.id(e) {
-                *have.entry(id).or_default() += held.units(e);
+        let mut turnover_items = Vec::new();
+        for &entity in held.stowed(merchant) {
+            let Some((id, units)) = held.id_and_units(entity) else { continue };
+            *have.entry(id).or_default() += units;
+            if let Some(protected) = &protected {
+                let item = &items[id];
+                if !item.crucial && !item.merchant_cannot_sell && !protected.contains(&id) {
+                    turnover_items.push((entity, item));
+                }
             }
         }
         let count = |id| have.get(&id).copied().unwrap_or_default();
-        if clock.ms - stock.restocked > DAY_MS / 2 {
+        if restock {
             replenish(&mut commands, merchant, d, items, (average, true, false), count, &mut rng);
             stock.restocked = clock.ms;
         }
-        if clock.ms - stock.maintained >= DAY_MS {
+        if turn_over {
             let mut shortened = bevy::platform::collections::HashSet::<ItemId>::default();
-            for &e in held.stowed(merchant) {
-                let Some(id) = held.id(e) else { continue };
-                let item = &items[id];
-                if item.crucial
-                    || item.merchant_cannot_sell
-                    || d.stock.iter().any(|r| r.persistent && r.item == id)
-                {
-                    continue;
-                }
+            for (e, item) in turnover_items {
+                let id = item.id;
                 if item.quantity == QuantityKind::Stack {
                     if item.class == EquipClass::Ammunition || shortened.insert(id) {
                         commands.trigger(Lose { item: e, amount: 1 });

@@ -141,7 +141,8 @@ pub fn request_skies(
     assets: Res<AssetServer>,
 ) -> Result {
     let level = levels.get(add.entity)?;
-    let sky = crate::content::levels::LevelInfo::for_path(&level.path)
+    let sky = level
+        .info
         .and_then(crate::content::levels::LevelInfo::sky_path)
         .map(|path| assets.load(crate::content::paths::retail(&path)));
     if let Some(sky) = sky {

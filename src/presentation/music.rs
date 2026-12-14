@@ -8,7 +8,6 @@ use bevy::asset::LoadState;
 use bevy::audio::{AudioSink, AudioSinkPlayback, PlaybackSettings, Volume};
 use bevy::prelude::*;
 
-use crate::content::levels::LevelInfo;
 use crate::content::music::Playlist;
 use crate::game::camp::Camp;
 use crate::game::world::level::InPlay;
@@ -23,11 +22,20 @@ const FADE_IN_SECONDS: f32 = 5.0;
 const FALLBACK: &str = "retail://data/music/adventure.mpl";
 const CAMPING: &str = "retail://data/music/camping.mpl";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MusicFor {
+    Level(&'static str),
+    Adventure,
+    Camping,
+    Credits,
+    Defeat,
+}
+
 #[derive(Resource, Debug, Default)]
 pub struct Music {
     /// The playlist wanted (the level's or camping's), and the one loaded
     /// for it, which is the fallback when a level has none.
-    wanted: Option<String>,
+    wanted: Option<MusicFor>,
     playlist: Option<Handle<Playlist>>,
     /// A silence between songs, while it lasts.
     silence: Option<Timer>,
@@ -58,17 +66,22 @@ pub fn play_music(
     // or the party fell.
     let wanted = if let Some(Ended(ending)) = ended.as_deref() {
         let lost = matches!(ending, Ending::Blowout | Ending::Fallen);
-        let list = if lost { "combatlose" } else { "endcredit" };
-        format!("retail://data/music/{list}.mpl")
+        if lost { MusicFor::Defeat } else { MusicFor::Credits }
     } else if camp.is_some() {
-        CAMPING.to_owned()
+        MusicFor::Camping
     } else {
-        LevelInfo::for_path(&level.path).map_or(FALLBACK.to_owned(), |info| {
-            format!("retail://data/music/{}.mpl", info.file.to_lowercase())
-        })
+        level.info.map_or(MusicFor::Adventure, |info| MusicFor::Level(info.file))
     };
-    if music.wanted.as_ref() != Some(&wanted) {
-        music.playlist = Some(assets.load(&wanted));
+    if music.wanted != Some(wanted) {
+        music.playlist = Some(match wanted {
+            MusicFor::Level(file) => {
+                assets.load(format!("retail://data/music/{}.mpl", file.to_lowercase()))
+            }
+            MusicFor::Adventure => assets.load(FALLBACK),
+            MusicFor::Camping => assets.load(CAMPING),
+            MusicFor::Credits => assets.load("retail://data/music/endcredit.mpl"),
+            MusicFor::Defeat => assets.load("retail://data/music/combatlose.mpl"),
+        });
         music.wanted = Some(wanted);
         for (song, ..) in &songs {
             commands.entity(song).despawn();
@@ -77,12 +90,12 @@ pub fn play_music(
         music.played = false;
         return;
     }
-    let Some(handle) = music.playlist.clone() else { return };
-    if matches!(assets.load_state(&handle), LoadState::Failed(_)) {
+    let Some(handle) = music.playlist.as_ref() else { return };
+    if matches!(assets.load_state(handle), LoadState::Failed(_)) {
         music.playlist = Some(assets.load(FALLBACK));
         return;
     }
-    let Some(playlist) = playlists.get(&handle) else { return };
+    let Some(playlist) = playlists.get(handle) else { return };
     if let Some((_, mut song, sink)) = songs.iter_mut().next() {
         song.fade_in.tick(time.delta());
         if let Some(mut sink) = sink {
@@ -108,11 +121,7 @@ pub fn play_music(
         return;
     }
     // Weighted, unless any song has no weight: then all alike.
-    let weighted = playlist.songs.iter().all(|(_, w)| w.is_some());
-    let Ok((file, _)) = playlist
-        .songs
-        .choose_weighted(&mut rng.0, |(_, w)| if weighted { w.unwrap_or(1) } else { 1 })
-    else {
+    let Ok((file, _)) = playlist.songs.choose_weighted(&mut rng.0, |(_, w)| *w) else {
         return;
     };
     info!("music: {file}");

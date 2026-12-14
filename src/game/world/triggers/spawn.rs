@@ -18,7 +18,7 @@ pub fn spawn_devices(
     level: Entity,
     geometry: &LevelDefinition,
     tables: &LootTables,
-    path: &str,
+    info: Option<&'static crate::content::levels::LevelInfo>,
     speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
 ) {
     super::super::particles::spawn_emitters(commands, level, geometry);
@@ -38,14 +38,10 @@ pub fn spawn_devices(
         .iter()
         .map(|prop| prop.map_or_else(|| commands.spawn(LevelOwned(level)).id(), |(prop, _)| prop))
         .collect();
-    let names = DeviceNames(
-        geometry
-            .triggers
-            .iter()
-            .zip(&devices)
-            .map(|(definition, &device)| (definition.name.to_ascii_lowercase(), device))
-            .collect(),
-    );
+    let normalized: Vec<_> =
+        geometry.triggers.iter().map(|trigger| trigger.name.to_ascii_lowercase()).collect();
+    let names = DeviceNames(normalized.iter().cloned().zip(devices.iter().copied()).collect());
+    let gate = crate::game::npcs::devices::Gate::on_level(info);
     let mut state = LevelState { camera_sway: geometry.camera_sway, ..default() };
     for (index, definition) in geometry.triggers.iter().enumerate() {
         let mut device = commands.entity(devices[index]);
@@ -53,8 +49,9 @@ pub fn spawn_devices(
         if let Some(speaker) = speaker(index) {
             device.insert(speaker);
         }
-        if names.named(&definition.name) == Some(device.id())
-            && let Some(gate) = crate::game::npcs::devices::Gate::for_device(path, &definition.name)
+        let name = &normalized[index];
+        if names.0.get(name) == Some(&device.id())
+            && let Some(gate) = gate(name)
         {
             device.insert(gate);
         }
@@ -70,14 +67,20 @@ pub fn spawn_devices(
             .chain(definition.alternate.iter())
             .chain(definition.fallback.iter())
             .map(|chosen| &chosen.action);
-        let has = |wanted: fn(&TriggerAction) -> bool| actions.clone().any(wanted);
-        if definition.door.is_some()
-            || has(|a| matches!(a, TriggerAction::OpenDoor | TriggerAction::ToggleDoor))
-        {
+        let (mut door, mut dial, mut fountain) = (definition.door.is_some(), false, false);
+        for action in actions {
+            match action {
+                TriggerAction::OpenDoor | TriggerAction::ToggleDoor => door = true,
+                TriggerAction::Dial => dial = true,
+                TriggerAction::Fountain(_) => fountain = true,
+                _ => {}
+            }
+        }
+        if door {
             let locked = definition.door.is_some_and(|d| d.locked);
             device.insert(DoorState { open: false, locked });
         }
-        if has(|a| matches!(a, TriggerAction::Dial)) {
+        if dial {
             let variable = definition.state_change.as_ref().map(|(name, _)| name);
             // A dial's slots each have a variable of their own, the first
             // set.
@@ -89,7 +92,7 @@ pub fn spawn_devices(
             }
             device.insert(DialState::default());
         }
-        if has(|a| matches!(a, TriggerAction::Fountain(_))) {
+        if fountain {
             device.insert(Supply::default());
         }
         if let Some(name) = &definition.loot_table {

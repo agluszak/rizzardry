@@ -190,9 +190,11 @@ pub fn health_known(
     } else {
         mythology
     };
-    let current = if knowledge >= 10 { health.current.to_string() } else { "?".to_owned() };
-    let most = if knowledge > 4 { health.max.to_string() } else { "?".to_owned() };
-    format!("{current}/{most}")
+    match knowledge {
+        0..=4 => "?/?".to_owned(),
+        5..=9 => format!("?/{}", health.max),
+        _ => format!("{}/{}", health.current, health.max),
+    }
 }
 
 /// The same recognition operation is used by clock ticks and battle boundaries.
@@ -259,7 +261,9 @@ impl GroupRecognition<'_, '_> {
         // maintained by Bevy, without rebuilding a second population map.
         let mut order: Vec<_> = groups
             .iter()
-            .filter(|(_, _, _, owner)| owner.0 == level)
+            .filter(|(_, group, membership, owner)| {
+                owner.0 == level && membership.is_some() && !(group.identified && group.counted)
+            })
             .map(|(entity, group, _, _)| (group.authored, entity))
             .collect();
         order.sort_unstable_by_key(|&(authored, entity)| (authored.is_none(), authored, entity));

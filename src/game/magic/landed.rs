@@ -57,7 +57,7 @@ impl Bursts {
         strength: Strength,
         owner: Option<Entity>,
         figure: impl Fn(&SpellDefinition) -> i32,
-        against: Against,
+        against: impl FnOnce() -> Against,
         content: &Catalogs,
     ) -> Option<Self> {
         let into = crate::game::hits::definitions::row(spell)?.bursts_into?;
@@ -66,7 +66,7 @@ impl Bursts {
         let radius = reach::blast_radius(burst, strength.power);
         let strength = super::power::strength(figure(burst), strength.power, strength.boost, burst);
         let strike = Strike::new(Rows::Spell(burst.id), strength, owner);
-        Some(Self { strike, radius, against })
+        Some(Self { strike, radius, against: against() })
     }
 }
 
@@ -193,6 +193,11 @@ pub(super) fn finish_cast(
     }
     let Some(choice) = follow.repeat else { return };
     let Some(spell) = learned.spell(choice.castable) else { return };
+    if !vitals.get(caster).is_ok_and(|(vitals, pool)| {
+        pool.is_some_and(|pool| super::casting::goes_again((vitals.stamina.current, pool), spell))
+    }) {
+        return;
+    }
     let stamina = row(spell).is_some_and(|row| row.watches_stamina);
     let short = |victim: Entity| {
         vitals.get(victim).is_ok_and(|(vitals, _)| {
@@ -200,13 +205,7 @@ pub(super) fn finish_cast(
             !vitals.is_dead() && pool.missing() > 0
         })
     };
-    if deed.aimed_at().any(short)
-        && vitals.get(caster).is_ok_and(|(vitals, pool)| {
-            pool.is_some_and(|pool| {
-                super::casting::goes_again((vitals.stamina.current, pool), spell)
-            })
-        })
-    {
+    if deed.aimed_at().any(short) {
         requests.write(MagicRequest { caster, choice });
     }
 }
@@ -239,9 +238,8 @@ pub(super) fn follow_spell(
             instant(&mut commands, bursts.strike, taken);
         }
     }
-    let (Some(turns), Some(spell)) =
-        (turns, made.strike.rows.spell().and_then(|id| content.spells.get(id)))
-    else {
+    let Some(turns) = turns else { return };
+    let Some(spell) = made.strike.rows.spell().and_then(|id| content.spells.get(id)) else {
         return;
     };
     let alive = |body: Entity| vitals.get(body).is_ok_and(|(v, never)| !never && !v.is_dead());
@@ -259,33 +257,33 @@ pub(super) fn follow_spell(
     let power = strength.power.min(eye);
     let &TurnsBack { from: set_out, aim } = turns;
     let owner = made.strike.by.expect("reflection has an original caster");
-    let first = reaching.party().find(|&member| fighters.contains(member)).unwrap_or(owner);
-    let party_place = reaching.party().next().map(|m| reaching.place(m));
-    let party_eye = party_place.map_or(set_out, |p| p.eye);
-    let eye_of = |body: Entity| match vitals.contains(body) {
+    let mut at_party = None;
+    let mut party_place =
+        || *at_party.get_or_insert_with(|| reaching.party().next().map(|m| reaching.place(m)));
+    let mut eye_of = |body: Entity| match vitals.contains(body) {
         true => reaching.place(body).eye,
-        false => party_eye,
+        false => party_place().map_or(set_out, |p| p.eye),
     };
     // Whom it comes from (whose level it is as strong as), and where from.
-    let from_body = |lead: Entity| (lead, eye_of(lead));
+    let mut from_body = |lead: Entity| (lead, eye_of(lead));
     let returns = spell.targeting.aiming().returns;
     let (source, from) = match (returns, aim) {
         (Returns::Blast | Returns::Cone, Aim::Point(spot)) => (owner, spot),
         (Returns::Blast | Returns::Cone | Returns::Reached, _) => (owner, set_out),
         (Returns::Group, Aim::Body(aimed)) => from_body(reaching.leader(aimed)),
         (_, Aim::Body(aimed)) => from_body(aimed),
-        _ => (first, party_eye),
+        _ => (
+            reaching.party().find(|&member| fighters.contains(member)).unwrap_or(owner),
+            party_place().map_or(set_out, |p| p.eye),
+        ),
     };
-    // It falls on its owner's own side.
-    let against = Against::opposing(standings.get(owner).ok().map(|s| s.stance(&sides)), true);
     let area = match returns {
         Returns::Owner | Returns::NoOne => None,
         Returns::Group => Some(Area::Group(owner)),
         Returns::Blast => {
-            let party = party_place.map_or(set_out, |p| p.feet);
             let centre = match vitals.contains(owner) {
                 true => reaching.place(owner).feet,
-                false => party,
+                false => party_place().map_or(set_out, |p| p.feet),
             };
             let radius = reach::blast_radius(spell, power);
             Some(Area::Blast { spot: centre, sight_from: Some(set_out), radius })
@@ -301,7 +299,11 @@ pub(super) fn follow_spell(
     let victims = if returns == Returns::Owner {
         vec![owner]
     } else {
-        area.map_or_else(Vec::new, |area| reaching.takes(area, None, against))
+        area.map_or_else(Vec::new, |area| {
+            let against =
+                Against::opposing(standings.get(owner).ok().map(|s| s.stance(&sides)), true);
+            reaching.takes(area, None, against)
+        })
     };
     let figure =
         |spell: &SpellDefinition| levels.get(source).map_or(0, |level| level.for_spell(spell));
@@ -311,9 +313,17 @@ pub(super) fn follow_spell(
     let flights = victims
         .into_iter()
         .map(|victim| (victim, flies.then(|| flight(from, reaching.place(victim).eye))));
-    let side = standings.get(source).ok().map(|s| s.stance(&sides));
-    let bursts =
-        Bursts::of(spell, strength, Some(source), figure, Against::opposing(side, false), &content);
+    let bursts = Bursts::of(
+        spell,
+        strength,
+        Some(source),
+        figure,
+        || {
+            let side = standings.get(source).ok().map(|s| s.stance(&sides));
+            Against::opposing(side, false)
+        },
+        &content,
+    );
     let mut back = commands.spawn((LetGo, Reflected));
     if let Some(bursts) = bursts {
         back.insert(bursts);

@@ -274,15 +274,14 @@ fn judge_victory(
     let (mut battle, round, spoils, mut pause, combatants) = fights.get_mut(fight)?;
     // A fight nobody is in is not judged.
     let Some(combatants) = combatants else { return Ok(false) };
-    let living: Vec<Entity> =
-        roster.iter().filter(|&m| members.get(m).is_ok_and(|(_, v)| !v.is_dead())).collect();
-    if living.is_empty() {
+    let living = || roster.iter().filter(|&m| members.get(m).is_ok_and(|(_, v)| !v.is_dead()));
+    let mut party_place = None;
+    if living().next().is_none() {
         return Ok(false);
     }
     pause.0 = Timer::from_seconds(ROUND_SECONDS, TimerMode::Once);
     let mut active = round.attacked;
     let mut hostiles_left = false;
-    let party = roster.first().map(|&member| places.of(member));
     for &entity in combatants.entities() {
         let Ok((arms, vitals, standing, walker)) = monsters.get(entity) else { continue };
         if vitals.is_dead() {
@@ -293,7 +292,10 @@ fn judge_victory(
             && monster::close::needs_approach(
                 true,
                 arms.longest().unwrap_or(crate::content::species::Reach::Touch),
-                party.as_ref().map_or(f32::INFINITY, |party| places.of(entity).gap(party)),
+                party_place
+                    .get_or_insert_with(|| roster.first().map(|&member| places.of(member)))
+                    .as_ref()
+                    .map_or(f32::INFINITY, |party| places.of(entity).gap(party)),
             );
         hostiles_left |= !hostiles_left
             && !leaving.contains(&entity)
@@ -306,6 +308,7 @@ fn judge_victory(
     if hostiles_left && battle.passive_rounds < PASSIVE_ROUNDS {
         return Ok(false);
     }
+    let living: Vec<_> = living().collect();
     let each = spoils.experience / living.len() as u32;
     if each > 0 {
         for &member in &living {

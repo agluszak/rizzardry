@@ -127,13 +127,9 @@ pub(super) fn utility(
     world: &mut World,
     caster: Entity,
     choice: MagicChoice,
-    spell: SpellId,
+    (spell, working, reach): (SpellId, Working, f32),
+    maximum: Option<u32>,
 ) -> Result {
-    let Some(definition) = world.resource::<crate::game::data::Catalogs>().spells.get(spell) else {
-        return Ok(());
-    };
-    let Some(working) = definition.facts.working else { return Ok(()) };
-    let reach = definition.reach.metres();
     use super::{dialogue, pointcasts, portals, utilities};
     use crate::game::world::interaction;
 
@@ -149,7 +145,7 @@ pub(super) fn utility(
                 }
             };
             let Some(($report, $strength)) =
-                world.run_system_cached_with(work, (caster, choice, spell))?
+                world.run_system_cached_with(work, (caster, choice, spell, maximum))?
             else {
                 return Ok(());
             };
@@ -208,7 +204,7 @@ pub(super) fn utility(
 /// 7): its power, the roll, whatever came of it paid for and practised;
 /// then its working does what it is for, whatever the roll.
 fn work(
-    In((caster, choice, spell)): In<(Entity, MagicChoice, SpellId)>,
+    In((caster, choice, spell, maximum)): In<(Entity, MagicChoice, SpellId, Option<u32>)>,
     means: means::Means,
     content: Res<crate::game::data::Catalogs>,
     underwater: Option<
@@ -219,7 +215,13 @@ fn work(
 ) -> Option<(Report, Strength)> {
     let spell = content.spells.get(spell)?;
     let item = means.item(choice.castable);
-    let powered = match means.power(caster, choice, (spell, item), &mut rng) {
+    let powered = match means.power(
+        caster,
+        choice,
+        (spell, item),
+        (maximum, crate::game::hits::definitions::row(spell)),
+        &mut rng,
+    ) {
         Ok(powered) => powered,
         Err(bad) => {
             means.bad_performance(caster, bad, &mut commands);

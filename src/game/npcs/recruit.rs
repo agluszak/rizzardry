@@ -136,22 +136,24 @@ impl Recruiter<'_, '_> {
         let (mut occupied, mut sum, mut count) = (0, 0, 0);
         for (calling, awake, companion) in members.iter_many(roster.iter()).matched() {
             occupied += companion as u32;
+            if occupied >= 2 {
+                return Err(JoinRefusal::NoRoom);
+            }
             if awake {
                 sum += u32::from(calling.level());
                 count += 1;
             }
         }
-        if occupied >= 2 {
-            return Err(JoinRefusal::NoRoom);
-        }
         let d = &content.npcs[id.0];
-        let region = crate::content::levels::LevelInfo::for_path(&level.path).map_or(0, |l| l.band);
+        let region = level.info.map_or(0, |l| l.band);
+        if d.posts.contains(&region) || sum / count.max(1) < u32::from(d.min_party_level) {
+            return Err(JoinRefusal::Declines);
+        }
         let waiting = d.joins_when.is_some_and(|(fact, set)| {
             !super::story::fact_named(story, &content.facts, fact)
                 .is_ok_and(|value| (value != 0) == set)
         });
-        if d.posts.contains(&region) || waiting || sum / count.max(1) < u32::from(d.min_party_level)
-        {
+        if waiting {
             return Err(JoinRefusal::Declines);
         }
         // The body they stood in the level as hands what ails it to the

@@ -112,6 +112,7 @@ mod tests {
                     path: "not-an-asset".into(),
                     definition: Handle::default(),
                     messages: None,
+                    info: None,
                 },
                 SetAside { at_ms: 0 },
                 bevy::ecs::entity_disabling::Disabled,

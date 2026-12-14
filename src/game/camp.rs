@@ -130,7 +130,8 @@ pub fn request_camp(
     party: Option<Single<&LinearVelocity, With<PartyBody>>>,
     mut news: MessageWriter<CampNews>,
 ) {
-    let asked = button.read().count() > 0;
+    let asked = !button.is_empty();
+    button.clear();
     if !asked || !freedom.free() {
         return;
     }

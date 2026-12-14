@@ -37,6 +37,7 @@ pub struct Level {
     /// The retail path of its `.pvl`, which identifies it.
     pub path: String,
     pub definition: Handle<LevelDefinition>,
+    pub(crate) info: Option<&'static LevelInfo>,
     /// The messages its triggers show.
     pub messages: Option<Handle<TextTable>>,
 }
@@ -47,9 +48,10 @@ impl Level {
         Self::load_known(path, LevelInfo::for_path(path), assets)
     }
 
-    fn load_known(path: &str, info: Option<&LevelInfo>, assets: &AssetServer) -> Self {
+    fn load_known(path: &str, info: Option<&'static LevelInfo>, assets: &AssetServer) -> Self {
         Level {
             path: path.to_owned(),
+            info,
             definition: assets.load(crate::content::paths::retail(path)),
             messages: info
                 .map(|info| assets.load(crate::content::paths::level_messages(info.folder))),
@@ -61,7 +63,7 @@ impl Level {
 #[cfg(test)]
 impl Level {
     pub fn test(definition: Handle<LevelDefinition>) -> impl Bundle {
-        (Level { path: "test".into(), definition, messages: None }, InPlay)
+        (Level { path: "test".into(), definition, messages: None, info: None }, InPlay)
     }
 }
 
@@ -324,7 +326,7 @@ pub fn resume_physics_after_entry(
     mut time: ResMut<Time<Physics>>,
 ) {
     // The entry going away still counts while it is removed.
-    if entering.iter().count() <= 1 {
+    if entering.iter().nth(1).is_none() {
         time.unpause();
     }
 }
@@ -341,10 +343,10 @@ fn build_world(
     root: Entity,
     geometry: &LevelDefinition,
     tables: &LootTables,
-    path: &str,
+    info: Option<&'static LevelInfo>,
     speaker: impl Fn(usize) -> Option<crate::game::npcs::NpcSpeaker>,
 ) {
-    spawn_devices(commands, root, geometry, tables, path, speaker);
+    spawn_devices(commands, root, geometry, tables, info, speaker);
     let collider = super::props::trimesh(&geometry.collision, TrimeshFlags::FIX_INTERNAL_EDGES)
         .expect("a level's collision builds");
     commands.entity(root).insert((
@@ -448,7 +450,7 @@ pub fn activate_level(
             &mut rng,
         );
         let speakers = destination.speakers.take().expect("prepared");
-        build_world(&mut commands, root, geometry, &catalogs.loot, &level.path, |index| {
+        build_world(&mut commands, root, geometry, &catalogs.loot, level.info, |index| {
             npcs.speaker(speakers.devices.get(&index)?, &placed)
         });
         placement.place(&mut commands, party, geometry, &destination.start);

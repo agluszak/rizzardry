@@ -126,7 +126,7 @@ pub struct Resistances {
     pub realms: EnumMap<Realm, i32>,
     /// The conditions it shrugs off whenever a save against them is allowed
     /// (a member's traits: an Android's, the Fearless, a Psionic's mind).
-    pub wards: Vec<Condition>,
+    pub wards: enumset::EnumSet<Condition>,
 }
 
 /// The conditions an actor cannot suffer at all (retail
