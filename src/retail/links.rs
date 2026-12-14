@@ -36,7 +36,7 @@ pub fn level_entrances(sections: &LevelSections) -> Vec<Entrance> {
 
 /// Resolve local named positions before trigger placements or level entrances.
 /// Both ordinary and random teleports use this rule; loading never draws RNG.
-fn arrival(sections: &LevelSections, name: &str, ask: bool) -> Option<Arrival> {
+pub(super) fn arrival(sections: &LevelSections, name: &str, ask: bool) -> Option<Arrival> {
     let place = sections
         .positions
         .iter()
@@ -84,10 +84,11 @@ pub fn level_links(sections: &LevelSections) -> Vec<LevelLink> {
         match item.initial_action {
             action::TELEPORT | action::RANDOM_TELEPORT => {
                 let Some(from) = item.placement else { continue };
+                let from = feet(from.position);
                 for destination in item.recipients().filter_map(|name| positioned.get(name)) {
                     links.push(LevelLink {
                         kind: LinkKind::Teleport,
-                        from: feet(from.position),
+                        from,
                         to: feet(destination.position),
                     });
                 }

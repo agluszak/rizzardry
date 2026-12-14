@@ -11,7 +11,9 @@ fn invalid(text: &str) -> LoadError {
     LoadError::Invalid(format!("invalid NPC content: {text}"))
 }
 fn wide(bytes: &[u8]) -> Result<String, LoadError> {
-    String::from_utf16(&utf16_units(bytes)).map_err(|_| invalid("invalid UTF-16"))
+    char::decode_utf16(utf16_units(bytes))
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid("invalid UTF-16"))
 }
 /// The regions an NPC's service flags name, one bit a region (retail's
 /// table of them in `CanNpcJoinParty`).
@@ -165,11 +167,14 @@ fn npc_character(r: &[u8]) -> Result<NpcCharacter, LoadError> {
         wanted,
     })
 }
-fn narrow(b: &mut Bytes) -> Result<String, LoadError> {
+fn narrow<'a>(b: &mut Bytes<'a>) -> Result<&'a str, LoadError> {
     let n = b.u16()? as usize;
     // NSF narrow strings in the shipped English corpus are ASCII.
-    let raw = b.take(n)?;
-    String::from_utf8(raw.to_vec()).map_err(|_| invalid("non-UTF8 NSF keyword"))
+    std::str::from_utf8(b.take(n)?).map_err(|_| invalid("non-UTF8 NSF keyword"))
+}
+
+fn keywords(subs: Vec<(i32, Option<String>)>) -> Result<Vec<String>, LoadError> {
+    subs.into_iter().map(|(_, text)| text.ok_or_else(|| invalid("missing keyword"))).collect()
 }
 fn operation(
     kind: u8,
@@ -177,16 +182,8 @@ fn operation(
     subs: Vec<(i32, Option<String>)>,
 ) -> Result<DialogueOp, LoadError> {
     let id = |v| u16::try_from(v).map_err(|_| invalid("negative/out-of-range reference"));
-    let words = || {
-        subs.iter()
-            .map(|(_, s)| s.clone().ok_or_else(|| invalid("missing keyword")))
-            .collect::<Result<Vec<_>, _>>()
-    };
     let named = || {
-        subs.first()
-            .and_then(|(_, text)| text.as_deref()?.get(4..))
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
+        subs.first().and_then(|(_, text)| text.as_deref()?.get(4..)).filter(|name| !name.is_empty())
     };
     // Retail's response chooser (`RunNpcScriptLine`, `SelectNpcQuoteResponse`):
     // mode 2 picks at random up to the bound; otherwise a bound of 4 hands
@@ -200,24 +197,24 @@ fn operation(
             (2, _) => Err(invalid("empty random response range")),
             (_, 4) => {
                 let npc = named().ok_or_else(|| invalid("speaker change without a speaker"))?;
-                Ok(Response::Speaker { npc, quote: id(args[0])? })
+                Ok(Response::Speaker { npc: npc.to_owned(), quote: id(args[0])? })
             }
             _ => Ok(Response::Fixed(id(args[0])?)),
         }
     };
     let unsupported =
-        || DialogueOp::Unsupported { opcode: kind, operands: args, subentries: subs.clone() };
+        |subs| DialogueOp::Unsupported { opcode: kind, operands: args, subentries: subs };
     Ok(match kind {
         1 => DialogueOp::Parent(id(args[0])?),
         2 => match response() {
             Ok(r) => DialogueOp::Next(r),
-            Err(_) => unsupported(),
+            Err(_) => unsupported(subs),
         },
         3 => {
             // A speaker change names its speaker before the fact pairs.
             let pairs = &subs[usize::from(args[1] != 2 && args[2] == 4).min(subs.len())..];
             if !pairs.len().is_multiple_of(2) {
-                return Ok(unsupported());
+                return Ok(unsupported(subs));
             }
             let facts = pairs
                 .as_chunks::<2>()
@@ -232,13 +229,13 @@ fn operation(
                 .collect::<Result<_, LoadError>>()?;
             match response() {
                 Ok(response) => DialogueOp::Conditional { facts, response },
-                Err(_) => unsupported(),
+                Err(_) => unsupported(subs),
             }
         }
-        4 => DialogueOp::Keywords(words()?),
-        5 => DialogueOp::Options(words()?.into()),
+        4 => DialogueOp::Keywords(keywords(subs)?),
+        5 => DialogueOp::Options(keywords(subs)?.into()),
         6 if (1..=3).contains(&args[2]) => {
-            DialogueOp::Reply { response: id(args[0])?, role: args[2], words: words()? }
+            DialogueOp::Reply { response: id(args[0])?, role: args[2], words: keywords(subs)? }
         }
         7 => DialogueOp::SetFact(
             FactId(id(args[0])?),
@@ -249,38 +246,48 @@ fn operation(
             Ok(item) if kind == 9 => DialogueOp::Give(Gift::Item(item)),
             Ok(item) if kind == 10 => DialogueOp::Give(Gift::Take(item)),
             Ok(item) => DialogueOp::ItemQuote { item, keeps: kind == 11 },
-            Err(_) => unsupported(),
+            Err(_) => unsupported(subs),
         },
         // Retail names the other NPC by its sub-entry past a four-character
         // prefix (`ProcessNpcQuoteEntry`, `RunNpcScriptLine`).
-        13 | 21 if named().is_some() => {
-            let npc = named().unwrap();
-            if kind == 13 {
-                DialogueOp::LeaveParty { npc: Some(npc) }
+        13 | 21 => {
+            if let Some(npc) = named() {
+                let npc = npc.to_owned();
+                if kind == 13 {
+                    DialogueOp::LeaveParty { npc: Some(npc) }
+                } else {
+                    // `ApplyNpcInteraction` passes the operand as a signed char.
+                    DialogueOp::AdjustDisposition { npc, delta: args[0] as i8 }
+                }
             } else {
-                // `ApplyNpcInteraction` passes the operand as a signed char.
-                DialogueOp::AdjustDisposition { npc, delta: args[0] as i8 }
+                unsupported(subs)
             }
         }
         12 if args[2] == 4 => DialogueOp::MonsterScriptLabel(None),
-        12 => DialogueOp::MonsterScriptLabel(Some(
-            words()?
-                .into_iter()
+        12 => {
+            let mut labels =
+                subs.into_iter().map(|(_, value)| value.ok_or_else(|| invalid("missing keyword")));
+            let label = labels
                 .next()
-                .ok_or_else(|| invalid("monster script label without a label"))?,
-        )),
+                .transpose()?
+                .ok_or_else(|| invalid("monster script label without a label"))?;
+            // Validate remaining subentries without materializing another list.
+            labels.try_for_each(|label| label.map(drop))?;
+            DialogueOp::MonsterScriptLabel(Some(label))
+        }
         14 => DialogueOp::CloseAndResume,
-        19 => DialogueOp::KeywordInput(words()?.into()),
+        19 => DialogueOp::KeywordInput(keywords(subs)?.into()),
         20 => DialogueOp::LeaveParty { npc: None },
         24 => match u16::try_from(args[0]) {
             Ok(event) => DialogueOp::PartyRemark(event),
-            Err(_) => unsupported(),
+            Err(_) => unsupported(subs),
         },
         16 if args[0] >= 0 => DialogueOp::Give(Gift::Gold(args[0] as u32)),
         17 if args[0] >= 0 => DialogueOp::Give(Gift::Experience(args[0] as u32)),
         // `AdjustFactionDisposition` takes the operand as a char.
         22 if subs.len() == 1 => {
-            DialogueOp::AdjustFaction { faction: faction(&words()?[0]), delta: args[0] as i8 }
+            let text = subs[0].1.as_deref().ok_or_else(|| invalid("missing keyword"))?;
+            DialogueOp::AdjustFaction { faction: faction(text), delta: args[0] as i8 }
         }
         18 | 30 if args[0] >= 0 => DialogueOp::Price { gold: args[0] as u32, always: kind == 30 },
         23 => DialogueOp::Decline(id(args[0])?),
@@ -293,35 +300,40 @@ fn operation(
                 27 | 33 => TopicCategory::Place,
                 _ => TopicCategory::Misc,
             },
-            text: words()?.remove(0),
+            text: subs
+                .into_iter()
+                .next()
+                .and_then(|(_, text)| text)
+                .ok_or_else(|| invalid("missing keyword"))?,
         },
-        _ => unsupported(),
+        _ => unsupported(subs),
     })
 }
 /// A faction by its script name, any case (retail `FindFactionByName`).
 fn faction(name: &str) -> Option<Faction> {
-    Some(match name.to_ascii_uppercase().as_str() {
-        "UNALIGNED" => Faction::Unaligned,
-        "FACTION_PARTY" => Faction::Party,
-        "FACTION_DARK_SAVANT" => Faction::DarkSavant,
-        "FACTION_COSMIC_LORDS" => Faction::CosmicLords,
-        "FACTION_UMPANI" => Faction::Umpani,
-        "FACTION_TRANG" => Faction::Trang,
-        "FACTION_MOOK" => Faction::Mook,
-        "FACTION_RATTKIN_COMMON" => Faction::RattkinCommon,
-        "FACTION_RATTKIN_MAFIA" => Faction::RattkinMafia,
-        "FACTION_BROTHERHOOD" => Faction::Brotherhood,
-        "FACTION_HIGARDI_BANK" => Faction::HigardiBank,
-        "FACTION_HIGARDI_HLL" => Faction::HigardiLunarLegion,
-        "FACTION_HIGARDI_COMMON" => Faction::HigardiCommon,
-        "FACTION_TRYNNIE" => Faction::Trynnie,
-        "FACTION_MAD_MARTEN" => Faction::MadMarten,
-        "FACTION_RAPAX_COMMON" => Faction::RapaxCommon,
-        "FACTION_RAPAX_TEMPLAR" => Faction::RapaxTemplar,
-        "FACTION_RAPAX_ARMY" => Faction::RapaxArmy,
-        "FACTION_KINGS_ASSASINS" => Faction::KingsAssassins,
-        _ => return None,
-    })
+    [
+        ("UNALIGNED", Faction::Unaligned),
+        ("FACTION_PARTY", Faction::Party),
+        ("FACTION_DARK_SAVANT", Faction::DarkSavant),
+        ("FACTION_COSMIC_LORDS", Faction::CosmicLords),
+        ("FACTION_UMPANI", Faction::Umpani),
+        ("FACTION_TRANG", Faction::Trang),
+        ("FACTION_MOOK", Faction::Mook),
+        ("FACTION_RATTKIN_COMMON", Faction::RattkinCommon),
+        ("FACTION_RATTKIN_MAFIA", Faction::RattkinMafia),
+        ("FACTION_BROTHERHOOD", Faction::Brotherhood),
+        ("FACTION_HIGARDI_BANK", Faction::HigardiBank),
+        ("FACTION_HIGARDI_HLL", Faction::HigardiLunarLegion),
+        ("FACTION_HIGARDI_COMMON", Faction::HigardiCommon),
+        ("FACTION_TRYNNIE", Faction::Trynnie),
+        ("FACTION_MAD_MARTEN", Faction::MadMarten),
+        ("FACTION_RAPAX_COMMON", Faction::RapaxCommon),
+        ("FACTION_RAPAX_TEMPLAR", Faction::RapaxTemplar),
+        ("FACTION_RAPAX_ARMY", Faction::RapaxArmy),
+        ("FACTION_KINGS_ASSASINS", Faction::KingsAssassins),
+    ]
+    .into_iter()
+    .find_map(|(known, faction)| known.eq_ignore_ascii_case(name).then_some(faction))
 }
 pub fn read_dialogue(data: &[u8]) -> Result<DialogueScript, LoadError> {
     let mut b = Bytes::new(data);
@@ -353,10 +365,10 @@ pub fn read_dialogue(data: &[u8]) -> Result<DialogueScript, LoadError> {
         for _ in 0..count {
             let e = b.take(18)?;
             let args = [i32_at(e, 1)?, i32_at(e, 5)?, i32_at(e, 9)?];
-            let mut subs = Vec::new();
+            let mut subs = Vec::with_capacity(usize::from(e[13]));
             for _ in 0..e[13] {
                 let value = b.i32()?;
-                let text = if b.u32()? != 0 { Some(narrow(&mut b)?) } else { None };
+                let text = if b.u32()? != 0 { Some(narrow(&mut b)?.to_owned()) } else { None };
                 subs.push((value, text));
             }
             operations.push(operation(e[0], args, subs)?);

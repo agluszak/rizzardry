@@ -67,13 +67,11 @@ fn whereabouts(name: &str, speaker: &NpcDefinition, region: usize) -> Option<u16
 fn matched(script: &DialogueScript, text: &str, check_whole: bool) -> (Option<u16>, Option<u16>) {
     let words = text.split_whitespace();
     let pair = || {
-        let mut pair = String::new();
-        words.clone().zip(words.clone().skip(1)).find_map(|(a, b)| {
-            pair.clear();
-            pair.push_str(a);
-            pair.push(' ');
-            pair.push_str(b);
-            script.topic(&pair)
+        let mut right = words.clone();
+        let mut left = right.next()?;
+        right.find_map(|word| {
+            let first = std::mem::replace(&mut left, word);
+            script.topic_prefixed(first, word)
         })
     };
     if let Some(quote) = check_whole.then(|| script.topic(text)).flatten().or_else(pair) {
@@ -135,7 +133,7 @@ pub(super) fn ask(
     };
     let wheres = WHERE_IS.asks_where.iter().any(|way| begins(cleaned, way));
     let own = match (ask.where_is, wheres) {
-        (true, false) => script.topic(&format!("Where is {cleaned}")),
+        (true, false) => script.topic_prefixed("Where is", cleaned),
         _ => script.topic(cleaned),
     };
     let (first, second) = match own {

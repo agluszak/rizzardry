@@ -291,7 +291,7 @@ pub(crate) fn carry_on(
         {
             story.remember_topic(TopicCategory::Person, &def.source_name, Some(conversation));
         }
-        let text = q.text.get(line).cloned().unwrap_or_default();
+        let text = q.text.get(line);
         let last = line + 1 >= q.text.len();
         if last {
             let mut failure = None;
@@ -315,8 +315,11 @@ pub(crate) fn carry_on(
                         if let Some(target) = actors.shown(npc)
                             && let Ok(mut n) = npcs.get_mut(target)
                         {
-                            n.disposition =
+                            let disposition =
                                 (i16::from(n.disposition) + i16::from(*delta)).clamp(0, 99) as u8;
+                            if n.disposition != disposition {
+                                n.disposition = disposition;
+                            }
                         }
                         None
                     }
@@ -402,40 +405,43 @@ pub(crate) fn carry_on(
             talk.script.steps.push_front(Step::Say { quote, line: line + 1, free: true });
         }
         // Texts that are not spoken (retail `SpeakNpcSubquote`).
-        let token = text.to_ascii_uppercase();
+        let mut sound_only = false;
         if !q.alert {
-            match token.as_str() {
-                "" => continue,
-                "EMPTY" | "BLANK" => {
-                    if (0x67..=0x69).contains(&quote) {
-                        talk.conversation.transcript.push(TranscriptLine::NoAnswer {
-                            npc: def.source_name.clone(),
-                            second: *alternate,
-                        });
-                        *alternate = !*alternate;
-                    }
-                    continue;
-                }
-                "UNKNOWN" => {
-                    talk.script.say(if rng.below(100) < 50 { 0x1c } else { 0x1d });
-                    continue;
-                }
-                "CLASSIFIED" => {
-                    talk.script.say(0x1e);
-                    continue;
-                }
-                _ => {}
+            let token = text.map_or("", |text| text.as_ref());
+            if token.is_empty() {
+                continue;
             }
+            if token.eq_ignore_ascii_case("EMPTY") || token.eq_ignore_ascii_case("BLANK") {
+                if (0x67..=0x69).contains(&quote) {
+                    talk.conversation.transcript.push(TranscriptLine::NoAnswer {
+                        npc: def.source_name.clone(),
+                        second: *alternate,
+                    });
+                    *alternate = !*alternate;
+                }
+                continue;
+            }
+            if token.eq_ignore_ascii_case("UNKNOWN") {
+                talk.script.say(if rng.below(100) < 50 { 0x1c } else { 0x1d });
+                continue;
+            }
+            if token.eq_ignore_ascii_case("CLASSIFIED") {
+                talk.script.say(0x1e);
+                continue;
+            }
+            sound_only = token.eq_ignore_ascii_case("SOUND");
         }
         let voice = (!q.alert).then(|| {
-            let letter = match line {
-                0 => String::new(),
-                line => char::from(b'a' + (line - 1).min(25) as u8).to_string(),
-            };
+            use std::fmt::Write as _;
             let name = aliases.get(actor).ok().map(|alias| alias.0);
-            format!("{}_{quote:03}{letter}", def.voice_stem(name))
+            let mut voice = def.voice_stem(name);
+            write!(voice, "_{quote:03}").expect("writing to a string");
+            if line != 0 {
+                voice.push(char::from(b'a' + (line - 1).min(25) as u8));
+            }
+            voice
         });
-        let text = if token == "SOUND" && !q.alert { Default::default() } else { text };
+        let text = if sound_only { Default::default() } else { text.cloned().unwrap_or_default() };
         if closing {
             speech.write(NpcSpeech { speaker: def.source_name.clone(), text: text.clone() });
         }
@@ -495,14 +501,15 @@ fn deliver(
             let packed = roster.iter().find_map(|member| {
                 held.pack(member).into_iter().flatten().find(is).map(|item| (Some(member), item))
             });
-            let pooled = held.pool(*party).iter().copied().find(is).map(|item| (None, item));
-            packed.or(pooled).map(|(member, item)| {
-                commands.trigger(Lose { item, amount: 1 });
-                QuestReward::Taken {
-                    member: member
-                        .map(|member| characters.get(member).expect("a member").1.name.clone()),
-                }
-            })
+            packed
+                .or_else(|| held.pool(*party).iter().copied().find(is).map(|item| (None, item)))
+                .map(|(member, item)| {
+                    commands.trigger(Lose { item, amount: 1 });
+                    QuestReward::Taken {
+                        member: member
+                            .map(|member| characters.get(member).expect("a member").1.name.clone()),
+                    }
+                })
         }
     };
     if let Some(told) = told

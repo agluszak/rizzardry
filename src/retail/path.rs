@@ -9,19 +9,42 @@
 pub struct RetailPathError(pub String);
 
 pub fn normalize(raw: &str) -> Result<String, RetailPathError> {
-    let mut parts = Vec::new();
+    use std::borrow::Cow;
+    normalized(raw).map(Cow::into_owned)
+}
+
+/// Queries of already canonical paths don't need to allocate.
+pub(crate) fn normalized(raw: &str) -> Result<std::borrow::Cow<'_, str>, RetailPathError> {
+    use std::borrow::Cow;
+    if raw.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|c| c.is_ascii() && !c.is_ascii_uppercase() && c != b':' && c != b'\\')
+    }) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut path = String::new();
     for part in raw.split(['/', '\\']) {
         match part {
-            "" | "." => {}
+            "" | "." => continue,
             ".." => return Err(RetailPathError(raw.to_owned())),
             part if part.contains(':') => return Err(RetailPathError(raw.to_owned())),
-            part => parts.push(part.to_lowercase()),
+            _ => {}
+        }
+        if !path.is_empty() {
+            path.push('/');
+        }
+        if part.is_ascii() {
+            path.extend(part.chars().map(|c| c.to_ascii_lowercase()));
+        } else {
+            path.push_str(&part.to_lowercase());
         }
     }
-    if parts.is_empty() {
+    if path.is_empty() {
         return Err(RetailPathError(raw.to_owned()));
     }
-    Ok(parts.join("/"))
+    Ok(Cow::Owned(path))
 }
 
 #[cfg(test)]

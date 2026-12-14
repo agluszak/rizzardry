@@ -24,25 +24,24 @@ pub struct PropLighting {
 /// the day ramp stands in for them.
 pub fn level_lighting(lights: &[Light], offset: [f32; 3]) -> LevelLighting {
     let is_sun = |light: &Light| light.name.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("sun"));
-    LevelLighting {
-        offset: Vec3::from(offset),
-        lights: lights
-            .iter()
-            .filter(|light| !is_sun(light))
-            .map(|light| PointLightSource {
+    let mut lighting = LevelLighting { offset: Vec3::from(offset), ..LevelLighting::default() };
+    for light in lights {
+        if is_sun(light) {
+            if lighting.sun.is_none() && light.name.eq_ignore_ascii_case("sun") {
+                lighting.sun = Some(retail_position(light.location));
+            }
+        } else {
+            lighting.lights.push(PointLightSource {
                 name: light.name.to_uppercase(),
                 runtime: light.runtime,
                 enabled: light.enabled,
                 position: retail_position(light.location),
                 colour: Vec3::from(light.colour) * light.intensity,
                 range: light.range / UNITS_PER_METRE,
-            })
-            .collect(),
-        sun: lights
-            .iter()
-            .find(|light| light.name.eq_ignore_ascii_case("sun"))
-            .map(|light| retail_position(light.location)),
+            });
+        }
     }
+    lighting
 }
 
 /// A path key as a Bevy transform.
@@ -107,12 +106,17 @@ pub fn record_meshes(
             normals[v] += normal;
         }
     }
-    let normals: Vec<Vec3> = normals.into_iter().map(|n| n.normalize_or(Vec3::Y)).collect();
-    let mut meshes = std::collections::BTreeMap::<usize, LitMesh>::new();
+    for normal in &mut normals {
+        *normal = normal.normalize_or(Vec3::Y);
+    }
+    let mut meshes = std::collections::BTreeMap::<usize, (LitMesh, Option<Vec3>)>::new();
     for face in &record.faces {
         let material = face.material as usize;
-        let mesh = meshes.entry(material).or_default();
-        mesh.light.reflectance = Vec3::ONE;
+        let (mesh, fixed) = meshes.entry(material).or_insert_with(|| {
+            let mut mesh = LitMesh::default();
+            mesh.light.reflectance = Vec3::ONE;
+            (mesh, lighting.map(|light| light.offset + emission(material)))
+        });
         let mut corners = |order: [usize; 3]| {
             for corner in order {
                 let v = face.vertices[corner] as usize;
@@ -120,8 +124,8 @@ pub fn record_meshes(
                 mesh.positions.push(positions[v].to_array());
                 mesh.normals.push(normals[v].to_array());
                 mesh.uvs.push(face.uvs[corner]);
-                if let Some(lighting) = lighting {
-                    mesh.light.fixed.push(lighting.offset + emission(material));
+                if let Some(fixed) = *fixed {
+                    mesh.light.fixed.push(fixed);
                     mesh.light.sun.push(1.0);
                 }
             }
@@ -134,7 +138,7 @@ pub fn record_meshes(
     }
     meshes
         .into_iter()
-        .map(|(material, mesh)| {
+        .map(|(material, (mesh, _))| {
             let (mesh, light) = mesh.finish(lighting.map(|l| l.ambient));
             (material, mesh, light)
         })
