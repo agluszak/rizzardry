@@ -58,6 +58,7 @@ pub(super) fn attributes(
     mut spells: SpellChanges,
 ) {
     let affected = spells.for_actor();
+    let mut party_bonuses = bevy::ecs::entity::EntityHashMap::default();
     for (actor, base, conditions, traits, level, calling, mut written) in &mut actors {
         if !changed.contains(actor) && !affected(actor) {
             continue;
@@ -66,7 +67,7 @@ pub(super) fn attributes(
         // conditions are never eased (`Gameplay Mods.cpp:417`).
         written.set_if_neq(Attributes::affected(
             base,
-            &laid.for_actor(actor),
+            &laid.for_actor_with_party(actor, &mut party_bonuses),
             conditions,
             (traits, level.mastery(calling)),
         ));
@@ -161,7 +162,7 @@ pub(super) fn defenses(
         Entity,
         (&Nature, &Traits, &Level, &Attributes),
         (Option<&Calling>, &UsableSkills, &Skills, &Abilities, Option<&Burden>),
-        (&Vitals, &Conditions, Has<crate::game::combat::turn::Waited>),
+        (Ref<Vitals>, Ref<Conditions>, Option<Ref<crate::game::combat::turn::Waited>>),
         (&mut Resistances, &mut Reduction, &mut Mending),
         (&mut super::ArmourParts, &mut super::HitPlaces, &mut super::Armour),
         Option<&mut super::arm::Arms>,
@@ -183,9 +184,13 @@ pub(super) fn defenses(
     (items, mut redressed): (Items, Redressed),
     laid: Laid,
     mut spells: SpellChanges,
+    mut stopped_waiting: RemovedComponents<crate::game::combat::turn::Waited>,
 ) {
+    let no_longer_waiting: bevy::ecs::entity::EntityHashSet = stopped_waiting.read().collect();
+    let catalog_changed = items.catalog_changed();
     let dressed = redressed.wearers();
     let affected = spells.for_actor();
+    let mut party_bonuses = bevy::ecs::entity::EntityHashMap::default();
     for (
         entity,
         (nature, traits, level, a),
@@ -196,47 +201,65 @@ pub(super) fn defenses(
         arms,
     ) in &mut actors
     {
-        let spells = laid.for_actor(entity);
-        let mut equipment = EnumMap::<
-            crate::game::inventory::EquipSlot,
-            Option<(Entity, Option<&crate::content::items::ItemDefinition>)>,
-        >::default();
+        let redressed = catalog_changed || dressed.contains(&entity);
+        let body_changed = changed.contains(entity) || redressed;
+        let spells_changed = affected(entity);
+        let protection_changed = body_changed
+            || spells_changed
+            || vitals.is_changed()
+            || conditions.is_changed()
+            || waited.as_ref().is_some_and(|waited| waited.is_changed())
+            || no_longer_waiting.contains(&entity)
+            || armour.0.is_changed()
+            || armour.1.is_changed();
+        let refresh_hands = arms.as_ref().is_some_and(|arms| {
+            calling.is_some() && burden.is_some() && (body_changed || arms.is_added())
+        });
+        if !protection_changed && !refresh_hands {
+            continue;
+        }
+        let mut equipment = EnumMap::<crate::game::inventory::EquipSlot, Option<_>>::default();
         for (slot, item) in items.in_use(entity) {
             if equipment[slot].is_none() {
-                equipment[slot] = Some((item, items.definition(item)));
+                equipment[slot] = Some((item, items.definition_and_charges(item)));
             }
         }
-        let worn = |slot| equipment[slot].and_then(|(_, definition)| definition);
-        super::armour::protection(
-            (a, skills, calling.map(|calling| (calling, abilities)), nature, burden),
-            (vitals, conditions, traits, waited),
-            armour,
-            worn,
-            &spells,
-        );
-        let body_changed = changed.contains(entity) || dressed.contains(&entity);
-        if let (Some(arms), Some(calling), Some(burden)) = (arms, calling, burden)
-            && (body_changed || arms.is_added())
+        let worn =
+            |slot| equipment[slot].and_then(|(_, data)| data.map(|(definition, _)| definition));
+        if refresh_hands && let (Some(arms), Some(calling), Some(burden)) = (arms, calling, burden)
         {
             super::arm::write_hands(
                 arms,
                 (a, skills, calling, abilities, traits, burden),
                 |slot| {
                     let (item, definition) = equipment[slot]?;
-                    Some((item, definition?, items.charges(item)))
+                    definition.map(|(definition, charges)| (item, definition, charges))
                 },
             );
         }
-        if !body_changed && !affected(entity) {
+        if !protection_changed {
+            continue;
+        }
+        let spells = laid.for_actor_with_party(entity, &mut party_bonuses);
+        super::armour::protection(
+            (a, skills, calling.map(|calling| (calling, abilities)), nature, burden),
+            (&vitals, &conditions, traits, waited.is_some()),
+            armour,
+            worn,
+            &spells,
+            redressed,
+        );
+        if !body_changed && !spells_changed {
             continue;
         }
         use crate::game::characters::resistance;
+        let iron_will = usable.0.contains(Skill::IronWill).then(|| skills[Skill::IronWill]);
         let trained_resistance = EnumMap::from_fn(|realm: Realm| {
             calling.map_or(0, |calling| {
                 resistance::trained(
                     realm,
                     skills[realm.skill()],
-                    usable.0.contains(Skill::IronWill).then(|| skills[Skill::IronWill]),
+                    iron_will,
                     calling.profession.row().resistance,
                     (a[Attribute::Intelligence], a[Attribute::Piety]),
                 )
@@ -275,8 +298,15 @@ pub(super) fn defenses(
             )
         });
         reduction.set_if_neq(Reduction((nature.reduction + trained + spells.reduction).min(100)));
+        if !body_changed {
+            continue;
+        }
         let mut worn = [0; 3];
-        for protection in equipment.values().flatten().filter_map(|(_, definition)| *definition) {
+        for protection in equipment
+            .values()
+            .flatten()
+            .filter_map(|(_, data)| data.map(|(definition, _)| definition))
+        {
             for (sum, &bonus) in worn.iter_mut().zip(&protection.regeneration) {
                 *sum += i32::from(bonus);
             }

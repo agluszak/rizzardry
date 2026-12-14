@@ -31,7 +31,27 @@ pub(super) enum Control {
 }
 
 fn count(input: &EditableText) -> Option<u32> {
-    (!input.is_composing()).then(|| input.value().to_string().parse().ok()).flatten()
+    if input.is_composing() {
+        return None;
+    }
+    let value = input.value();
+    let mut parts = value.into_iter();
+    let a = parts.next()?;
+    let b = parts.next()?;
+    if b.is_empty() {
+        return a.parse().ok();
+    }
+    if a.is_empty() {
+        return b.parse().ok();
+    }
+    // The editor can expose two borrowed segments. A sign, if any, is only legal at
+    // the start of the combined input, and leading zeroes can span both segments.
+    a.strip_prefix('+').unwrap_or(a).bytes().chain(b.bytes()).try_fold(0u32, |n, byte| {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        n.checked_mul(10)?.checked_add(u32::from(byte - b'0'))
+    })
 }
 
 fn split_quote(
@@ -59,9 +79,11 @@ fn split_art(
 ) -> Option<SplitArt> {
     let talk = talks.get(quote.conversation).ok()?;
     let terms = talk.trade_terms(&market, quote.offer.source).ok()?;
-    terms.quote(quote.offer.quantity).ok()?;
     let item = terms.item;
-    if terms.units < 2 || item.class == EquipClass::Ammunition {
+    if terms.units < 2
+        || item.class == EquipClass::Ammunition
+        || !terms.allows_quantity(quote.offer.quantity)
+    {
         return None;
     }
     let class = content.strings.get(1087 + u8::from(item.class) as usize).unwrap_or("");
@@ -295,7 +317,11 @@ pub(super) fn sync(
         let entered = inputs.get(d.input).ok().and_then(count);
         let terms = talk.trade_terms(&market, d.source).ok();
         let split = entered.and_then(|n| terms.as_ref()?.quote(n).ok());
-        let shown = split.or_else(|| terms.as_ref()?.quote(1).ok());
+        let shown = if entered == Some(1) {
+            split
+        } else {
+            split.or_else(|| terms.as_ref()?.quote(1).ok())
+        };
         for &button in children {
             let Ok((kind, disabled)) = buttons.get(button) else { continue };
             let enabled = match kind {
@@ -315,7 +341,7 @@ pub(super) fn sync(
         let (Some(offer), Some(terms)) = (shown, terms) else { continue };
         let quantity = offer.quantity;
         let remaining = terms.units - quantity;
-        let remaining_price = terms.quote(remaining).map_or(0, |quote| quote.gold);
+        let remaining_price = terms.price(remaining).unwrap_or(0);
         let unit_weight = f64::from(terms.item.weight) / 10.;
         for &child in children {
             let Ok((mut text, figure)) = labels.get_mut(child) else { continue };

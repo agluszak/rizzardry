@@ -178,6 +178,7 @@ pub(super) fn protection<'a>(
     (mut parts, mut places, mut armour): (Mut<ArmourParts>, Mut<HitPlaces>, Mut<Armour>),
     worn: impl Fn(EquipSlot) -> Option<&'a crate::content::items::ItemDefinition>,
     spells: &super::spells::Bonus,
+    redressed: bool,
 ) {
     let mut now = ArmourParts::default();
     now.0[ArmourPart::Race] = parts.0[ArmourPart::Race];
@@ -219,15 +220,14 @@ pub(super) fn protection<'a>(
     let unseated = conditions.unseats(traits.0);
     let total = if unseated { sum.min(-5) } else { sum };
     let pierced = if about { spells.penetration } else { 0 };
-    for i in 0..places.places.len() {
-        let place = places.places[i];
-        let cover = if let Some(slot) = place.slot {
-            worn(slot).map_or(0, |protection| protection.armor_class_bonus)
-        } else {
-            place.cover
-        };
-        if cover != place.cover {
-            places.places[i].cover = cover;
+    if redressed || places.is_changed() {
+        for i in 0..places.places.len() {
+            let place = places.places[i];
+            let Some(slot) = place.slot else { continue };
+            let cover = worn(slot).map_or(0, |protection| protection.armor_class_bonus);
+            if cover != place.cover {
+                places.places[i].cover = cover;
+            }
         }
     }
     armour.set_if_neq(Armour { total, pierced });
@@ -317,5 +317,30 @@ mod tests {
         let (_, armour) = settled(&mut app, member);
         let dead = at(&app, &armour);
         assert_eq!((armour.total, dead[0], dead[1]), (1, 4, 1));
+    }
+
+    #[test]
+    fn renewed_protection_follows_waiting_and_removed_equipment() {
+        use crate::game::combat::turn::Waited;
+        let (mut app, member) = mage();
+        wear(&mut app, member, EquipSlot::Head, EquipClass::Head, 3);
+        let (parts, original) = settled(&mut app, member);
+        assert_eq!(parts.0[ArmourPart::DefensiveAction], 0);
+        app.world_mut().entity_mut(member).insert(Waited);
+        let (parts, waiting) = settled(&mut app, member);
+        assert_eq!(parts.0[ArmourPart::DefensiveAction], 2);
+        assert_eq!(waiting.total, original.total + 2);
+        app.world_mut().entity_mut(member).remove::<Waited>();
+        assert_eq!(settled(&mut app, member).1, original);
+        let world = app.world_mut();
+        let helmet = world
+            .run_system_once(move |items: crate::game::items::Items| {
+                items.worn(member, EquipSlot::Head).unwrap()
+            })
+            .unwrap();
+        world.despawn(helmet);
+        settled(&mut app, member);
+        let places = app.world().get::<HitPlaces>(member).unwrap();
+        assert_eq!(places.places.iter().find(|p| p.part == Some(BodyPart::Head)).unwrap().cover, 0);
     }
 }

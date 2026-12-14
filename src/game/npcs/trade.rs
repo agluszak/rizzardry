@@ -247,13 +247,12 @@ impl Pricing<'_, '_> {
     ) -> Result<Terms<'_>, TradeError> {
         let (id, _) = self.stocks.get(merchant).map_err(|_| TradeError::Unavailable)?;
         let roster = *self.speakers.roster;
-        let skill = self.speakers.best().map_or(0, |(_, skill)| skill);
         let keeper = &self.content.npcs[id.0];
         let (item, units, identified) = match source {
             TradeSource::Stock(of) => {
-                let id = self
+                let (id, selected_units) = self
                     .held
-                    .id(of)
+                    .id_and_units(of)
                     .filter(|_| self.held.stowed_at(of) == Some(merchant))
                     .ok_or(TradeError::StaleSelection)?;
                 let item = &self.content.items[id];
@@ -261,9 +260,8 @@ impl Pricing<'_, '_> {
                     return Err(TradeError::Unavailable);
                 }
                 let units = if item.class == EquipClass::Ammunition {
-                    let units = self.held.units(of);
-                    stock(of, units);
-                    units
+                    stock(of, selected_units);
+                    selected_units
                 } else {
                     self.held
                         .stowed(merchant)
@@ -282,20 +280,18 @@ impl Pricing<'_, '_> {
                 if !for_sale(source, roster, &self.held) {
                     return Err(TradeError::StaleSelection);
                 }
-                let (Some(id), Some(known)) = (self.held.id(source), self.held.known(source))
-                else {
-                    return Err(TradeError::StaleSelection);
-                };
-                let item = &self.content.items[id];
+                let (item, known, count, _) =
+                    self.held.details(source).ok_or(TradeError::StaleSelection)?;
                 if item.crucial
                     || !item.class.merchant_class()
                     || !keeper.accepted_classes.contains(item.class)
                 {
                     return Err(TradeError::Rejected);
                 }
-                (item, self.held.units(source), known.identified)
+                (item, u32::from(count.unwrap_or(1)), known.identified)
             }
         };
+        let skill = self.speakers.best().map_or(0, |(_, skill)| skill);
         let factor = price_factor(keeper, matches!(source, TradeSource::Stock(_)), skill);
         Ok(Terms { merchant, source, item, units, identified, factor })
     }
@@ -337,7 +333,7 @@ fn transfer(In(q): In<Quote>, pricing: Pricing) -> Result<Transfer, TradeError> 
             sources.push((source, amount as u16));
         }
     })?;
-    if terms.quote(q.quantity)?.gold != q.gold {
+    if terms.price(q.quantity)? != q.gold {
         return Err(TradeError::PriceChanged);
     }
     Ok(match q.source {
@@ -360,11 +356,19 @@ impl Terms<'_> {
         self.quote(if self.item.class == EquipClass::Ammunition { self.units } else { 1 })
     }
 
+    pub fn allows_quantity(&self, units: u32) -> bool {
+        units > 0
+            && units <= self.units
+            && (self.item.class != EquipClass::Ammunition || units == self.units)
+    }
+
     pub fn quote(&self, units: u32) -> Result<Quote, TradeError> {
-        if units == 0
-            || units > self.units
-            || (self.item.class == EquipClass::Ammunition && units != self.units)
-        {
+        let gold = self.price(units)?;
+        Ok(Quote { merchant: self.merchant, source: self.source, quantity: units, gold })
+    }
+
+    pub fn price(&self, units: u32) -> Result<u32, TradeError> {
+        if !self.allows_quantity(units) {
             return Err(TradeError::InvalidQuantity);
         }
         let amount = if self.item.class == EquipClass::Ammunition {
@@ -372,9 +376,7 @@ impl Terms<'_> {
         } else {
             u64::from((self.factor * self.item.value as f32) as u32) * u64::from(units)
         };
-        let gold = (if self.identified { amount } else { amount / 4 }).clamp(1, u64::from(u32::MAX))
-            as u32;
-        Ok(Quote { merchant: self.merchant, source: self.source, quantity: units, gold })
+        Ok((if self.identified { amount } else { amount / 4 }).clamp(1, u64::from(u32::MAX)) as u32)
     }
 }
 

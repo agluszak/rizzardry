@@ -1318,36 +1318,42 @@ impl Readings<'_, '_> {
     /// One the game's records do not name was never set, and reads as
     /// unset.
     pub fn read(&self, id: FactId, story: &StoryFacts, factions: &Factions) -> u8 {
-        let facts = &self.content.facts;
-        let Some(fact) = facts.get(id) else { return 0 };
-        match FACTS.derived.get(&fact.symbol) {
-            Some(reading) => self.answer(reading, Some(fact), story, factions),
-            None => story.stored(fact),
-        }
+        let Some(fact) = self.content.facts.get(id) else { return 0 };
+        self.value(fact, FACTS.derived.get(&fact.symbol), story, factions)
+    }
+
+    fn value(
+        &self,
+        fact: &FactDefinition,
+        reading: Option<&Reading>,
+        story: &StoryFacts,
+        factions: &Factions,
+    ) -> u8 {
+        reading.map_or_else(
+            || story.stored(fact),
+            |reading| self.answer(reading, Some(fact), story, factions),
+        )
     }
 
     /// Read a fact, noting one that stays once seen (retail's latch on the
     /// covert training).
     pub fn read_noting(&self, id: FactId, story: &mut StoryFacts, factions: &Factions) -> u8 {
-        let value = self.read(id, story, factions);
-        let once =
-            self.content.facts.get(id).is_some_and(|fact| {
-                matches!(FACTS.derived.get(&fact.symbol), Some(Reading::Once(_)))
-            });
-        if once && value != 0 {
+        let Some(fact) = self.content.facts.get(id) else { return 0 };
+        let reading = FACTS.derived.get(&fact.symbol);
+        let value = self.value(fact, reading, story, factions);
+        if matches!(reading, Some(Reading::Once(_))) && value != 0 {
             story.seen.insert(id);
         }
         value
     }
 
-    fn held_items(&self, item: u16) -> impl Iterator<Item = Entity> + '_ {
+    fn held_items(&self) -> impl Iterator<Item = Entity> + '_ {
         let (party, roster) = *self.party;
         roster
             .iter()
-            .flat_map(|member| self.held.carried(member))
+            .flat_map(|member| self.held.possessions(member))
             .chain(self.held.pool(party).iter().copied())
             .chain(self.held.held(party))
-            .filter(move |&held| self.held.id(held) == Some(ItemId(item)))
     }
 
     pub(super) fn answer(
@@ -1363,12 +1369,20 @@ impl Readings<'_, '_> {
         u8::from(match reading {
             Reading::Is(name) => {
                 let other = self.content.facts.0.iter().find(|d| &d.symbol == name);
-                return other.map_or(0, |other| self.read(other.id, story, factions));
+                return other.map_or(0, |other| {
+                    self.value(other, FACTS.derived.get(name), story, factions)
+                });
             }
-            Reading::Has(item) => self.held_items(*item).next().is_some(),
+            Reading::Has(item) => {
+                self.held_items().any(|held| self.held.id(held) == Some(ItemId(*item)))
+            }
             Reading::Held { of, at_least, at_most } => {
-                let held =
-                    of.iter().filter(|&&item| self.held_items(item).next().is_some()).count();
+                let found: std::collections::HashSet<_> = self
+                    .held_items()
+                    .filter_map(|held| self.held.id(held))
+                    .filter(|id| of.contains(&id.0))
+                    .collect();
+                let held = of.iter().filter(|&&id| found.contains(&ItemId(id))).count();
                 (*at_least..=*at_most).contains(&held)
             }
             Reading::EveryoneHas(item) => self.party.1.iter().all(|member| {
@@ -1411,7 +1425,8 @@ impl Readings<'_, '_> {
             }
             Reading::Neutral(faction) => factions.band(*faction as i32) == Stance::Neutral,
             Reading::AtLeast(count, readings) => {
-                readings.iter().filter(|reading| so(reading)).count() >= *count
+                *count == 0
+                    || readings.iter().filter(|reading| so(reading)).nth(*count - 1).is_some()
             }
             Reading::Unset(name) => !self.levels.iter().any(|(_, state)| state.made(name)),
             Reading::Holding(item) => {
@@ -1424,7 +1439,15 @@ impl Readings<'_, '_> {
                 self.standing.iter().any(|id| self.content.npcs[id.0].kind == i32::from(*kind))
             }
             Reading::Units(item, count) => {
-                self.held_items(*item).map(|held| self.held.units(held)).sum::<u32>() >= *count
+                let mut left = *count;
+                left == 0
+                    || self
+                        .held_items()
+                        .filter_map(|held| self.held.units_of(held, ItemId(*item)))
+                        .any(|units| {
+                            left = left.saturating_sub(units);
+                            left == 0
+                        })
             }
             Reading::Once(reading) => match fact {
                 Some(fact) if story.seen.contains(&fact.id) => return story.stored(fact),
@@ -1432,7 +1455,7 @@ impl Readings<'_, '_> {
             },
             Reading::OwnAwake(count) => {
                 let own = members().filter(|(_, can_fight, id)| id.is_none() && *can_fight);
-                own.count() >= *count
+                *count == 0 || own.into_iter().nth(*count - 1).is_some()
             }
             Reading::Level(number) => {
                 let asked = crate::content::levels::LEVELS.get(usize::from(*number));

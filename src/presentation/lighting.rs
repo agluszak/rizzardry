@@ -5,10 +5,7 @@ use bevy::{
     asset::embedded_asset,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::{
-        render_resource::AsBindGroup,
-        storage::{ShaderBuffer, ShaderBufferData},
-    },
+    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
     shader::ShaderRef,
 };
 
@@ -40,8 +37,8 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Only a GPU projection of current game inputs, never another light-state owner.
-/// Rebuilding this small buffer covers initialization, motion, expiry, removal,
-/// travel and asset replacement without a separate invalidation flag/cache.
+/// Project the live inputs each frame, retaining the staging and asset allocations.
+/// No invalidation flag or second owner is needed.
 fn update_lights(
     level: Option<
         Single<
@@ -53,8 +50,9 @@ fn update_lights(
     torch: super::environment::PartyTorch,
     scene: Res<SceneLights>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut data: Local<Vec<[[f32; 4]; 3]>>,
 ) {
-    let mut data = Vec::new();
+    data.clear();
     if let Some(level) = level
         && let (appearance, state) = *level
         && let Some(level) = geometry.get(&appearance.0)
@@ -85,15 +83,19 @@ fn update_lights(
     if data.is_empty() {
         data.push([[0.0; 4]; 3]);
     }
-    let next = ShaderBuffer::from(data);
-    let equal = buffers.get(&scene.0).is_some_and(|current| match (&current.data, &next.data) {
-        (
-            ShaderBufferData::Initialized { data: a, .. },
-            ShaderBufferData::Initialized { data: b, .. },
-        ) => a.as_slice() == b.as_slice(),
-        _ => false,
-    });
-    if !equal {
-        buffers.insert(scene.0.id(), next).expect("scene light buffer remains registered");
+    if let Some(current) = buffers.get(&scene.0) {
+        let equal = current.cast_slice::<[[f32; 4]; 3]>().is_some_and(|current| {
+            let bits = |light: &[[f32; 4]; 3]| light.map(|vector| vector.map(f32::to_bits));
+            current.len() == data.len()
+                && current.iter().zip(data.iter()).all(|(left, right)| bits(left) == bits(right))
+        });
+        if !equal && let Some(mut buffer) = buffers.get_mut(&scene.0) {
+            buffer.clear();
+            buffer.extend_from_slice(&data);
+        }
+    } else {
+        let mut buffer = ShaderBuffer::default();
+        buffer.extend_from_slice(&data);
+        buffers.insert(scene.0.id(), buffer).expect("scene light buffer remains registered");
     }
 }

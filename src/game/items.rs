@@ -545,6 +545,18 @@ impl Items<'_, '_> {
         (actual == id).then_some(units)
     }
 
+    pub(crate) fn definition_and_charges(
+        &self,
+        item: Entity,
+    ) -> Option<(&ItemDefinition, Option<u16>)> {
+        let (&Item(id), _, charges, _) = self.items.get(item).ok()?;
+        Some((self.definition_for(id)?, charges.map(|charges| charges.left)))
+    }
+
+    pub(crate) fn catalog_changed(&self) -> bool {
+        self.catalog.as_ref().is_some_and(|catalog| catalog.is_changed())
+    }
+
     pub(crate) fn definition_for(&self, id: ItemId) -> Option<&ItemDefinition> {
         self.catalog.as_ref()?.items.get(id)
     }
@@ -561,9 +573,8 @@ impl Items<'_, '_> {
     /// What an item is called, as far as the party knows it.
     pub fn name(&self, item: Entity, count: bool) -> Option<String> {
         let (&Item(id), count_of, _, known) = self.items.get(item).ok()?;
-        let definition = self.catalog.as_ref()?.items.get(id)?;
         Some(item_name(
-            definition,
+            self.definition_for(id)?,
             known.identified,
             count.then_some(count_of).flatten().map(|count| count.of),
         ))
@@ -598,21 +609,25 @@ impl Items<'_, '_> {
     /// How many of `source` could join `target`: they are alike (made from
     /// the same definition, known the same) and stack, up to the limit.
     pub fn room(&self, target: Entity, source: Entity) -> u16 {
-        let (item, count, _, known) = self.items.get(target).expect("an item");
-        let (other, stacks, _, theirs) = self.items.get(source).expect("an item");
-        // Only stacks join.
-        let (Some(count), Some(_)) = (count, stacks) else { return 0 };
-        if target == source || StackKey::new(*item, *known) != StackKey::new(*other, *theirs) {
-            return 0;
-        }
-        self.room_in(item.0, count)
+        self.stack_space(source).1(target)
     }
 
-    fn room_in(&self, id: ItemId, count: &Count) -> u16 {
-        self.catalog
-            .as_ref()
-            .and_then(|c| c.items.get(id))
-            .map_or(0, |item| space(u16::from(item.stack_limit), count.of))
+    /// Reuse a source stack's identity, count and limit across a destination scan.
+    fn stack_space(&self, source: Entity) -> (u32, impl Fn(Entity) -> u16 + '_) {
+        let (item, count, _, known) = self.items.get(source).expect("an item");
+        let key = StackKey::new(*item, *known);
+        let limit =
+            count.and_then(|_| self.definition_for(item.0)).map_or(0, |item| item.stack_limit);
+        let room = move |target| {
+            if limit == 0 || target == source {
+                return 0;
+            }
+            let (item, count, _, known) = self.items.get(target).expect("an item");
+            count
+                .filter(|_| StackKey::new(*item, *known) == key)
+                .map_or(0, |count| space(u16::from(limit), count.of))
+        };
+        (u32::from(Count::units(count)), room)
     }
 
     pub fn free_pack_slot(&self, member: Entity) -> Option<usize> {
@@ -824,20 +839,23 @@ pub(crate) fn buy(world: &mut World, party: Entity, sources: &[(Entity, u16)]) -
     let Some(&(first, _)) = sources.first() else { return true };
     let id = *world.get::<Item>(first).expect("merchant stock");
     let definition = &world.resource::<Catalogs>().items[id.0];
-    let limit =
-        if definition.quantity == QuantityKind::Stack { definition.stack_limit.into() } else { 0 };
+    let limit = if definition.quantity == QuantityKind::Stack {
+        u16::from(definition.stack_limit)
+    } else {
+        0
+    };
     let rows = world.get::<Pool>(party).map_or(&[][..], |pool| &pool.0);
     let mut free = POOL_LIMIT.saturating_sub(rows.len());
     // Pool rows are tried from the top. Newly inserted rows go on top too.
-    let mut room: Vec<_> = rows
-        .iter()
-        .rev()
-        .filter_map(|&row| {
-            let count = matching_stack(world, row, StackKey { id, identified: true })?;
+    let mut room = Vec::new();
+    if limit != 0 {
+        let key = StackKey { id, identified: true };
+        room.extend(rows.iter().rev().filter_map(|&row| {
+            let count = matching_stack(world, row, key)?;
             let room = space(limit, count.of);
             (room > 0).then_some((Ok(row), room))
-        })
-        .collect();
+        }));
+    }
     let mut merges = Vec::new();
     let mut placements = Vec::with_capacity(sources.len());
     for (index, &(_, amount)) in sources.iter().enumerate() {
@@ -865,7 +883,6 @@ pub(crate) fn buy(world: &mut World, party: Entity, sources: &[(Entity, u16)]) -
         }
         placements.push((start..merges.len(), left));
     }
-    drop(room);
     let mut moved_rows = Vec::with_capacity(placements.len());
     let at = Place::Pool { row: 0 };
     for (&(source, amount), (into, left)) in sources.iter().zip(placements) {
@@ -911,7 +928,10 @@ pub(crate) fn sell(world: &mut World, item: Entity, amount: u16, merchant: Entit
     if world.get::<Charges>(sold).is_some() {
         let id = world.get::<Item>(sold).expect("an item").0;
         let capacity = world.resource::<Catalogs>().items[id].full_quantity();
-        world.get_mut::<Charges>(sold).expect("a charged item").left = capacity;
+        world
+            .get_mut::<Charges>(sold)
+            .expect("a charged item")
+            .set_if_neq(Charges { left: capacity });
     }
 }
 
@@ -934,21 +954,24 @@ fn load(
     // Only what holds charges is loaded.
     let (&Item(target), Some(&taking), _) = stock.get(event.into)? else { return Ok(()) };
     let (&Item(id), charges, count) = stock.get(event.from)?;
-    let keeps = catalog.items.get(id).is_some_and(ItemDefinition::keeps_empty);
     let stacked = count.map(|count| count.of);
     let Some(available) = stacked.or(charges.map(|from| from.left)) else { return Ok(()) };
     let capacity = catalog.items[target].full_quantity();
     let moved = available.min(space(capacity, taking.left));
-    if let (_, Some(mut into), _) = stock.get_mut(event.into)? {
-        into.left += moved;
-    }
     let left = available - moved;
-    match stock.get_mut(event.from)? {
-        (_, _, Some(mut count)) => count.of = left,
-        (_, Some(mut charges), None) => charges.left = left,
-        _ => {}
+    if moved > 0 {
+        if let (_, Some(mut into), _) = stock.get_mut(event.into)? {
+            into.left += moved;
+        }
+        match stock.get_mut(event.from)? {
+            (_, _, Some(mut count)) => count.of = left,
+            (_, Some(mut charges), None) => charges.left = left,
+            _ => {}
+        }
     }
-    if left == 0 && (stacked.is_some() || !keeps) {
+    if left == 0
+        && (stacked.is_some() || !catalog.items.get(id).is_some_and(ItemDefinition::keeps_empty))
+    {
         commands.entity(event.from).despawn();
     }
     Ok(())
@@ -974,12 +997,14 @@ fn spend(
     let definition = catalog.items.get(id);
     let gone = match (charges, count) {
         (Some(mut charges), _) => {
-            charges.left -= charges.left.min(event.amount);
-            charges.left == 0 && !definition.is_some_and(ItemDefinition::keeps_empty)
+            let left = charges.left.saturating_sub(event.amount);
+            charges.set_if_neq(Charges { left });
+            left == 0 && !definition.is_some_and(ItemDefinition::keeps_empty)
         }
         (None, Some(mut count)) => {
-            count.of -= count.of.min(event.amount);
-            count.of == 0
+            let of = count.of.saturating_sub(event.amount);
+            count.set_if_neq(Count { of });
+            of == 0
         }
         (None, None) => definition.is_some_and(|item| item.class == EquipClass::Drink),
     };
@@ -1001,8 +1026,9 @@ pub struct Lose {
 fn lose(event: On<Lose>, mut counts: Query<&mut Count>, mut commands: Commands) {
     let gone = match counts.get_mut(event.item) {
         Ok(mut count) => {
-            count.of -= count.of.min(event.amount);
-            count.of == 0
+            let of = count.of.saturating_sub(event.amount);
+            count.set_if_neq(Count { of });
+            of == 0
         }
         Err(_) => true,
     };
@@ -1052,8 +1078,10 @@ fn receive(
     };
     let stock = world.get::<Count>(item).map(|count| count.of);
     let mut left = amount.min(stock.unwrap_or(1));
+    let offered = left;
     if let Some(stock) = stock {
-        let limit = world.resource::<Catalogs>().items[id.0].stack_limit as u16;
+        let limit = u16::from(world.resource::<Catalogs>().items[id.0].stack_limit);
+        let key = StackKey::new(id, known);
         for target in onto {
             if left == 0 {
                 break;
@@ -1061,7 +1089,7 @@ fn receive(
             if target == item {
                 continue;
             }
-            let Some(count) = matching_stack(world, target, StackKey::new(id, known)) else {
+            let Some(count) = matching_stack(world, target, key) else {
                 continue;
             };
             let moved = left.min(space(limit, count.of));
@@ -1070,7 +1098,7 @@ fn receive(
                 left -= moved;
             }
         }
-        let merged = amount.min(stock) - left;
+        let merged = offered - left;
         if merged == stock {
             world.despawn(item);
             return 0;
@@ -1242,10 +1270,12 @@ fn swap(
 
 /// Whether `ammunition` is what loads `gun`.
 fn loads(items: &Items, gun: Entity, ammo: Entity) -> bool {
-    items.charges(gun).is_some()
-        && items.definition(gun).zip(items.definition(ammo)).is_some_and(|(gun, ammo)| {
-            WEAPONS.kind(gun.kind).and_then(|row| row.loaded_by) == Some(ammo.kind)
-        })
+    items.definition_and_charges(gun).is_some_and(|(gun, charges)| {
+        charges.is_some()
+            && WEAPONS.kind(gun.kind).and_then(|row| row.loaded_by).is_some_and(|accepts| {
+                items.definition(ammo).is_some_and(|ammo| ammo.kind == accepts)
+            })
+    })
 }
 
 /// The hand meets something a member carries: a slot they wear in, or one
@@ -1306,8 +1336,8 @@ fn carry(
         return Ok(());
     }
     let displaced = if let Some(slot) = slot {
-        let coming = items.wearable(held).filter(|coming| admits(coming));
-        let coming = coming.ok_or(Refusal::DoesNotFit)?;
+        let coming =
+            items.wearable(held).filter(|coming| admits(coming)).ok_or(Refusal::DoesNotFit)?;
         let worn = |slot| items.worn_definition(member, slot);
         // What the other hand holds may have to go.
         let partner = slot.partner().and_then(|other| Some((other, items.worn(member, other)?)));
@@ -1321,17 +1351,23 @@ fn carry(
         if !fits(coming, slot, worn, &vacating) {
             return Err(Refusal::DoesNotFit);
         }
-        if let Some((_, leaving)) = displaced {
-            // It goes to their pack or the pool, which must have room.
-            let stays = |&other: &Entity| Some(other) != there && other != leaving;
-            let room: u32 = items
-                .carried(member)
-                .filter(stays)
+        if let Some((_, leaving)) = displaced
+            && items.free_pack_slot(member).is_none()
+            && items.pool(party).len() >= POOL_LIMIT
+        {
+            // With nowhere to place the item, it must fit by joining stacks.
+            let (mut left, room) = items.stack_space(leaving);
+            for onto in items
+                .possessions(member)
+                .filter(|&other| Some(other) != there)
                 .chain(items.pool(party).iter().copied())
-                .map(|onto| u32::from(items.room(onto, leaving)))
-                .sum();
-            let pack_full = items.free_pack_slot(member).is_none();
-            if pack_full && items.pool(party).len() >= POOL_LIMIT && room < items.units(leaving) {
+            {
+                left = left.saturating_sub(u32::from(room(onto)));
+                if left == 0 {
+                    break;
+                }
+            }
+            if left > 0 {
                 return Err(Refusal::NoRoom);
             }
         }

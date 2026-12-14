@@ -210,9 +210,22 @@ impl Laid<'_, '_> {
     }
 
     pub fn for_actor(&self, actor: Entity) -> Bonus {
+        self.bonus_for(actor, |party| self.bonus(party))
+    }
+
+    /// One settle pass can reuse a party's total across all of its members.
+    pub(super) fn for_actor_with_party(
+        &self,
+        actor: Entity,
+        parties: &mut bevy::ecs::entity::EntityHashMap<Bonus>,
+    ) -> Bonus {
+        self.bonus_for(actor, |party| *parties.entry(party).or_insert_with(|| self.bonus(party)))
+    }
+
+    fn bonus_for(&self, actor: Entity, party: impl FnOnce(Entity) -> Bonus) -> Bonus {
         let mut own = self.bonus(actor);
         if let Ok(member) = self.members.get(actor) {
-            own += self.bonus(member.0);
+            own += party(member.0);
         }
         own
     }
